@@ -33,6 +33,12 @@ import DatePickerForProof from './DatePickerForProof'
 import DatePickerForSecondProof from './DatePickerForSecondProof'
 import InteractiveImageAnnotation, { ImageAnnotation, DrawingPath, SavedDesignComment, InteractiveImageAnnotationRef, DesignSummaryNote } from './InteractiveImageAnnotation'
 import DesignSummarySection from './DesignSummarySection'
+import DressImageGenerator from './DressImageGenerator'
+import FinalDesignEditor, { DesignLayer, DesignModeToggle, type FinalDesignEditorRef } from './FinalDesignEditor'
+import {
+  hasFinalDesign, parseFinalDesignComments, saveOrderFinalDesign,
+  type DesignMode, type FinalDesignComment,
+} from '@/lib/final-design'
 import { designImagesFromComments } from '@/lib/design-summary-images'
 import { Order, orderService } from '@/lib/services/order-service'
 import { issueOrderPaymentReceipt } from '@/lib/services/order-payment-receipt'
@@ -138,8 +144,19 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
     savedDesignComments: [] as SavedDesignComment[],
     hasSecondProof: null as 'yes' | 'no' | null,
     hasShakWork: null as 'yes' | 'no' | null,
-    designSummaryNotes: [] as DesignSummaryNote[]
+    designSummaryNotes: [] as DesignSummaryNote[],
+    // التصميم النهائي أمام/خلف (migration 20261128120000)
+    finalDesignComments: [] as FinalDesignComment[]
   })
+
+  // التصميم النهائي: التوليد يُحفظ فورًا، والرسم عليه يُحفظ مع «حفظ التعديلات».
+  const finalEditorRef = useRef<FinalDesignEditorRef>(null)
+  const initialFinalDesignRef = useRef('[]')
+  const [designMode, setDesignMode] = useState<DesignMode>('sketch')
+  const [finalDesignVersion, setFinalDesignVersion] = useState(0)
+  /** يزيد مع كل رفع لصور تصميم جديدة → «التوليد التلقائي» في DressImageGenerator. */
+  const [designUploadSignal, setDesignUploadSignal] = useState(0)
+  const showFinalDesign = designMode === 'final' && hasFinalDesign(formData.finalDesignComments)
 
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [saveSuccess, setSaveSuccess] = useState(false)
@@ -270,8 +287,12 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
         hasSecondProof: order.has_second_proof === true ? 'yes' : order.has_second_proof === false ? 'no' : null,
         hasShakWork: order.has_shak_work === true ? 'yes' : order.has_shak_work === false ? 'no' : null,
         // ملخص التصميم الصوتي (migration 50): من العمود المستقل، ثم fallback لـ measurements
-        designSummaryNotes: (orderAny.design_summary_notes?.length ? orderAny.design_summary_notes : null) || measurements?.design_summary_notes || []
+        designSummaryNotes: (orderAny.design_summary_notes?.length ? orderAny.design_summary_notes : null) || measurements?.design_summary_notes || [],
+        finalDesignComments: parseFinalDesignComments(orderAny.final_design_comments)
       })
+      initialFinalDesignRef.current = JSON.stringify(parseFinalDesignComments(orderAny.final_design_comments))
+      setFinalDesignVersion(version => version + 1)
+      setDesignMode('sketch')
       setShowAddPaymentModal(false)
       setNewPaymentAmount('')
       setNewPaymentMethod(null)
@@ -481,6 +502,41 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
   }, [])
 
   // معالجة تغيير التعليقات المحفوظة
+  const handleDesignModeChange = useCallback(async (mode: DesignMode) => {
+    // تثبيت رسم العرض الحالي في التصميم النهائي قبل إخفائه
+    if (mode === 'sketch') await finalEditorRef.current?.flush().catch(() => null)
+    setDesignMode(mode)
+  }, [])
+
+  // صورة جديدة مولّدة (أو «اعتماد كتصميم نهائي»): تُحفظ في الطلب فورًا لأنها نتيجة مدفوعة.
+  const handleFinalDesign = useCallback(async (comments: FinalDesignComment[]) => {
+    setFormData(prev => ({ ...prev, finalDesignComments: comments }))
+    setFinalDesignVersion(version => version + 1)
+    setDesignMode('final')
+    const orderId = order?.id
+    if (!orderId) return
+    if (await saveOrderFinalDesign(orderId, comments)) {
+      initialFinalDesignRef.current = JSON.stringify(comments)
+    } else {
+      toast.error('تعذّر حفظ التصميم النهائي في الطلب؛ سيُحفظ عند «حفظ التعديلات»')
+    }
+  }, [order?.id])
+
+  /** يُستدعى مع حفظ الطلب: يثبّت الرسم على التصميم النهائي ويحفظه إن تغيّر. */
+  const saveFinalDesignIfChanged = async () => {
+    if (!order) return
+    let comments = formData.finalDesignComments
+    if (finalEditorRef.current) {
+      try { comments = await finalEditorRef.current.flush() } catch { /* نحفظ آخر نسخة معروفة */ }
+    }
+    if (JSON.stringify(comments) === initialFinalDesignRef.current) return
+    if (await saveOrderFinalDesign(order.id, comments)) {
+      initialFinalDesignRef.current = JSON.stringify(comments)
+    } else {
+      toast.error('تعذّر حفظ تعديلات التصميم النهائي')
+    }
+  }
+
   const handleSavedCommentsChange = useCallback((comments: SavedDesignComment[]) => {
     const latestSavedComment =
       comments.length > 0
@@ -721,6 +777,9 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
       const allSavedComments = designChanged
         ? buildSavedCommentsForSubmit(customDesignImageBase64, compositeImage)
         : undefined
+
+      // التصميم النهائي يُحفظ في عموده مباشرة (لا يمر عبر بوابة حفظ صفحة الطلبات)
+      await saveFinalDesignIfChanged()
 
       // تحديث الطلب
       const saveSucceeded = await onSave(order.id, {
@@ -965,6 +1024,9 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
       const allSavedComments = designChanged
         ? buildSavedCommentsForSubmit(customDesignImageBase64, compositeImage)
         : undefined
+
+      // التصميم النهائي يُحفظ في عموده مباشرة (لا يمر عبر بوابة حفظ صفحة الطلبات)
+      await saveFinalDesignIfChanged()
 
       // تحديث الطلب
       const saveSucceeded = await onSave(order.id, {
@@ -1495,6 +1557,16 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
                     <span>تعليقات على التصميم</span>
                   </h3>
 
+                  {/* التبديل بين الرسمة الأصلية والتصميم النهائي (نصفا صورة الفستان المولّدة) */}
+                  <DesignModeToggle
+                    mode={showFinalDesign ? 'final' : 'sketch'}
+                    onChange={handleDesignModeChange}
+                    finalAvailable={hasFinalDesign(formData.finalDesignComments)}
+                    disabled={isSubmitting}
+                  />
+
+                  <div className="relative">
+                  <DesignLayer active={!showFinalDesign}>
                   <InteractiveImageAnnotation
                     ref={annotationRef}
                     imageSrc={annotationImageSrc}
@@ -1524,6 +1596,20 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
                       <span className="font-medium">حفظ التصاميم</span>
                     </button>
                   )}
+                  </DesignLayer>
+
+                  {hasFinalDesign(formData.finalDesignComments) && (
+                    <DesignLayer active={showFinalDesign}>
+                      <FinalDesignEditor
+                        key={`${order.id}:${finalDesignVersion}`}
+                        ref={finalEditorRef}
+                        comments={formData.finalDesignComments}
+                        onCommentsChange={comments => setFormData(prev => ({ ...prev, finalDesignComments: comments }))}
+                        disabled={isSubmitting}
+                      />
+                    </DesignLayer>
+                  )}
+                  </div>
                 </div>
 
                 {/* ملخص التصميم الصوتي */}
@@ -1545,10 +1631,34 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
 
                   <ImageUpload
                     images={formData.images}
-                    onImagesChange={(images) => handleInputChange('images', images)}
+                    onImagesChange={(images) => {
+                      // رفع صور جديدة (لا حذف أو ترتيب) يطلق «التوليد التلقائي» إن كان مفعّلًا.
+                      if (images.length > formData.images.length) setDesignUploadSignal(signal => signal + 1)
+                      handleInputChange('images', images)
+                    }}
                     alwaysShowDeleteOnMobileAndTablet={true}
                   />
                 </div>
+
+                {/* صورة الفستان بالذكاء الاصطناعي — تُحفظ في الطلب فور توليدها */}
+                <DressImageGenerator
+                  className="bg-white/80 backdrop-blur-sm rounded-2xl p-6 sm:p-8 border border-pink-100"
+                  orderId={order.id}
+                  photos={formData.images}
+                  autoGenerateSignal={designUploadSignal}
+                  getDesignImages={() => designImagesFromComments(formData.savedDesignComments)}
+                  summaryNotes={formData.designSummaryNotes}
+                  fabric={formData.fabric}
+                  onFinalDesign={handleFinalDesign}
+                  finalDesignComments={formData.finalDesignComments}
+                  onFinalDesignAfterRemoval={comments => {
+                    initialFinalDesignRef.current = JSON.stringify(comments)
+                    setFormData(prev => ({ ...prev, finalDesignComments: comments }))
+                    setFinalDesignVersion(version => version + 1)
+                    if (!comments.length) setDesignMode('sketch')
+                  }}
+                  disabled={isSubmitting}
+                />
 
                 {/* ملاحظات إضافية */}
                 <div className="bg-white/80 backdrop-blur-sm rounded-2xl p-6 sm:p-8 border border-pink-100">

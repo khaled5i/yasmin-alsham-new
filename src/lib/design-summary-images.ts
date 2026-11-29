@@ -9,13 +9,14 @@ export interface DesignImageSource { view: DesignImageView; src: string }
 const LONG_SIDE = 1536
 const QUALITY = 0.82
 
-function prepare(src: string): Promise<string | null> {
+/** يحوّل أي صورة (رابط Storage أو data URL) إلى JPEG مضمّن بضلع أطول محدد؛ null عند التعذّر. */
+export function prepareImageData(src: string, longSide = LONG_SIDE, quality = QUALITY): Promise<string | null> {
   return new Promise(resolve => {
     const image = new Image()
     if (!src.startsWith('data:')) image.crossOrigin = 'anonymous'
     image.onload = () => {
       try {
-        const scale = LONG_SIDE / Math.max(image.naturalWidth, image.naturalHeight)
+        const scale = longSide / Math.max(image.naturalWidth, image.naturalHeight)
         const canvas = document.createElement('canvas')
         canvas.width = Math.round(image.naturalWidth * scale)
         canvas.height = Math.round(image.naturalHeight * scale)
@@ -25,7 +26,7 @@ function prepare(src: string): Promise<string | null> {
         ctx.fillRect(0, 0, canvas.width, canvas.height)
         ctx.imageSmoothingQuality = 'high'
         ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
-        resolve(canvas.toDataURL('image/jpeg', QUALITY))
+        resolve(canvas.toDataURL('image/jpeg', quality))
       } catch {
         resolve(null) // canvas ملوّث (CORS) أو ذاكرة غير كافية: يُكمل التنقيح بلا هذه الصورة
       }
@@ -39,7 +40,7 @@ function prepare(src: string): Promise<string | null> {
 export async function prepareDesignImages(sources: DesignImageSource[]): Promise<{ view: DesignImageView; data: string }[]> {
   const unique = new Map<DesignImageView, string>()
   for (const source of sources) if (source.src) unique.set(source.view, source.src)
-  const prepared = await Promise.all([...unique].map(async ([view, src]) => ({ view, data: await prepare(src) })))
+  const prepared = await Promise.all([...unique].map(async ([view, src]) => ({ view, data: await prepareImageData(src) })))
   return prepared.filter((item): item is { view: DesignImageView; data: string } => !!item.data)
 }
 

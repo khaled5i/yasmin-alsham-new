@@ -5,6 +5,7 @@ import { forwardRef } from 'react'
 import { Order } from '@/lib/services/order-service'
 import { parseDateForDisplay, shiftDate } from '@/lib/date-utils'
 import { MEASUREMENT_ORDER, MEASUREMENT_LABELS } from '@/types/measurements'
+import { finalDesignImages } from '@/lib/final-design'
 
 // نوع snapshot التعليق للطباعة
 interface DesignCommentSnapshot {
@@ -25,6 +26,9 @@ interface OrderPrintLayoutProps {
 
 const OrderPrintLayout = forwardRef<HTMLDivElement, OrderPrintLayoutProps>(
   ({ order, printableImages, designCommentsSnapshots = [], selectedSummaryNoteIds }, ref) => {
+
+    // التصميم النهائي (migration 20261128120000): المركّبة مع التعديلات وإلا نصف الصورة المولّدة
+    const finalImages = finalDesignImages(order.final_design_comments)
 
     // الحصول على اسم المقاس بالعربية
     const getMeasurementLabel = (key: string): string => {
@@ -410,6 +414,27 @@ const OrderPrintLayout = forwardRef<HTMLDivElement, OrderPrintLayoutProps>(
             </div>
           </div>
         ))}
+
+        {/* ========== الصفحة الأخيرة - التصميم النهائي (أمام وخلف مع تعديلاتهما) ========== */}
+        {(finalImages.front || finalImages.back) && (
+          <div className="print-page final-design-page">
+            <h3 className="section-title section-title-compact" style={{ textAlign: 'center' }}>التصميم النهائي · Final design</h3>
+            <div className="final-design-grid">
+              {finalImages.front && (
+                <figure>
+                  <img src={finalImages.front} alt="التصميم النهائي - أمام" />
+                  <figcaption>أمام · Front</figcaption>
+                </figure>
+              )}
+              {finalImages.back && (
+                <figure>
+                  <img src={finalImages.back} alt="التصميم النهائي - خلف" />
+                  <figcaption>خلف · Back</figcaption>
+                </figure>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     )
   }

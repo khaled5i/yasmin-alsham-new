@@ -616,6 +616,12 @@ function PrintOrderSession({ onClose, order: initialOrder, onPrint }: Omit<Print
     .design-comment-full { width: 100%; flex: 1; display: flex; flex-direction: column; overflow: hidden; }
     .design-comment-image-wrapper { flex: 1; display: flex; justify-content: center; align-items: center; overflow: hidden; }
     .design-comment-full-image { max-width: 100%; max-height: 95vh; width: auto; height: auto; object-fit: contain; }
+    /* الصفحة الأخيرة: التصميم النهائي أمام (يمين) وخلف (يسار) مع تعديلاته */
+    .final-design-page { display: flex; flex-direction: column; height: 100vh; padding: 10px; }
+    .final-design-grid { flex: 1; min-height: 0; display: flex; gap: 12px; align-items: center; justify-content: center; }
+    .final-design-grid figure { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; }
+    .final-design-grid img { max-width: 100%; max-height: 86vh; width: auto; height: auto; object-fit: contain; }
+    .final-design-grid figcaption { margin-top: 6px; font-size: 13px; font-weight: bold; color: #be185d; }
     .design-comment-transcriptions { margin-top: 15px; padding: 10px; background: #fdf2f8; border-radius: 8px; }
     .transcription-item { font-size: 14px; color: #333; padding: 6px 0; border-bottom: 1px dashed #fce7f3; }
     .transcription-item:last-child { border-bottom: none; }

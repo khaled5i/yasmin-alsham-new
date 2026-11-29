@@ -60,6 +60,11 @@ import PrintOrderModal from './PrintOrderModal'
 import { MEASUREMENT_ORDER, getMeasurementLabelWithSymbol } from '@/types/measurements'
 import { ImageAnnotation, DrawingPath, SavedDesignComment, DesignSummaryNote } from './InteractiveImageAnnotation'
 import DesignSummarySection from './DesignSummarySection'
+import DressImageGenerator from './DressImageGenerator'
+import {
+  finalDesignImages, loadOrderFinalDesign, parseFinalDesignComments, saveOrderFinalDesign,
+  type FinalDesignComment,
+} from '@/lib/final-design'
 import { designImagesFromComments } from '@/lib/design-summary-images'
 import OrderAlterationsSection from './OrderAlterationsSection'
 import OrderWorkerAssignmentModal from './OrderWorkerAssignmentModal'
@@ -353,6 +358,57 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
   const [customDesignImage, setCustomDesignImage] = useState<string | null>(null)
   const [savedDesignComments, setSavedDesignComments] = useState<SavedDesignComment[]>([])
   const [designSummaryNotes, setDesignSummaryNotes] = useState<DesignSummaryNote[]>([])
+  // التصميم النهائي (أمام/خلف من صورة الذكاء الاصطناعي) — عمود مستقل يُقرأ مباشرة
+  const [finalDesign, setFinalDesign] = useState<FinalDesignComment[]>([])
+  const finalDesignRevision = useRef(0)
+  const replaceFinalDesign = (comments: FinalDesignComment[]) => {
+    finalDesignRevision.current++
+    setFinalDesign(comments)
+  }
+  useEffect(() => {
+    if (!isOpen || !initialOrder?.id) {
+      setFinalDesign([])
+      return
+    }
+    let cancelled = false
+    const revision = finalDesignRevision.current
+    setFinalDesign(parseFinalDesignComments((initialOrder as { final_design_comments?: unknown }).final_design_comments))
+    loadOrderFinalDesign(initialOrder.id)
+      .then(list => { if (!cancelled && revision === finalDesignRevision.current) setFinalDesign(list) })
+      .catch(() => { /* قبل تطبيق الهجرة: لا تصميم نهائي */ })
+    return () => { cancelled = true }
+  }, [isOpen, initialOrder?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const handleFinalDesign = useCallback(async (comments: FinalDesignComment[]) => {
+    const id = initialOrder?.id
+    if (!id) return
+    replaceFinalDesign(comments)
+    if (!await saveOrderFinalDesign(id, comments)) toast.error('تعذّر حفظ التصميم النهائي في الطلب')
+  }, [initialOrder?.id])
+  const finalImages = finalDesignImages(finalDesign)
+  const renderFinalDesignGrid = () => {
+    const items = (['front', 'back'] as const)
+      .map(view => ({ view, src: finalImages[view] }))
+      .filter((item): item is { view: 'front' | 'back'; src: string } => !!item.src)
+    const list = items.map(item => item.src)
+    return (
+      <div className="grid grid-cols-2 gap-3">
+        {items.map((item, index) => (
+          <button
+            key={item.view}
+            type="button"
+            onClick={() => openLightbox(index, list)}
+            className="overflow-hidden rounded-xl border border-pink-100 bg-white text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-400"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element -- Storage URLs */}
+            <img src={item.src} alt="" loading="lazy" className="aspect-[3/4] w-full object-contain" />
+            <span className="block border-t border-pink-50 py-1.5 text-xs font-bold text-slate-600">
+              {item.view === 'front' ? (isArabic ? 'أمام' : 'Front') : (isArabic ? 'خلف' : 'Back')}
+            </span>
+          </button>
+        ))}
+      </div>
+    )
+  }
   const [designSummarySaveStatus, setDesignSummarySaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const designSummarySaveQueueRef = useRef<Promise<void>>(Promise.resolve())
   const designSummarySaveVersionRef = useRef(0)
@@ -2208,6 +2264,31 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
       </ModernSection>
     ) : null
 
+    // صورة الفستان بالذكاء الاصطناعي: لمن يملك «تعديل الطلب» فقط (تُحفظ في الطلب فور توليدها).
+    const dressImageSection = canEditOrder ? (
+      <section data-om-section="dress-image" className="rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+        <DressImageGenerator
+          className="p-3 sm:p-4"
+          orderId={order.id}
+          photos={designImages}
+          getDesignImages={() => designImagesFromComments(savedDesignComments)}
+          summaryNotes={designSummaryNotes}
+          fabric={order.fabric}
+          onFinalDesign={handleFinalDesign}
+          finalDesignComments={finalDesign}
+          onFinalDesignAfterRemoval={replaceFinalDesign}
+        />
+      </section>
+    ) : null
+
+    // التصميم النهائي (أمام/خلف) للعرض — للجميع، فهو ما يُطبع للورشة في الصفحة الأخيرة.
+    const finalDesignList = [finalImages.front, finalImages.back].filter((image): image is string => !!image)
+    const finalDesignSection = finalDesignList.length > 0 ? (
+      <ModernSection sectionId="final-design" icon={<Wand2 className="h-4 w-4" />} title={isArabic ? 'التصميم النهائي' : 'Final design'} count={finalDesignList.length}>
+        {renderFinalDesignGrid()}
+      </ModernSection>
+    ) : null
+
     const designLinkLines = (order.design_links || '').split('\n').map(line => line.trim()).filter(Boolean)
     const linksSection = designLinkLines.length > 0 ? (
       <ModernSection sectionId="links" icon={<Link2 className="h-4 w-4" />} title={t('design_links')} count={designLinkLines.length} tone="sky">
@@ -2431,7 +2512,9 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
                 {notesSection}
                 {alterationsBlock}
                 {designBlock}
+                {finalDesignSection}
                 {imagesSection}
+                {dressImageSection}
                 {linksSection}
                 {!isWideLayout && !isWorkerView ? measurementsCard : null}
                 {completedSection}
@@ -3005,6 +3088,32 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
                 </div>
               )}
 
+              {/* التصميم النهائي (أمام/خلف) — للجميع */}
+              {(finalImages.front || finalImages.back) && (
+                <div className="space-y-4">
+                  <h3 className="text-lg font-bold text-gray-800 flex items-center space-x-2 space-x-reverse">
+                    <Wand2 className="w-5 h-5 text-pink-600" />
+                    <span>{isArabic ? 'التصميم النهائي' : 'Final design'}</span>
+                  </h3>
+                  {renderFinalDesignGrid()}
+                </div>
+              )}
+
+              {/* صورة الفستان بالذكاء الاصطناعي: لمن يملك «تعديل الطلب» فقط */}
+              {canEditOrder && (
+                <DressImageGenerator
+                  className="rounded-xl border border-pink-100 bg-pink-50/30 p-4"
+                  orderId={order.id}
+                  photos={order.images || []}
+                  getDesignImages={() => designImagesFromComments(savedDesignComments)}
+                  summaryNotes={designSummaryNotes}
+                  fabric={order.fabric}
+                  onFinalDesign={handleFinalDesign}
+                  finalDesignComments={finalDesign}
+                  onFinalDesignAfterRemoval={replaceFinalDesign}
+                />
+              )}
+
               {/* قسم تحويل الصورة إلى كرتون - يظهر حتى لو لا توجد صور (بدون صور) */}
               {(!order.images || order.images.length === 0) && canShowCartoonButton && (
                 <div className="flex flex-wrap gap-3 items-start">
@@ -3350,7 +3459,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
           onClose={() => setShowPrintModal(false)}
           // دمج أحدث ملاحظات ملخص التصميم من الحالة المحلية حتى تظهر التسجيلات
           // الجديدة فوراً في الطباعة دون الحاجة لإغلاق الصفحة وإعادة فتحها
-          order={{ ...order, design_summary_notes: designSummaryNotes }}
+          order={{ ...order, design_summary_notes: designSummaryNotes, final_design_comments: finalDesign }}
           onPrint={async () => {
             try {
               // is_printed عمود مستقل (migration 29)

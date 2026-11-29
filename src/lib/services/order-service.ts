@@ -278,6 +278,8 @@ export interface Order {
   // أعمدة مستقلة (migration 33) - صور التصميم
   custom_design_image?: string | null
   ai_generated_images?: string[]
+  // التصميم النهائي أمام/خلف من صورة الذكاء الاصطناعي (migration 20261128120000)
+  final_design_comments?: any[]
   // عمود مستقل (migration 36) - روابط التصميم
   design_links?: string | null
   price: number
@@ -423,6 +425,7 @@ export interface CreateOrderData {
   }>
   custom_design_image?: string // base64 أو URL صورة التصميم المخصصة (عمود مستقل - migration 33)
   ai_generated_images?: string[] // مصفوفة URLs لصور AI (عمود مستقل - migration 33)
+  final_design_comments?: any[] // التصميم النهائي أمام/خلف (migration 20261128120000)
   design_thumbnail?: string    // صورة مصغرة للعمود المستقل (migration 32)
   design_links?: string        // روابط التصاميم المرجعية (عمود مستقل - migration 36)
   // التعليقات المتعددة على التصميم (البنية الجديدة)
@@ -496,6 +499,7 @@ export interface UpdateOrderData {
   design_thumbnail?: string | null  // عمود مستقل (migration 32)
   custom_design_image?: string | null  // عمود مستقل (migration 33)
   ai_generated_images?: string[]       // عمود مستقل (migration 33)
+  final_design_comments?: any[]        // التصميم النهائي أمام/خلف (migration 20261128120000)
   design_links?: string | null         // عمود مستقل (migration 36)
   whatsapp_sent?: boolean
   needs_review?: boolean
@@ -757,16 +761,29 @@ export const orderService = {
         insertData.taken_by = orderData.taken_by.trim().slice(0, 100)
       }
 
+      // التصميم النهائي (migration 20261128120000) — يُرسل فقط عند وجوده حتى لا يتعطل
+      // إنشاء الطلبات العادية إن نُشر الكود قبل تطبيق الهجرة
+      if (orderData.final_design_comments && orderData.final_design_comments.length > 0) {
+        insertData.final_design_comments = orderData.final_design_comments
+      }
+
       // إضافة order_number فقط إذا تم توفيره (وإلا سيتم توليده تلقائياً بواسطة trigger)
       if (orderData.order_number && orderData.order_number.trim() !== '') {
         insertData.order_number = orderData.order_number.trim()
       }
 
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('orders')
         .insert(insertData)
         .select()
         .single()
+
+      // قبل تطبيق هجرة التصميم النهائي: لا نُفشل إنشاء الطلب بسببه، نحفظه بدونه.
+      if (error && insertData.final_design_comments && /final_design_comments/.test(`${error.message} ${error.details ?? ''}`)) {
+        console.warn('⚠️ final_design_comments column missing; saving the order without the final design')
+        delete insertData.final_design_comments
+        ;({ data, error } = await supabase.from('orders').insert(insertData).select().single())
+      }
 
       if (error) {
         if (isDev) console.error('❌ Supabase error creating order:', error)

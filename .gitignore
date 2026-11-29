@@ -43,3 +43,6 @@ next-env.d.ts
 
 # Dahua attendance connector local state and encrypted Windows credentials
 /tools/dahua-attendance-connector/.runtime/
+
+# تجارب صورة الفستان: صور طلبات حقيقية (رسمات، أقمشة، فساتين منفّذة، أوراق طلبات) وملاحظات الزبونات — على الجهاز فقط
+/reports/dress-image-ai-pilot-2026-11-28/

@@ -31,6 +31,8 @@ interface UnifiedNotesInputProps {
   allowTranscriptionEditing?: boolean
   /** أزرار إضافية تظهر تحت زر الترجمة (مثل زر الكاميرا في صفحة التعديل)؛ تُخفى أثناء التسجيل. */
   extraActions?: ReactNode
+  /** يخفي أزرار الترجمة (مثل ملاحظات توليد صورة الفستان التي تُرسل للذكاء الاصطناعي كما هي). */
+  hideTranslation?: boolean
 }
 
 export default function UnifiedNotesInput({
@@ -44,7 +46,8 @@ export default function UnifiedNotesInput({
   placeholder = 'اكتب ملاحظاتك هنا أو اضغط على المايكروفون للتسجيل الصوتي...',
   appendTranscriptionToNotes = true,
   allowTranscriptionEditing = false,
-  extraActions
+  extraActions,
+  hideTranslation = false
 }: UnifiedNotesInputProps) {
   const { t, isArabic } = useTranslation()
   const [isRecording, setIsRecording] = useState(false)
@@ -633,7 +636,7 @@ export default function UnifiedNotesInput({
             </button>
           )}
 
-          <div className="relative language-dropdown-container">
+          {!hideTranslation && <div className="relative language-dropdown-container">
             <button
               type="button"
               onClick={translateAllTexts}
@@ -681,7 +684,7 @@ export default function UnifiedNotesInput({
                 </motion.div>
               )}
             </AnimatePresence>
-          </div>
+          </div>}
 
           {!isRecording ? extraActions : null}
         </div>
@@ -775,7 +778,7 @@ export default function UnifiedNotesInput({
                         </button>
                       )}
 
-                      {note.transcription && !note.translatedText && editingTranscriptionId !== note.id && (
+                      {!hideTranslation && note.transcription && !note.translatedText && editingTranscriptionId !== note.id && (
                         <button
                           type="button"
                           onClick={() => translateText(note.id, targetLanguage)}

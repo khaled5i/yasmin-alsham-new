@@ -1,0 +1,810 @@
+// جسر توليد صورة الفستان على كمبيوتر المالك.
+//
+// الموقع (من أي جهاز) ينشئ مهمة في جدول ai_dress_jobs، وهذا البرنامج يستلمها ويولّد الصورة باشتراكات المالك:
+//   1. الوصف: Opus عبر Claude Code (claude -p) بحساب المالك، وإن تعذّر فـ Codex (اشتراك ChatGPT).
+//   2. الصورة: Codex (codex exec + أداة توليد الصور) باشتراك ChatGPT.
+//   3. رفع الصورة إلى Storage وإضافتها إلى الطلب، وتحديث المهمة.
+// ويرسل نبضة كل 30 ثانية إلى ai_bridge_status حتى يعرف الموقع أن الكمبيوتر متصل.
+//
+// التشغيل: run-bridge.cmd (يعيد التشغيل تلقائيًا)، والتشغيل مع الويندوز: install-autostart.cmd.
+// فحص بلا توليد: node … bridge.mjs --self-test
+// تجربة محلية بلا قاعدة بيانات: node … bridge.mjs --local <مجلد فيه input.json>
+//
+// تسجيل الدخول يبقى على هذا الكمبيوتر فقط (Claude Code وCodex)، ولا يُرسل منه شيء إلى الموقع.
+
+import { createRequire } from 'node:module'
+import { spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const BRIDGE_VERSION = '1.0.0'
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const ROOT = path.resolve(HERE, '..', '..')
+const require = createRequire(path.join(ROOT, 'package.json'))
+const sharp = require('sharp')
+const { createClient } = require('@supabase/supabase-js')
+const lib = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'server', 'dress-image.ts')).href)
+
+const POLL_MS = 3000
+const HEARTBEAT_MS = 30_000
+const ENGINE_CHECK_MS = 10 * 60_000
+const PROMPT_TIMEOUT_MS = 4 * 60_000
+const IMAGE_TIMEOUT_MS = 7 * 60_000
+const BUCKET = 'order-images'
+const HOST = os.hostname()
+const DATA_DIR = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'yasmin-ai-bridge')
+const LOG_DIR = path.join(DATA_DIR, 'logs')
+const WORK_DIR = path.join(os.tmpdir(), 'yasmin-ai-bridge')
+const LOCK_FILE = path.join(DATA_DIR, 'bridge.pid')
+// تحديث تلقائي: إن تغيّر كود الجسر أو التعليمات يخرج الجسر وهو خامل، فيعيد run-bridge.cmd تشغيله بالكود الجديد.
+const WATCHED_FILES = [
+  fileURLToPath(import.meta.url),
+  path.join(ROOT, 'src', 'lib', 'server', 'dress-image.ts'),
+  path.join(ROOT, 'src', 'lib', 'server', 'design-summary-refine.ts'),
+]
+const CODE_CHECK_MS = 30_000
+const codeStamp = () => WATCHED_FILES.map(file => { try { return fs.statSync(file).mtimeMs } catch { return 0 } }).join(':')
+fs.mkdirSync(LOG_DIR, { recursive: true })
+fs.mkdirSync(WORK_DIR, { recursive: true })
+
+// ---------------------------------------------------------------- إعدادات وسجل
+
+function loadEnv() {
+  const env = {}
+  for (const name of ['.env', '.env.local']) {
+    const file = path.join(ROOT, name)
+    if (!fs.existsSync(file)) continue
+    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const match = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim())
+      if (match) env[match[1]] = match[2].replace(/^"|"$/g, '')
+    }
+  }
+  return { ...env, ...process.env }
+}
+const ENV = loadEnv()
+
+function log(...parts) {
+  const line = `${new Date().toISOString()} ${parts.map(part => (typeof part === 'string' ? part : JSON.stringify(part))).join(' ')}`
+  console.log(line)
+  try { fs.appendFileSync(path.join(LOG_DIR, `bridge-${line.slice(0, 10)}.log`), `${line}\n`) } catch { /* السجل اختياري */ }
+}
+
+// ---------------------------------------------------------------- تشغيل البرامج
+
+/** يشغّل برنامجًا بلا shell، ويقتل شجرته كلها عند انتهاء المهلة. */
+function run(command, args, { input, cwd, timeoutMs, env } = {}) {
+  return new Promise(resolve => {
+    const child = spawn(command, args, { cwd, env: env ?? process.env, windowsHide: true })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
+      else child.kill('SIGKILL')
+    }, timeoutMs ?? 120_000)
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('error', error => { stderr += String(error) })
+    child.on('close', code => { clearTimeout(timer); resolve({ code, stdout, stderr, timedOut }) })
+    if (input !== undefined) child.stdin.end(input)
+    else child.stdin.end()
+  })
+}
+
+const jsonLines = text => text.split(/\r?\n/).map(line => { try { return JSON.parse(line) } catch { return null } }).filter(Boolean)
+
+function versionKey(dir) {
+  const match = /-(\d+)\.(\d+)\.(\d+)/.exec(dir)
+  return match ? match.slice(1).map(Number) : [0, 0, 0]
+}
+
+/** أحدث codex.exe من إضافة ChatGPT في VS Code (تتغير المجلدات مع كل تحديث)، أو المحدد في AI_BRIDGE_CODEX. */
+function findCodex() {
+  if (ENV.AI_BRIDGE_CODEX && fs.existsSync(ENV.AI_BRIDGE_CODEX)) return ENV.AI_BRIDGE_CODEX
+  const extensions = path.join(os.homedir(), '.vscode', 'extensions')
+  if (!fs.existsSync(extensions)) return null
+  const candidates = fs.readdirSync(extensions)
+    .filter(dir => dir.startsWith('openai.chatgpt-'))
+    .map(dir => ({ dir, exe: path.join(extensions, dir, 'bin', 'windows-x86_64', 'codex.exe') }))
+    .filter(item => fs.existsSync(item.exe))
+    .sort((a, b) => {
+      const [x, y] = [versionKey(a.dir), versionKey(b.dir)]
+      return y[0] - x[0] || y[1] - x[1] || y[2] - x[2]
+    })
+  return candidates[0]?.exe ?? null
+}
+
+/** Grok Build الرسمي (x.ai/cli) — يُسجَّل الدخول مرة بـ `grok login` (SuperGrok). */
+function findGrok() {
+  const candidates = [ENV.AI_BRIDGE_GROK, path.join(os.homedir(), '.grok', 'bin', 'grok.exe')].filter(Boolean)
+  return candidates.find(file => fs.existsSync(file)) ?? null
+}
+
+/** Antigravity CLI الرسمي (antigravity.google/cli) — يُسجَّل الدخول مرة بتشغيل `agy` واختيار Google OAuth. */
+function findAgy() {
+  const candidates = [ENV.AI_BRIDGE_AGY, path.join(process.env.LOCALAPPDATA || '', 'agy', 'bin', 'agy.exe')].filter(Boolean)
+  return candidates.find(file => fs.existsSync(file)) ?? null
+}
+
+/**
+ * Claude Code المثبّت عامًّا بـ npm: النسخ الحديثة برنامج مستقل (bin/claude.exe)، والقديمة cli.js يشغّله node.
+ * الترتيب مهم: النسخة القديمة 2.1.42 كانت تفسّر «opus» بـ claude-opus-4-6.
+ */
+function findClaudeCli() {
+  const pkg = path.join(process.env.APPDATA || '', 'npm', 'node_modules', '@anthropic-ai', 'claude-code')
+  const candidates = [ENV.AI_BRIDGE_CLAUDE_CLI, path.join(pkg, 'bin', 'claude.exe'), path.join(pkg, 'cli.js')].filter(Boolean)
+  return candidates.find(file => fs.existsSync(file)) ?? null
+}
+
+/** تشغيل Claude Code سواء كان برنامجًا مستقلًا أو cli.js. */
+const runClaude = (cli, args, options) => /\.[cm]?js$/i.test(cli) ? run(process.execPath, [cli, ...args], options) : run(cli, args, options)
+
+// ---------------------------------------------------------------- المحرّكات
+
+let engines = { promptEngines: [], imageEngine: null, imageEngines: [], codex: null, claude: null, grok: null, gemini: null }
+
+/**
+ * محرّكات الرسم لمهمة: input_meta.imageEngines (للتجارب) أو AI_BRIDGE_IMAGE_ENGINES (الافتراضي codex)،
+ * المتاح منها فقط وبالترتيب نفسه. الأول الناجح هو الصورة الأساسية.
+ */
+function imageEnginesFor(job) {
+  const wanted = Array.isArray(job?.input_meta?.imageEngines) && job.input_meta.imageEngines.length
+    ? job.input_meta.imageEngines
+    : (ENV.AI_BRIDGE_IMAGE_ENGINES || 'codex').split(',').map(item => item.trim()).filter(Boolean)
+  return wanted.filter(name => engines.imageEngines.includes(name))
+}
+
+async function detectEngines() {
+  // قرار المالك (2026-11-28): Opus وحده يفهم الصور ويكتب الوصف دائمًا؛ Codex للرسم فقط.
+  // إن تعذّر Opus يظهر الكمبيوتر «غير متصل» ويبقى التوليد المدفوع. AI_BRIDGE_PROMPT_ENGINES=claude,codex يعيد Codex احتياطيًا.
+  const wanted = (ENV.AI_BRIDGE_PROMPT_ENGINES || 'claude').split(',').map(item => item.trim()).filter(Boolean)
+  const codex = findCodex()
+  let codexReady = false
+  if (codex) {
+    const status = await run(codex, ['login', 'status'], { timeoutMs: 30_000 })
+    codexReady = status.code === 0 && /chatgpt/i.test(`${status.stdout}${status.stderr}`)
+    if (!codexReady) log('codex: not logged in with ChatGPT', (status.stdout + status.stderr).trim().slice(0, 200))
+  } else {
+    log('codex: codex.exe not found (install the ChatGPT/Codex VS Code extension or set AI_BRIDGE_CODEX)')
+  }
+  // Claude Code يرفض العمل إن شُغّل الجسر من داخل جلسة Claude Code؛ حينها يكتب Codex الوصف.
+  const claude = findClaudeCli()
+  const claudeReady = Boolean(claude) && !process.env.CLAUDECODE
+  if (claude && process.env.CLAUDECODE) log('claude: skipped (bridge was started from inside a Claude Code session)')
+  const promptEngines = wanted.filter(name => (name === 'claude' && claudeReady) || (name === 'codex' && codexReady))
+  const grok = findGrok()
+  const gemini = findAgy()
+  const apiReady = Boolean(ENV.OPENROUTER_API_KEY)
+  const imageEngines = [codexReady && 'codex', grok && 'grok', gemini && 'gemini', apiReady && 'google', apiReady && 'openai'].filter(Boolean)
+  engines = {
+    promptEngines, imageEngine: imageEngines[0] ?? null, imageEngines,
+    codex: codexReady ? codex : null, claude: claudeReady ? claude : null, grok, gemini,
+  }
+  return engines
+}
+
+/**
+ * Opus يكتب الوصف (نفس تعليمات Sol ونفس ترتيب الصور). task من lib.dressTask: تصميم جديد أو «تعديل بالذكاء الاصطناعي».
+ * الرد بجزأين: تحليل (للسجل) ثم البرومبت (لنموذج الصور فقط).
+ */
+async function promptViaClaude(task) {
+  const images = task.images
+  const content = [{ type: 'text', text: task.material }]
+  images.forEach((image, index) => {
+    const match = /^data:(image\/[a-z]+);base64,(.*)$/s.exec(image.data)
+    content.push({ type: 'text', text: `Image ${index + 1} — ${image.label}:` })
+    content.push({ type: 'image', source: { type: 'base64', media_type: match[1], data: match[2] } })
+  })
+  content.push({ type: 'text', text: 'Write the ANALYSIS and the PROMPT now, in the required format.' })
+  const message = JSON.stringify({ type: 'user', message: { role: 'user', content } })
+  const args = [
+    '-p',
+    '--model', ENV.AI_BRIDGE_CLAUDE_MODEL || 'opus',
+    '--system-prompt', `${task.instructions}\n\n${task.tagFormat}`,
+    '--tools', '',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--max-turns', '1',
+    '--no-session-persistence',
+    '--strict-mcp-config',
+  ]
+  const result = await runClaude(engines.claude, args, { input: `${message}\n`, cwd: WORK_DIR, timeoutMs: PROMPT_TIMEOUT_MS })
+  const events = jsonLines(result.stdout)
+  const final = events.filter(event => event.type === 'result').pop()
+  const text = typeof final?.result === 'string' ? final.result.trim() : ''
+  if (result.timedOut) throw new Error('claude: timed out')
+  const parsed = final && !final.is_error ? lib.parseDressPromptReply(text) : null
+  if (!parsed) throw new Error(`claude: ${(text || result.stderr || `exit ${result.code}`).slice(0, 300)}`)
+  // معرّف النموذج الفعلي (لا الاسم المختصر) من رسالة البدء أو من استهلاك الردّ، ليُسجَّل مع المهمة.
+  const model = events.find(event => event.type === 'system' && event.subtype === 'init')?.model
+    || Object.keys(final.modelUsage || {})[0] || null
+  return { ...parsed, model }
+}
+
+/** Codex يقرأ النتيجة النهائية من أحداث --json: آخر رسالة للوكيل، ومعرّف المحادثة. */
+function readCodexEvents(stdout) {
+  const events = jsonLines(stdout)
+  const threadId = events.find(event => event.type === 'thread.started')?.thread_id ?? null
+  const messages = events.filter(event => event.type === 'item.completed' && event.item?.type === 'agent_message').map(event => event.item.text)
+  const errors = events.filter(event => event.type === 'error' || event.type === 'turn.failed')
+    .map(event => event.message || event.error?.message || JSON.stringify(event)).join(' | ')
+  return { threadId, lastMessage: messages.pop() ?? '', errors }
+}
+
+/** بديل: Codex (اشتراك ChatGPT) يكتب الوصف حين لا يتوفر Claude. */
+async function promptViaCodex(spec, files) {
+  const list = spec.images.map((image, index) => `Image ${index + 1} — ${image.label}`).join('\n')
+  const task = [
+    spec.instructions,
+    '---',
+    spec.material,
+    list,
+    '---',
+    `Do not generate any image, do not run commands, do not edit files.\n\n${spec.tagFormat}`,
+  ].join('\n\n')
+  const args = ['exec', '--skip-git-repo-check', '-s', 'read-only', '--json', '--disable', 'image_generation']
+  for (const file of files) args.push('-i', file)
+  args.push('-')
+  const result = await run(engines.codex, args, { input: task, cwd: WORK_DIR, timeoutMs: PROMPT_TIMEOUT_MS })
+  const { lastMessage, errors } = readCodexEvents(result.stdout)
+  if (result.timedOut) throw new Error('codex prompt: timed out')
+  const parsed = lib.parseDressPromptReply(lastMessage)
+  if (!parsed) throw new Error(`codex prompt: ${(errors || lastMessage || result.stderr || `exit ${result.code}`).slice(0, 300)}`)
+  return parsed
+}
+
+/** صور في صورة واحدة جنبًا إلى جنب (بالارتفاع نفسه). */
+async function sideBySide(files, out) {
+  const HEIGHT = 1024
+  const GAP = 24
+  const tiles = await Promise.all(files.map(file => sharp(file).resize({ height: HEIGHT }).jpeg({ quality: 88 }).toBuffer({ resolveWithObject: true })))
+  const width = tiles.reduce((sum, tile) => sum + tile.info.width, 0) + GAP * (tiles.length - 1)
+  let left = 0
+  const composite = tiles.map(tile => { const item = { input: tile.data, left, top: 0 }; left += tile.info.width + GAP; return item })
+  await sharp({ create: { width, height: HEIGHT, channels: 3, background: '#ffffff' } })
+    .composite(composite).resize({ width: Math.min(width, 3072), withoutEnlargement: true }).jpeg({ quality: 88 }).toFile(out)
+}
+
+/**
+ * أدوات الرسم تقبل عددًا محدودًا من الصور المرجعية (Codex وGrok: 5، Gemini: 3).
+ * إن زادت الصور: mergeSketches يدمج رسمتي الأمام والخلف أولًا في صورة واحدة، ثم يُدمج ما زاد عن الحد
+ * (المراجع في الآخر دائمًا) في صورة واحدة، مع جملة تشرح للنموذج أي جزء يقابل أي «Image N» في الوصف.
+ * tag يفصل ملفات كل محرّك لأن المحرّكات تعمل معًا في المجلد نفسه.
+ */
+async function packImages(images, files, dir, { max, mergeSketches = false, tag }) {
+  let groups = images.map((_, index) => [index])
+  if (groups.length > max && mergeSketches && images.length >= 2 && /sketch/i.test(images[0].label) && /sketch/i.test(images[1].label)) {
+    groups = [[0, 1], ...groups.slice(2)]
+  }
+  if (groups.length > max) groups = [...groups.slice(0, max - 1), groups.slice(max - 1).flat()]
+  const packed = []
+  const legend = []
+  // رقم الصورة كما في الوصف (Image N)، حتى لو أُسقطت صور قبلها.
+  const number = index => images[index].number ?? index + 1
+  for (const [position, group] of groups.entries()) {
+    if (group.length === 1) {
+      packed.push(files[group[0]])
+      legend.push(`attached image ${position + 1} = Image ${number(group[0])} (${images[group[0]].label})`)
+      continue
+    }
+    const out = path.join(dir, `${tag}-pack-${position + 1}.jpg`)
+    await sideBySide(group.map(index => files[index]), out)
+    packed.push(out)
+    legend.push(`attached image ${position + 1} = a side-by-side collage of ${group.map(index => `Image ${number(index)} (${images[index].label})`).join(', ')}, from left to right`)
+  }
+  return { files: packed, legend: legend.join('; ') }
+}
+
+/** يرفض الصور غير العرضية (المطلوب صورة 3:2 فيها الخلف يسارًا والأمام يمينًا). */
+async function checkLandscape(engine, file) {
+  const meta = await sharp(file).metadata()
+  if (!meta.width || !meta.height || meta.width < meta.height * 1.2) throw new Error(`${engine} image: not landscape (${meta.width}x${meta.height})`)
+  return { file, width: meta.width, height: meta.height }
+}
+
+/** Codex يرسم الصورة بأداة توليد الصور (اشتراك ChatGPT) بالصور المرجعية نفسها وبالترتيب نفسه. */
+async function imageViaCodex(prompt, images, files, dir, rules = lib.DRESS_IMAGE_STRICT_RULES) {
+  const packed = await packImages(images, files, dir, { max: 5, tag: 'codex' })
+  const task = [
+    'Use your image generation tool to create exactly ONE image from the PROMPT below.',
+    `The attached images are, in order: ${packed.legend}. Pass them as reference images to the image generation.`,
+    'Pass the PROMPT to the image generation tool word for word: do not shorten, summarise, rephrase, soften or add to it.',
+    `It is a binding specification: ${rules}`,
+    'Landscape 3:2 output (1536x1024). Do not run any shell commands, do not edit files, do not ask questions.',
+    'When done, reply with the saved image path only.',
+    '',
+    'PROMPT:',
+    prompt,
+  ].join('\n')
+  const args = ['exec', '--skip-git-repo-check', '-s', 'read-only', '--json']
+  for (const file of packed.files) args.push('-i', file)
+  args.push('-')
+  const result = await run(engines.codex, args, { input: task, cwd: WORK_DIR, timeoutMs: IMAGE_TIMEOUT_MS })
+  const { threadId, lastMessage, errors } = readCodexEvents(result.stdout)
+  if (result.timedOut) throw new Error('codex image: timed out')
+  const dirs = [
+    threadId && path.join(os.homedir(), '.codex', 'generated_images', threadId),
+  ].filter(Boolean)
+  let file = null
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue
+    const pngs = fs.readdirSync(dir).filter(name => /\.(png|jpe?g|webp)$/i.test(name))
+      .map(name => path.join(dir, name)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)
+    if (pngs.length) { file = pngs[0]; break }
+  }
+  if (!file) {
+    const said = lastMessage.trim().replace(/^["']|["']$/g, '')
+    if (said && fs.existsSync(said)) file = said
+  }
+  if (!file) throw new Error(`codex image: no image (${(errors || lastMessage || result.stderr || `exit ${result.code}`).slice(0, 300)})`)
+  return checkLandscape('codex', file)
+}
+
+/** أحدث ملف صورة بهذا الاسم (أو أي صورة أحدث من since) داخل مجلد، بعمق محدود. */
+function findImageFile(root, { name, since, depth = 6 }) {
+  let best = null
+  const walk = (dir, level) => {
+    if (level > depth || !fs.existsSync(dir)) return
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) { walk(full, level + 1); continue }
+      if (!/\.(png|jpe?g|webp)$/i.test(entry.name)) continue
+      if (name && entry.name !== name) continue
+      const mtime = fs.statSync(full).mtimeMs
+      if (since && mtime < since) continue
+      if (!best || mtime > best.mtime) best = { file: full, mtime }
+    }
+  }
+  walk(root, 0)
+  return best?.file ?? null
+}
+
+/** مسار صورة موجود فعلًا داخل نص رد الوكيل. */
+function pathInText(text) {
+  for (const match of String(text).matchAll(/[A-Za-z]:[\\/][^\s"'`<>|*?]+?\.(?:png|jpe?g|webp)/gi)) {
+    const candidate = match[0].replace(/\\\\/g, '\\')
+    if (fs.existsSync(candidate)) return candidate
+  }
+  return null
+}
+
+const DRAW_VERBATIM = 'Do not shorten, summarise, rephrase, soften or add anything to the PROMPT.'
+
+/**
+ * Grok Build (اشتراك SuperGrok): أداة image_edit تقبل الصور المرجعية بمساراتها.
+ * الصلاحية لأداة الرسم وحدها (dontAsk + allow image_edit)، لا أوامر ولا ملفات.
+ */
+async function imageViaGrok(prompt, images, files, dir, rules = lib.DRESS_IMAGE_STRICT_RULES) {
+  const packed = await packImages(images, files, dir, { max: 5, tag: 'grok' })
+  const filename = `dress-${randomUUID().slice(0, 8)}.jpg`
+  const instruction = [
+    'Call the image_edit tool exactly ONCE and nothing else. Do not ask questions.',
+    `image: ${JSON.stringify(packed.files)}`,
+    'aspect_ratio: "3:2"',
+    `filename: "${filename}"`,
+    `prompt: this line first — "Reference images, in order: ${packed.legend}." — then the PROMPT between <PROMPT> and </PROMPT>, word for word. ${DRAW_VERBATIM}`,
+    `It is a binding specification: ${rules}`,
+    'When the tool returns, reply with only the saved file path.',
+    '<PROMPT>', prompt, '</PROMPT>',
+  ].join('\n')
+  const args = [
+    '--no-auto-update', '-p', instruction,
+    '--tools', 'image_edit', '--allow', 'image_edit', '--permission-mode', 'dontAsk',
+    '--output-format', 'json', '--no-memory', '--no-subagents', '--max-turns', '4', '--cwd', dir,
+  ]
+  const started = Date.now()
+  const result = await run(engines.grok, args, { cwd: dir, timeoutMs: IMAGE_TIMEOUT_MS })
+  if (result.timedOut) throw new Error('grok image: timed out')
+  let reply = ''
+  let sessionId = null
+  try {
+    const json = JSON.parse(result.stdout.slice(result.stdout.indexOf('{')))
+    reply = json.text ?? ''
+    sessionId = json.sessionId ?? null
+  } catch { reply = result.stdout }
+  // Grok قد يتجاهل filename ويرد بمسار نسبي (images/1.jpg) داخل مجلد جلسته: ~/.grok/sessions/<cwd>/<sessionId>/images/.
+  const sessions = path.join(os.homedir(), '.grok', 'sessions')
+  const sessionDir = sessionId && fs.existsSync(sessions)
+    ? fs.readdirSync(sessions).map(cwd => path.join(sessions, cwd, sessionId)).find(candidate => fs.existsSync(candidate))
+    : null
+  const file = pathInText(reply)
+    ?? (sessionDir && findImageFile(sessionDir, { since: started - 5_000 }))
+    ?? findImageFile(sessions, { name: filename })
+  if (!file) throw new Error(`grok image: no image (${(reply || result.stderr || `exit ${result.code}`).slice(0, 300)})`)
+  return checkLandscape('grok', file)
+}
+
+/**
+ * Gemini عبر Antigravity CLI (اشتراك Google AI Pro): الوكيل الفرعي image-generator يستدعي generate_image.
+ * الأداة تقبل 3 صور مرجعية فقط؛ تُدمج الرسمتان في صورة واحدة أولًا.
+ */
+async function imageViaGemini(prompt, images, files, dir, rules = lib.DRESS_IMAGE_STRICT_RULES) {
+  const packed = await packImages(images, files, dir, { max: 3, mergeSketches: true, tag: 'gemini' })
+  const started = Date.now()
+  const instruction = [
+    'Invoke the image-generator subagent exactly once, and nothing else. It must call generate_image exactly once:',
+    `- reference images (absolute paths, in this order): ${packed.files.join(' ; ')}`,
+    `- what each reference image is: ${packed.legend}`,
+    '- landscape 3:2 output, the highest-quality image model available',
+    `- the image prompt is the PROMPT between <PROMPT> and </PROMPT>, word for word. ${DRAW_VERBATIM}`,
+    `It is a binding specification: ${rules}`,
+    'When it finishes, reply with only the absolute path of the generated image file exactly as the tool reports it.',
+    '<PROMPT>', prompt, '</PROMPT>',
+  ].join('\n')
+  const args = ['-p', instruction, '--output-format', 'json', '--print-timeout', `${Math.round(IMAGE_TIMEOUT_MS / 60_000)}m`]
+  const result = await run(engines.gemini, args, { cwd: dir, timeoutMs: IMAGE_TIMEOUT_MS + 30_000 })
+  if (result.timedOut) throw new Error('gemini image: timed out')
+  let reply = ''
+  try { const json = JSON.parse(result.stdout.slice(result.stdout.indexOf('{'))); reply = `${json.response ?? ''} ${json.error ?? ''}` } catch { reply = result.stdout }
+  const file = pathInText(reply) ?? findImageFile(path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain'), { since: started })
+  if (!file) throw new Error(`gemini image: no image (${(reply || result.stderr || `exit ${result.code}`).slice(0, 300)})`)
+  return checkLandscape('gemini', file)
+}
+
+/**
+ * محرّكات الـ API المدفوعة عبر OpenRouter (OPENROUTER_API_KEY): نفس وصف أوبوس ونفس الصور بترتيبها (Image 1، 2، …)،
+ * بلا تجميع ولا وكيل وسيط. google = Nano Banana من جوجل، openai = gpt-image. التكلفة على رصيد OpenRouter لا الاشتراكات.
+ */
+const API_IMAGE_MODELS = {
+  google: () => ENV.AI_BRIDGE_GOOGLE_IMAGE_MODEL || 'google/gemini-nano-banana-2.1',
+  openai: () => ENV.AI_BRIDGE_OPENAI_IMAGE_MODEL || lib.DRESS_IMAGE_MODEL,
+}
+
+function apiImageEngine(name) {
+  return async function imageViaApi(prompt, images, files, dir) {
+    const model = API_IMAGE_MODELS[name]()
+    // إن أُسقطت صور، تتغير مواقعها؛ سطر تعريف يربط كل مرجع برقمه في الوصف.
+    const renumbered = images.some((image, index) => (image.number ?? index + 1) !== index + 1)
+    const legend = images.map((image, index) => `reference ${index + 1} = Image ${image.number ?? index + 1} (${image.label})`).join('; ')
+    const body = {
+      model, prompt: renumbered ? `Reference images, in order: ${legend}.\n\n${prompt}` : prompt, aspect_ratio: '3:2', n: 1,
+      input_references: images.map(image => ({ type: 'image_url', image_url: { url: image.data } })),
+      ...(name === 'openai' ? { quality: 'high', output_format: 'jpeg', output_compression: 92 } : {}),
+    }
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), IMAGE_TIMEOUT_MS)
+    let raw = ''
+    let status = 0
+    try {
+      const response = await fetch('https://openrouter.ai/api/v1/images', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${ENV.OPENROUTER_API_KEY}`, 'Content-Type': 'application/json', 'X-Title': 'Yasmin Al-Sham dress image (bridge)' },
+        body: JSON.stringify(body), signal: controller.signal,
+      })
+      status = response.status
+      raw = await response.text()
+    } catch (error) {
+      throw new Error(`${name} image: ${controller.signal.aborted ? 'timed out' : String(error.message || error)}`)
+    } finally { clearTimeout(timer) }
+    if (status < 200 || status >= 300) throw new Error(`${name} image: HTTP ${status} ${raw.slice(0, 200)}`)
+    let data = null
+    try { data = JSON.parse(raw) } catch { /* يقع أدناه */ }
+    const b64 = data?.data?.[0]?.b64_json
+    if (typeof b64 !== 'string' || b64.length < 1000) throw new Error(`${name} image: no image (${raw.slice(0, 200)})`)
+    // خارج مجلد العمل لأن generate يحذفه قبل الرفع (مثل مجلدات ~/.codex و~/.grok)؛ ما مضى عليه يوم يُحذف.
+    const outDir = path.join(WORK_DIR, 'api-images')
+    fs.mkdirSync(outDir, { recursive: true })
+    for (const old of fs.readdirSync(outDir)) {
+      const oldFile = path.join(outDir, old)
+      try { if (Date.now() - fs.statSync(oldFile).mtimeMs > 86_400_000) fs.rmSync(oldFile, { force: true }) } catch { /* تجاهل */ }
+    }
+    const file = path.join(outDir, `${name}-${randomUUID()}.jpg`)
+    await sharp(Buffer.from(b64, 'base64')).flatten({ background: '#ffffff' }).jpeg({ quality: 92 }).toFile(file)
+    log('api image', name, model, `cost ${data?.usage?.cost ?? '?'}`)
+    return checkLandscape(name, file)
+  }
+}
+
+const IMAGE_ENGINES = { codex: imageViaCodex, grok: imageViaGrok, gemini: imageViaGemini, google: apiImageEngine('google'), openai: apiImageEngine('openai') }
+
+/** رسالة عربية مفهومة للنافذة، والتفاصيل التقنية تبقى في السجل. */
+function friendlyError(error) {
+  const text = String(error?.message || error)
+  // مثال حقيقي من Claude Code (2026-11-28): «You're out of extra usage · resets 5:30pm (Asia/Riyadh)».
+  if (/usage limit|out of (extra )?usage|rate limit|quota|limit reached|too many requests|429/i.test(text)) {
+    const reset = /resets ([^()·|]+?)\s*(\(|$|\|)/i.exec(text)?.[1]?.trim()
+    return `وصلتِ إلى حد الاشتراك مؤقتًا على الكمبيوتر${reset ? ` (يتجدد ${reset})` : ''}؛ استخدمي التوليد المدفوع أو جرّبي لاحقًا`
+  }
+  if (/not landscape/.test(text)) return 'رسم ChatGPT صورة غير عرضية؛ أعيدي المحاولة'
+  if (/attachments|مرفقات/i.test(text)) return 'عدد الصور المرسلة أكبر مما يقبله ChatGPT؛ قلّلي الصور المرجعية وأعيدي المحاولة'
+  if (/timed out/.test(text)) return 'تأخر التوليد على الكمبيوتر كثيرًا؛ أعيدي المحاولة'
+  if (/safety|moderation|policy|refus/i.test(text)) return 'رفض الذكاء الاصطناعي هذا الطلب؛ جرّبي صورًا مرجعية أخرى'
+  return 'تعذّر التوليد على الكمبيوتر؛ أعيدي المحاولة أو استخدمي التوليد المدفوع'
+}
+
+// ---------------------------------------------------------------- خط التوليد
+
+/** يحوّل صور المهمة إلى ملفات JPEG مرقّمة (لـ Codex) بنفس ترتيب labelledImages. */
+async function writeImageFiles(images, dir) {
+  fs.mkdirSync(dir, { recursive: true })
+  const files = []
+  for (const [index, image] of images.entries()) {
+    const buffer = Buffer.from(image.data.split(',')[1], 'base64')
+    const name = `${index + 1}-${image.label.toLowerCase().replace(/[^a-z]+/g, '-').replace(/-+$/, '')}.jpg`
+    const file = path.join(dir, name)
+    await sharp(buffer).flatten({ background: '#ffffff' }).jpeg({ quality: 90 }).toFile(file)
+    files.push(file)
+  }
+  return files
+}
+
+/** الخط الكامل لمهمة واحدة. onStage يُستدعى عند كل مرحلة، وshouldStop للتوقف إن أُلغيت المهمة. */
+async function generate(input, { onStage = async () => {}, shouldStop = async () => false, promptOnly = false, imageEngines = ['codex'] } = {}) {
+  // تصميم جديد أو «تعديل بالذكاء الاصطناعي»: الصور والتعليمات وقواعد الرسم من lib.dressTask.
+  const task = lib.dressTask(input)
+  const images = task.images
+  const dir = path.join(WORK_DIR, randomUUID())
+  try {
+    const files = await writeImageFiles(images, dir)
+    let prompt = null
+    let analysis = ''
+    let promptEngine = null
+    let useImages = []
+    const failures = []
+    for (const name of engines.promptEngines) {
+      await onStage('prompt', name)
+      try {
+        const reply = name === 'claude' ? await promptViaClaude(task) : await promptViaCodex(task, files)
+        prompt = reply.prompt
+        analysis = reply.analysis
+        useImages = reply.useImages ?? []
+        promptEngine = name === 'claude' ? `claude:${reply.model || ENV.AI_BRIDGE_CLAUDE_MODEL || 'opus'}` : 'codex'
+        if (name === 'claude') log('prompt model', reply.model || 'unknown')
+        break
+      } catch (error) {
+        failures.push(String(error.message || error))
+        log('prompt engine failed', name, String(error.message || error).slice(0, 300))
+      }
+    }
+    if (!prompt) throw new Error(failures.join(' | ') || 'no prompt engine available')
+    if (promptOnly) return { prompt, analysis, promptEngine, imageEngine: null, imageFile: null }
+    if (await shouldStop()) return null
+    // الوصف والتحليل يُحفظان قبل الرسم، حتى يبقيا للتشخيص لو فشل الرسم.
+    if (!imageEngines.length) throw new Error('no image engine available')
+    // الصور التي طلبها الكاتب لمحرّك الرسم (مهم في «التوليد السريع»: صور القياسات والمكرر لا تُرسل ولا تُجمّع).
+    // تحتفظ كل صورة برقمها الأصلي (Image N) لأن الوصف يشير إليها به. الرسمات تُرسل دائمًا.
+    const numbered = images.map((image, index) => ({ ...image, number: index + 1 }))
+    const keep = new Set(useImages)
+    const wanted = keep.size ? numbered.filter(image => keep.has(image.number) || /sketch/i.test(image.label)) : numbered
+    const chosen = wanted.length ? wanted : numbered
+    const chosenFiles = chosen.map(image => files[image.number - 1])
+    await onStage('image', imageEngines.join('+'), { prompt, analysis, promptEngine, useImages: chosen.map(image => image.number) })
+    // الوصف نفسه لكل المحرّكات، والرسم كله في الوقت نفسه.
+    const drawings = await Promise.all(imageEngines.map(async name => {
+      const began = Date.now()
+      try {
+        const image = await IMAGE_ENGINES[name](prompt, chosen, chosenFiles, dir, task.strictRules)
+        return { engine: name, file: image.file, seconds: Math.round((Date.now() - began) / 1000) }
+      } catch (error) {
+        log('image engine failed', name, String(error?.message || error).slice(0, 300))
+        return { engine: name, error: String(error?.message || error), seconds: Math.round((Date.now() - began) / 1000) }
+      }
+    }))
+    const ok = drawings.filter(item => item.file)
+    if (!ok.length) throw new Error(drawings.map(item => item.error).join(' | '))
+    return { prompt, analysis, promptEngine, imageEngine: ok[0].engine, imageFile: ok[0].file, drawings }
+  } finally {
+    // الصور المرسومة تُحفظ في مجلدات كل أداة (~/.codex، ~/.grok، ~/.gemini)، لا في مجلد العمل.
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// ---------------------------------------------------------------- قاعدة البيانات
+
+function supabaseClient() {
+  const url = ENV.NEXT_PUBLIC_SUPABASE_URL
+  const key = ENV.SUPABASE_SERVICE_ROLE_KEY
+  if (!url || !key) throw new Error('NEXT_PUBLIC_SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY missing in .env.local')
+  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
+}
+
+async function heartbeat(db) {
+  const { error } = await db.from('ai_bridge_status').upsert({
+    id: 'main',
+    last_seen: new Date().toISOString(),
+    // drawEngines: ما يرسم كل طلب من الموقع (AI_BRIDGE_IMAGE_ENGINES المتاح منها)؛ imageEngines: كل ما هو مثبّت.
+    info: { host: HOST, version: BRIDGE_VERSION, pid: process.pid, promptEngines: engines.promptEngines, imageEngine: imageEnginesFor(null)[0] ?? engines.imageEngine, imageEngines: engines.imageEngines, drawEngines: imageEnginesFor(null) },
+  })
+  if (error) log('heartbeat failed', error.message)
+}
+
+async function uploadImage(db, file) {
+  const jpeg = await sharp(file).flatten({ background: '#ffffff' }).jpeg({ quality: 90 }).toBuffer()
+  const month = new Date().toISOString().slice(0, 7)
+  const { data, error } = await db.storage.from(BUCKET).upload(`ai-dress/${month}/${randomUUID()}.jpg`, jpeg, { contentType: 'image/jpeg', upsert: false })
+  if (error || !data) throw new Error(`upload: ${error?.message}`)
+  return db.storage.from(BUCKET).getPublicUrl(data.path).data.publicUrl
+}
+
+async function processJob(db, job) {
+  const started = Date.now()
+  const update = patch => db.from('ai_dress_jobs').update(patch).eq('id', job.id)
+  // kind: 'edit' = «تعديل بالذكاء الاصطناعي» على صورة مولّدة؛ غير ذلك توليد من التصميم.
+  const input = lib.parseDressEditInput(job.input) ?? lib.parseDressImageInput(job.input)
+  log('job start', job.id, job.order_id ? `order ${job.order_id}` : 'new order', lib.isDressEditInput(input) ? 'edit' : 'design')
+  if (!input) {
+    await update({ status: 'failed', error: 'بيانات المهمة غير صالحة', input: null, finished_at: new Date().toISOString() })
+    return
+  }
+  const meta = { ...(job.input_meta ?? {}) }
+  try {
+    const result = await generate(input, {
+      imageEngines: imageEnginesFor(job),
+      onStage: async (stage, engine, extra) => {
+        if (stage === 'prompt') await update({ stage, prompt_engine: engine })
+        else if (extra?.prompt) {
+          meta.analysis = extra.analysis || null
+          meta.useImages = extra.useImages ?? null
+          await update({ stage, prompt: extra.prompt, prompt_engine: extra.promptEngine, input_meta: meta })
+        } else await update({ stage })
+      },
+      shouldStop: async () => {
+        const { data } = await db.from('ai_dress_jobs').select('status').eq('id', job.id).maybeSingle()
+        return data?.status === 'cancelled'
+      },
+    })
+    if (!result) { log('job cancelled', job.id); return }
+    await update({ stage: 'upload' })
+    // كل صورة ناجحة تُرفع وتُضاف إلى صور الطلب؛ الأولى هي الأساسية (تُقصّ إلى «التصميم النهائي»).
+    meta.images = []
+    for (const drawing of result.drawings) {
+      if (!drawing.file) { meta.images.push({ engine: drawing.engine, error: drawing.error.slice(0, 300), seconds: drawing.seconds }); continue }
+      const url = await uploadImage(db, drawing.file)
+      meta.images.push({ engine: drawing.engine, url, seconds: drawing.seconds })
+      if (job.order_id) {
+        const { error } = await db.rpc('ai_dress_job_append_image', { p_order_id: job.order_id, p_url: url })
+        if (error) log('append to order failed', job.order_id, error.message)
+      }
+    }
+    const imageUrl = meta.images.find(item => item.url)?.url
+    await update({
+      status: 'done', stage: null, image_url: imageUrl, prompt: result.prompt, input_meta: meta,
+      prompt_engine: result.promptEngine, image_engine: meta.images.filter(item => item.url).map(item => item.engine).join('+'),
+      input: null, finished_at: new Date().toISOString(),
+    })
+    log('job done', job.id, `${Math.round((Date.now() - started) / 1000)}s`, result.promptEngine,
+      meta.images.map(item => `${item.engine}:${item.url ? 'ok' : 'failed'}:${item.seconds}s`).join(' '))
+  } catch (error) {
+    log('job failed', job.id, String(error?.message || error).slice(0, 500))
+    await update({ status: 'failed', stage: null, error: friendlyError(error), input: null, finished_at: new Date().toISOString() })
+  }
+}
+
+async function claimNext(db) {
+  const { data: next } = await db.from('ai_dress_jobs').select('id').eq('status', 'pending').order('created_at').limit(1)
+  if (!next?.length) return null
+  const { data: claimed } = await db.from('ai_dress_jobs')
+    .update({ status: 'processing', started_at: new Date().toISOString(), bridge_host: HOST })
+    .eq('id', next[0].id).eq('status', 'pending')
+    .select('id, order_id, input, input_meta')
+  return claimed?.[0] ?? null
+}
+
+// ---------------------------------------------------------------- نسخة واحدة فقط
+
+function acquireLock() {
+  fs.mkdirSync(DATA_DIR, { recursive: true })
+  if (fs.existsSync(LOCK_FILE)) {
+    const pid = Number(fs.readFileSync(LOCK_FILE, 'utf8'))
+    if (pid && pid !== process.pid) {
+      try { process.kill(pid, 0); return false } catch { /* العملية القديمة انتهت */ }
+    }
+  }
+  fs.writeFileSync(LOCK_FILE, String(process.pid))
+  const release = () => { try { if (Number(fs.readFileSync(LOCK_FILE, 'utf8')) === process.pid) fs.rmSync(LOCK_FILE) } catch { /* */ } }
+  process.on('exit', release)
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(signal, () => { release(); process.exit(0) })
+  return true
+}
+
+// ---------------------------------------------------------------- الأوضاع
+
+async function selfTest() {
+  console.log('Yasmin AI bridge', BRIDGE_VERSION, 'on', HOST)
+  console.log('codex.exe :', findCodex() ?? 'NOT FOUND')
+  console.log('claude cli:', findClaudeCli() ?? 'NOT FOUND')
+  const found = await detectEngines()
+  console.log('prompt engines:', found.promptEngines.join(', ') || 'NONE')
+  console.log('grok.exe  :', found.grok ?? 'NOT FOUND')
+  console.log('agy.exe   :', found.gemini ?? 'NOT FOUND')
+  console.log('image engines :', found.imageEngines.join(', ') || 'NONE', `(default: ${ENV.AI_BRIDGE_IMAGE_ENGINES || 'codex'})`)
+  try {
+    const db = supabaseClient()
+    const { error } = await db.from('ai_bridge_status').select('id').limit(1)
+    console.log('database      :', error ? `ERROR ${error.message} (apply migration 20261128150000?)` : 'OK')
+  } catch (error) {
+    console.log('database      :', String(error.message || error))
+  }
+  console.log('logs          :', LOG_DIR)
+}
+
+/**
+ * تجربة محلية: <dir>/input.json بنفس جسم طلب الموقع ⇒ <dir>/bridge-prompt[-tag].txt و bridge-output[-tag].jpg.
+ * --prompt-only: الوصف فقط (بلا رسم)، و --tag <اسم> لتجارب متعددة في المجلد نفسه.
+ */
+async function localRun(dir, { promptOnly = false, tag = '' } = {}) {
+  await detectEngines()
+  log('local run with', engines)
+  const raw = JSON.parse(fs.readFileSync(path.join(dir, 'input.json'), 'utf8'))
+  const input = lib.parseDressEditInput(raw) ?? lib.parseDressImageInput(raw)
+  if (!input) throw new Error('input.json is not a valid dress image request')
+  const started = Date.now()
+  const suffix = tag ? `-${tag}` : ''
+  const imageEngines = (ENV.AI_BRIDGE_IMAGE_ENGINES || 'codex').split(',').map(item => item.trim()).filter(name => engines.imageEngines.includes(name))
+  const result = await generate(input, { onStage: async (stage, engine) => log('stage', stage, engine), promptOnly, imageEngines })
+  fs.writeFileSync(path.join(dir, `bridge-prompt${suffix}.txt`), `${result.promptEngine}\n\n${result.prompt}`)
+  fs.writeFileSync(path.join(dir, `bridge-analysis${suffix}.txt`), result.analysis || '')
+  for (const drawing of result.drawings ?? []) {
+    if (drawing.file) await sharp(drawing.file).jpeg({ quality: 90 }).toFile(path.join(dir, `bridge-output-${drawing.engine}${suffix}.jpg`))
+    else log('local run', drawing.engine, 'failed:', drawing.error)
+  }
+  log('local run done', `${Math.round((Date.now() - started) / 1000)}s`, result.promptEngine, dir)
+}
+
+async function main() {
+  if (!acquireLock()) {
+    log('another bridge is already running; exiting')
+    process.exit(3)
+  }
+  const db = supabaseClient()
+  await detectEngines()
+  log('bridge started', { version: BRIDGE_VERSION, host: HOST, promptEngines: engines.promptEngines, imageEngine: engines.imageEngine })
+  if (!engines.imageEngine) log('WARNING: no image engine — the site will show the computer as offline until Codex is logged in')
+
+  // مهام بقيت «قيد التوليد» من تشغيل سابق انقطع على هذا الكمبيوتر.
+  await db.from('ai_dress_jobs')
+    .update({ status: 'failed', stage: null, error: 'توقف الكمبيوتر أثناء التوليد؛ أعيدي المحاولة', input: null, finished_at: new Date().toISOString() })
+    .eq('status', 'processing').eq('bridge_host', HOST)
+
+  await heartbeat(db)
+  setInterval(() => { void heartbeat(db) }, HEARTBEAT_MS)
+  setInterval(() => { void detectEngines() }, ENGINE_CHECK_MS)
+
+  // عدة مهام معًا (افتراضيًا 3): Opus وCodex ينتظران الشبكة أغلب الوقت، فالتوازي يختصر الانتظار.
+  // لا يزيد حدود الاشتراكات؛ يصل إليها أسرع فقط. AI_BRIDGE_CONCURRENCY=1 يعيد الطابور التسلسلي.
+  const concurrency = Math.max(1, Math.min(6, Number(ENV.AI_BRIDGE_CONCURRENCY) || 3))
+  log('concurrency', concurrency)
+  const running = new Set()
+  const startStamp = codeStamp()
+  let lastCodeCheck = Date.now()
+  let restartPending = false
+  for (;;) {
+    if (!restartPending && Date.now() - lastCodeCheck > CODE_CHECK_MS) {
+      lastCodeCheck = Date.now()
+      if (codeStamp() !== startStamp) {
+        restartPending = true
+        log('code changed; restarting once the running jobs finish')
+      }
+    }
+    // التحديث ينتظر انتهاء المهام الجارية، ولا تُستلم مهام جديدة حتى يعيد run-bridge.cmd التشغيل.
+    if (restartPending && running.size === 0) process.exit(0)
+    try {
+      if (!restartPending && engines.imageEngine && running.size < concurrency) {
+        const job = await claimNext(db)
+        if (job) {
+          const task = processJob(db, job)
+            .catch(error => log('job crashed', job.id, String(error?.message || error).slice(0, 300)))
+            .finally(() => running.delete(task))
+          running.add(task)
+          continue
+        }
+      }
+    } catch (error) {
+      log('loop error', String(error?.message || error).slice(0, 300))
+    }
+    await new Promise(resolve => setTimeout(resolve, POLL_MS))
+  }
+}
+
+const args = process.argv.slice(2)
+if (args[0] === '--self-test') await selfTest()
+else if (args[0] === '--local') {
+  const tagIndex = args.indexOf('--tag')
+  await localRun(path.resolve(args[1] || '.'), { promptOnly: args.includes('--prompt-only'), tag: tagIndex > 0 ? args[tagIndex + 1] : '' })
+}
+else await main()

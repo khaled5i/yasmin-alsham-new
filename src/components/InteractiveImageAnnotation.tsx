@@ -454,6 +454,8 @@ interface InteractiveImageAnnotationProps {
   onDesignSummaryNotesChange?: (notes: DesignSummaryNote[]) => void
   // إبراز زر ملخص التصميم بسهم متحرك (عند محاولة الحفظ بدون ملخص)
   highlightSummaryButton?: boolean
+  // إخفاء زر تسجيل ملخص التصميم (نسخة «التصميم النهائي»: الملخص يخص الرسمة الأصلية فقط)
+  hideDesignSummary?: boolean
 }
 
 // نوع الـ ref للوصول إلى دوال المكون من الخارج
@@ -881,7 +883,8 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
   onViewChange,
   designSummaryNotes = [],
   onDesignSummaryNotesChange,
-  highlightSummaryButton = false
+  highlightSummaryButton = false,
+  hideDesignSummary = false
 }, ref) => {
   const { t } = useTranslation()
 
@@ -4299,7 +4302,7 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
               </motion.button>
 
               {/* زر تسجيل ملخص التصميم - فوق زر الرسم */}
-              <div className="relative" id="design-summary-record-button">
+              {!hideDesignSummary && <div className="relative" id="design-summary-record-button">
                 {/* سهم متحرك يشير إلى زر ملخص التصميم عند محاولة الحفظ بدونه */}
                 <AnimatePresence>
                   {highlightSummaryButton && !isDesignSummaryRecording && (
@@ -4383,7 +4386,7 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
                     </motion.div>
                   )}
                 </AnimatePresence>
-              </div>
+              </div>}
 
               {/* زر القائمة الإضافية (Plus) - يظهر دائماً */}
               <div className="relative plus-menu-container">

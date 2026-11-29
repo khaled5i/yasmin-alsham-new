@@ -54,6 +54,9 @@ import { openWhatsApp } from '@/utils/whatsapp'
 import PrintOrderModal from '@/components/PrintOrderModal'
 import OrderTakenByModal from '@/components/OrderTakenByModal'
 import DesignSummarySection from '@/components/DesignSummarySection'
+import DressImageGenerator from '@/components/DressImageGenerator'
+import FinalDesignEditor, { DesignLayer, DesignModeToggle, type FinalDesignEditorRef } from '@/components/FinalDesignEditor'
+import { hasFinalDesign, type DesignMode, type FinalDesignComment } from '@/lib/final-design'
 import { designImagesFromComments } from '@/lib/design-summary-images'
 import { Order } from '@/lib/services/order-service'
 import { generateAnnotationCompositeImage } from '@/lib/canvas-renderer'
@@ -160,6 +163,10 @@ interface FormDataType {
   customDesignImage: string | null // legacy فقط؛ لا نخزن base64 جديداً في state
   savedDesignComments: SavedDesignComment[]
   designSummaryNotes: DesignSummaryNote[]
+  // روابط صور الفستان المولّدة بالذكاء الاصطناعي (روابط Storage صغيرة، تُحفظ في المسودة)
+  aiGeneratedImages: string[]
+  // التصميم النهائي أمام/خلف (روابط Storage + الرسم عليها؛ الصور المركّبة تُرفع قبل وصولها هنا)
+  finalDesignComments: FinalDesignComment[]
   hasSecondProof: 'yes' | 'no' | null
   hasShakWork: 'yes' | 'no' | null
   // موعد البروفا الثانية المُعدّل يدوياً (فارغ = يُحسب تلقائياً كـ dueDate - 3 أيام)
@@ -191,6 +198,8 @@ const getInitialFormData = (): FormDataType => ({
   customDesignImage: null,
   savedDesignComments: [],
   designSummaryNotes: [],
+  aiGeneratedImages: [],
+  finalDesignComments: [],
   hasSecondProof: null,
   hasShakWork: null,
   secondProofDate: '',
@@ -610,8 +619,11 @@ function AddOrderContent() {
     setSaveError(null)
     if (summaryErrorPendingRef.current) {
       summaryErrorPendingRef.current = false
-      const el = document.getElementById('design-summary-record-button')
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      // زر الملخص في الرسمة الأصلية؛ إن كان «التصميم النهائي» ظاهرًا نرجع إليها أولًا.
+      setDesignMode('sketch')
+      requestAnimationFrame(() => {
+        document.getElementById('design-summary-record-button')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      })
       setHighlightSummary(true)
       if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current)
       highlightTimeoutRef.current = setTimeout(() => setHighlightSummary(false), 6000)
@@ -706,6 +718,35 @@ function AddOrderContent() {
     }
     return [...views].map(([view, src]) => ({ view, src }))
   }, [])
+
+  // التصميم النهائي: نصفا صورة الفستان المولّدة كخلفيتين قابلتين للرسم (وضع مستقل عن الرسمة الأصلية)
+  const finalEditorRef = useRef<FinalDesignEditorRef>(null)
+  const [designMode, setDesignMode] = useState<DesignMode>('sketch')
+  const [finalDesignVersion, setFinalDesignVersion] = useState(0)
+  /** يزيد مع كل رفع لصور تصميم جديدة → «التوليد التلقائي» في DressImageGenerator. */
+  const [designUploadSignal, setDesignUploadSignal] = useState(0)
+  const showFinalDesign = designMode === 'final' && hasFinalDesign(formData.finalDesignComments)
+
+  const handleDesignModeChange = useCallback(async (mode: DesignMode) => {
+    // تثبيت رسم العرض الحالي في التصميم النهائي قبل إخفائه
+    if (mode === 'sketch') await finalEditorRef.current?.flush().catch(() => null)
+    setDesignMode(mode)
+  }, [])
+
+  const handleFinalDesign = useCallback((comments: FinalDesignComment[]) => {
+    setFormData(prev => ({ ...prev, finalDesignComments: comments }))
+    setFinalDesignVersion(version => version + 1)
+    setDesignMode(comments.length ? 'final' : 'sketch')
+  }, [setFormData])
+
+  /** للإرسال: يثبّت آخر رسم على التصميم النهائي ويعيده بروابط (أو undefined إن لم يوجد). */
+  const finalDesignForSubmit = async (): Promise<FinalDesignComment[] | undefined> => {
+    let comments = formData.finalDesignComments
+    if (finalEditorRef.current) {
+      try { comments = await finalEditorRef.current.flush() } catch { /* نرسل آخر نسخة محفوظة */ }
+    }
+    return comments.length > 0 ? comments : undefined
+  }
 
   // معالجة تغيير التعليقات على الصورة
   const handleImageAnnotationsChange = useCallback((annotations: ImageAnnotation[]) => {
@@ -804,6 +845,7 @@ function AddOrderContent() {
   const handleClearAllFields = useCallback(() => {
     resetToInitial()
     setCustomDesignImageFile(null)
+    setDesignMode('sketch')
     // حذف تعليقات التصميم والعرض النشط من localStorage
     localStorage.removeItem(DESIGN_COMMENTS_STORAGE_KEY)
     localStorage.removeItem(DESIGN_SUMMARY_STORAGE_KEY)
@@ -1082,6 +1124,8 @@ function AddOrderContent() {
         // استخدام البنية الجديدة للتعليقات المتعددة
         saved_design_comments: allSavedComments.length > 0 ? allSavedComments : undefined,
         design_summary_notes: formData.designSummaryNotes.length > 0 ? formData.designSummaryNotes : undefined,
+        ai_generated_images: formData.aiGeneratedImages.length > 0 ? formData.aiGeneratedImages : undefined,
+        final_design_comments: await finalDesignForSubmit(),
         // للتوافق مع الكود القديم - سنحتفظ بهذه الحقول أيضاً
         image_annotations: formData.imageAnnotations.length > 0 ? formData.imageAnnotations : undefined,
         image_drawings: formData.imageDrawings.length > 0 ? formData.imageDrawings : undefined,
@@ -1244,6 +1288,8 @@ function AddOrderContent() {
         images: formData.images.length > 0 ? formData.images : undefined,
         saved_design_comments: allSavedComments.length > 0 ? allSavedComments : undefined,
         design_summary_notes: formData.designSummaryNotes.length > 0 ? formData.designSummaryNotes : undefined,
+        ai_generated_images: formData.aiGeneratedImages.length > 0 ? formData.aiGeneratedImages : undefined,
+        final_design_comments: await finalDesignForSubmit(),
         image_annotations: formData.imageAnnotations.length > 0 ? formData.imageAnnotations : undefined,
         image_drawings: formData.imageDrawings.length > 0 ? formData.imageDrawings : undefined,
         custom_design_image: customDesignImageBase64,
@@ -1398,6 +1444,8 @@ function AddOrderContent() {
         images: formData.images.length > 0 ? formData.images : undefined,
         saved_design_comments: allSavedComments.length > 0 ? allSavedComments : undefined,
         design_summary_notes: formData.designSummaryNotes.length > 0 ? formData.designSummaryNotes : undefined,
+        ai_generated_images: formData.aiGeneratedImages.length > 0 ? formData.aiGeneratedImages : undefined,
+        final_design_comments: await finalDesignForSubmit(),
         image_annotations: formData.imageAnnotations.length > 0 ? formData.imageAnnotations : undefined,
         image_drawings: formData.imageDrawings.length > 0 ? formData.imageDrawings : undefined,
         custom_design_image: customDesignImageBase64, status: 'pending', paid_amount: paidAmount,
@@ -1523,6 +1571,8 @@ function AddOrderContent() {
         images: formData.images.length > 0 ? formData.images : undefined,
         saved_design_comments: allSavedComments.length > 0 ? allSavedComments : undefined,
         design_summary_notes: formData.designSummaryNotes.length > 0 ? formData.designSummaryNotes : undefined,
+        ai_generated_images: formData.aiGeneratedImages.length > 0 ? formData.aiGeneratedImages : undefined,
+        final_design_comments: await finalDesignForSubmit(),
         image_annotations: formData.imageAnnotations.length > 0 ? formData.imageAnnotations : undefined,
         image_drawings: formData.imageDrawings.length > 0 ? formData.imageDrawings : undefined,
         custom_design_image: customDesignImageBase64, status: 'pending', paid_amount: paidAmount,
@@ -2079,6 +2129,16 @@ function AddOrderContent() {
                 <span>تعليقات على التصميم</span>
               </h3>
 
+              {/* التبديل بين الرسمة الأصلية والتصميم النهائي (نصفا صورة الفستان المولّدة) */}
+              <DesignModeToggle
+                mode={showFinalDesign ? 'final' : 'sketch'}
+                onChange={handleDesignModeChange}
+                finalAvailable={hasFinalDesign(formData.finalDesignComments)}
+                disabled={isSubmitting}
+              />
+
+              <div className="relative">
+              <DesignLayer active={!showFinalDesign}>
               <InteractiveImageAnnotation
                 ref={annotationRef}
                 imageSrc="/front2.png"
@@ -2111,6 +2171,20 @@ function AddOrderContent() {
                   <span className="font-medium">حفظ التصاميم</span>
                 </button>
               )}
+              </DesignLayer>
+
+              {hasFinalDesign(formData.finalDesignComments) && (
+                <DesignLayer active={showFinalDesign}>
+                  <FinalDesignEditor
+                    key={finalDesignVersion}
+                    ref={finalEditorRef}
+                    comments={formData.finalDesignComments}
+                    onCommentsChange={comments => setFormData(prev => ({ ...prev, finalDesignComments: comments }))}
+                    disabled={isSubmitting}
+                  />
+                </DesignLayer>
+              )}
+              </div>
             </div>
 
             {/* ملخص التصميم الصوتي */}
@@ -2132,7 +2206,11 @@ function AddOrderContent() {
 
               <ImageUpload
                 images={formData.images}
-                onImagesChange={(images) => handleInputChange('images', images)}
+                onImagesChange={(images) => {
+                  // رفع صور جديدة (لا حذف أو ترتيب) يطلق «التوليد التلقائي» إن كان مفعّلًا.
+                  if (images.length > formData.images.length) setDesignUploadSignal(signal => signal + 1)
+                  handleInputChange('images', images)
+                }}
                 maxImages={999}
                 acceptVideo={true}
                 alwaysShowDeleteOnMobileAndTablet={true}
@@ -2155,6 +2233,22 @@ function AddOrderContent() {
               </div>
 
             </div>
+
+            {/* صورة الفستان بالذكاء الاصطناعي — تُحفظ روابطها مع الطلب عند الإرسال */}
+            <DressImageGenerator
+              className="bg-white/80 backdrop-blur-sm rounded-2xl p-8 border border-pink-100"
+              photos={formData.images}
+              autoGenerateSignal={designUploadSignal}
+              getDesignImages={getDesignImagesForSummary}
+              summaryNotes={formData.designSummaryNotes}
+              fabric={formData.fabric}
+              images={formData.aiGeneratedImages}
+              onImagesChange={images => setFormData(prev => ({ ...prev, aiGeneratedImages: images }))}
+              onFinalDesign={handleFinalDesign}
+              finalDesignComments={formData.finalDesignComments}
+              onFinalDesignAfterRemoval={handleFinalDesign}
+              disabled={isSubmitting}
+            />
 
             {/* ملاحظات إضافية */}
             <div className="bg-white/80 backdrop-blur-sm rounded-2xl p-8 border border-pink-100">
