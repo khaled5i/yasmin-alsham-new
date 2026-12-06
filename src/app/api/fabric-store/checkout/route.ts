@@ -84,7 +84,7 @@ export async function POST(request: NextRequest) {
   }
   if (snapshot.status !== 'ok') return errorResponse(503, 'unavailable', 'تعذّر إنشاء الطلب الآن، أعيدي المحاولة')
 
-  const priced = priceCart(snapshot.rows, checkout.lines, checkout.deliveryMethod)
+  const priced = priceCart(snapshot.rows, checkout.lines, checkout.deliveryMethod, checkout.address?.countryCode ?? null)
   if (!priced.order || !priced.quote.canCheckout) {
     return jsonResponse({
       ok: false,
@@ -188,7 +188,7 @@ export async function POST(request: NextRequest) {
         ok: false,
         code: result.code || 'rejected',
         error: result.message || 'تعذّر إنشاء الطلب؛ راجعي السلة',
-        quote: fresh.status === 'ok' ? priceCart(fresh.rows, checkout.lines, checkout.deliveryMethod).quote : undefined,
+        quote: fresh.status === 'ok' ? priceCart(fresh.rows, checkout.lines, checkout.deliveryMethod, checkout.address?.countryCode ?? null).quote : undefined,
       }, 409)
     }
     default:

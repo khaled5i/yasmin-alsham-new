@@ -121,15 +121,56 @@ export const FABRIC_DELIVERY_OPTIONS: Record<FabricDeliveryMethod, FabricDeliver
   },
 }
 
+// ============================================
+// رسوم الشحن حسب الدولة (قرار المالكة 6 ديسمبر 2026)
+// ============================================
+
 /**
- * طريقة الاستلام الفعلية للسلة. لا عتبة بعد قرار 19 نوفمبر 2026 (الشحن مجاني دائماً)،
- * والتوقيع باقٍ حتى لا يتغيّر مسار التسعير إن عاد رسم أو عتبة.
+ * داخل السعودية مجاني كما كان، وخارجها رسم ثابت للطلب شامل الضريبة حسب منطقة الدولة.
+ * الواجهة لا تعلن الرسم: يظهر فقط حين تختار الزبونة دولة خارج المملكة في صفحة الدفع.
+ * الأرقام من أسعار سمسا/أرامكس للمتاجر لطلب قماش 1–2 كغ (الخليج ≈ 35–60 ريالاً،
+ * بقية الدول العربية ≈ 200–300 ريال).
+ */
+export type FabricShippingZone = 'home' | 'gcc' | 'arab' | 'world'
+
+const GCC_COUNTRIES = new Set(['AE', 'KW', 'QA', 'BH', 'OM'])
+const ARAB_COUNTRIES = new Set(['EG', 'JO', 'IQ', 'LB', 'SY', 'PS', 'YE', 'SD', 'LY', 'TN', 'DZ', 'MA', 'MR', 'SO', 'DJ', 'KM'])
+
+export const FABRIC_STORE_SHIPPING_ZONE_GROSS_HALALAS: Record<FabricShippingZone, number> = {
+  home: 0,
+  gcc: 5_900,
+  arab: 19_900,
+  world: 29_900,
+}
+
+export function fabricShippingZone(countryCode: string | null | undefined): FabricShippingZone {
+  const code = (countryCode ?? '').trim().toUpperCase() || FABRIC_STORE_HOME_COUNTRY
+  if (code === FABRIC_STORE_HOME_COUNTRY) return 'home'
+  if (GCC_COUNTRIES.has(code)) return 'gcc'
+  if (ARAB_COUNTRIES.has(code)) return 'arab'
+  return 'world'
+}
+
+/**
+ * طريقة الاستلام الفعلية للسلة. الشحن داخل السعودية مجاني (FABRIC_DELIVERY_OPTIONS.shipping)،
+ * وخارجها برسم منطقة الدولة. المبلغ لا يتعلق بقيمة الأقمشة.
  */
 export function resolveFabricDeliveryOption(
   method: FabricDeliveryMethod,
-  _itemsGrossHalalas: number
+  _itemsGrossHalalas: number,
+  countryCode: string | null = FABRIC_STORE_HOME_COUNTRY
 ): FabricDeliveryOption {
-  return FABRIC_DELIVERY_OPTIONS[method]
+  const zone = fabricShippingZone(countryCode)
+  if (method !== 'shipping' || zone === 'home') return FABRIC_DELIVERY_OPTIONS[method]
+  const gross = FABRIC_STORE_SHIPPING_ZONE_GROSS_HALALAS[zone]
+  return {
+    method: 'shipping',
+    code: `intl_${zone}`,
+    label: 'شحن دولي',
+    description: `يصل ${STORE_DELIVERY_TIMES.internationalRange}.`,
+    shippingNetHalalas: divideRoundHalfUp(gross * 10_000, 10_000 + FABRIC_VAT_BASIS_POINTS),
+    shippingGrossHalalas: gross,
+  }
 }
 
 // ============================================
@@ -226,6 +267,12 @@ const linesSchema = z
 export const fabricQuoteRequestSchema = z.object({
   lines: linesSchema,
   deliveryMethod: z.enum(['pickup', 'shipping']).default('pickup'),
+  /** دولة الشحن (تحدد رسمه). غيابها = السعودية. */
+  countryCode: z
+    .string()
+    .optional()
+    .transform(value => (value ?? '').trim().toUpperCase() || FABRIC_STORE_HOME_COUNTRY)
+    .refine(isFabricStoreCountry, 'invalid-country'),
 })
 
 export type FabricQuoteRequest = z.infer<typeof fabricQuoteRequestSchema>
@@ -396,7 +443,7 @@ export interface FabricQuoteResponse {
   /** كل الأسطر سليمة، والإجمالي ضمن السقف. */
   canCheckout: boolean
   overOrderCap: boolean
-  /** طرق الاستلام لهذه السلة (الشحن مجاني منذ 19 نوفمبر 2026). */
+  /** طرق الاستلام لهذه السلة ولدولة الشحن المختارة (مجاني داخل السعودية). */
   deliveryOptions: FabricDeliveryOption[]
 }
 

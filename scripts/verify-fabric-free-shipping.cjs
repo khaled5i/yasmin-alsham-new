@@ -89,6 +89,23 @@ for (const [fabricId, meters] of [['a', 1], ['a', 8], ['b', 5]]) {
   assert.equal(order.shippingNetHalalas, 0)
 }
 
+// قرار المالكة 6 ديسمبر 2026: داخل السعودية مجاني، وخارجها رسم ثابت شامل الضريبة حسب منطقة الدولة.
+for (const [country, zone, gross] of [['SA', 'home', 0], ['AE', 'gcc', 5900], ['KW', 'gcc', 5900], ['EG', 'arab', 19900], ['JO', 'arab', 19900], ['GB', 'world', 29900]]) {
+  assert.equal(contract.fabricShippingZone(country), zone)
+  const { quote, order } = priceCart(rows, [{ fabricId: 'a', purchaseMode: 'meter', quantity: 3 }], 'shipping', country)
+  assert.equal(quote.totals.shippingGrossHalalas, gross)
+  assert.equal(order.shippingNetHalalas + order.shippingVatHalalas, gross)
+  assert.match(order.delivery.code, /^[a-z0-9_]{1,40}$/)
+  // قيود القاعدة على الطلب
+  assert.equal(order.totalHalalas, order.itemsNetHalalas + order.shippingNetHalalas + order.vatHalalas)
+  assert.equal(order.vatHalalas, Math.floor(((order.itemsNetHalalas + order.shippingNetHalalas) * 1500 + 5000) / 10000))
+  assert.ok(order.shippingVatHalalas <= order.vatHalalas)
+  assert.equal(order.items.reduce((sum, item) => sum + item.net_halalas + item.vat_halalas, 0) + gross, order.totalHalalas)
+  // الاستلام من المحل بلا رسوم مهما كانت الدولة
+  assert.equal(priceCart(rows, [{ fabricId: 'a', purchaseMode: 'meter', quantity: 3 }], 'pickup', country).order.shippingNetHalalas, 0)
+}
+assert.equal(contract.fabricQuoteRequestSchema.safeParse({ lines: [{ fabricId: '00000000-0000-4000-8000-000000000000', purchaseMode: 'meter', quantity: 3 }], deliveryMethod: 'shipping', countryCode: 'ZZ' }).success, false)
+
 // الجوال: الصيغ السعودية كما كانت، والدولية برمز الدولة.
 assert.equal(contract.normalizeCustomerPhone('0551234567'), '+966551234567')
 assert.equal(contract.normalizeCustomerPhone('+971 50 123 4567'), '+971501234567')

@@ -113,7 +113,9 @@ const toFabricSource = (row: SnapshotRow, stockCm: number): FabricSaleSource => 
 export function priceCart(
   rows: Map<string, SnapshotRow>,
   lines: { fabricId: string; purchaseMode: FabricPurchaseMode; quantity: number }[],
-  deliveryMethod: FabricDeliveryMethod
+  deliveryMethod: FabricDeliveryMethod,
+  /** دولة الشحن: داخل السعودية مجاني، وخارجها رسم منطقة الدولة. */
+  countryCode: string | null = null
 ): PricedCart {
   const quoted: QuotedFabricLine[] = []
   const priced: { line: PricedFabricLine; row: SnapshotRow; fabric: FabricSaleSource }[] = []
@@ -155,9 +157,8 @@ export function priceCart(
   }
 
   const allOk = priced.length === lines.length
-  // عتبة الشحن المجاني تُقاس على الأقمشة السليمة شاملة الضريبة، قبل الشحن.
   const itemsGrossHalalas = priced.reduce((sum, entry) => sum + entry.line.grossHalalas, 0)
-  const delivery = resolveFabricDeliveryOption(deliveryMethod, itemsGrossHalalas)
+  const delivery = resolveFabricDeliveryOption(deliveryMethod, itemsGrossHalalas, countryCode)
   let totals: FabricQuoteResponse['totals'] = null
   let order: PricedCart['order'] = null
   let overOrderCap = false
@@ -209,7 +210,7 @@ export function priceCart(
       canCheckout: allOk && !overOrderCap,
       overOrderCap,
       deliveryOptions: (['pickup', 'shipping'] as const).map(method =>
-        resolveFabricDeliveryOption(method, itemsGrossHalalas)),
+        resolveFabricDeliveryOption(method, itemsGrossHalalas, countryCode)),
     },
     order,
   }

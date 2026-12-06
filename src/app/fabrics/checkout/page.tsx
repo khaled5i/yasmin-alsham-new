@@ -167,6 +167,8 @@ export default function FabricCheckoutPage() {
     if (draftLoaded && !order) writeDraft(form, deliveryMethod)
   }, [draftLoaded, form, deliveryMethod, order])
 
+  // دولة الشحن تحدد رسمه (مجاني داخل السعودية)، فتغييرها يعيد حساب الملخّص.
+  const quoteCountry = deliveryMethod === 'shipping' ? form.countryCode : FABRIC_STORE_HOME_COUNTRY
   const loadQuote = useCallback(async () => {
     if (requestLines.length === 0) { setQuote(null); return }
     const current = ++quoteRequest.current
@@ -174,7 +176,7 @@ export default function FabricCheckoutPage() {
     setQuoteError(null)
     try {
       const { status, data } = await postJson<FabricQuoteResponse | FabricCheckoutFailure>(
-        '/api/fabric-store/quote/', { lines: requestLines, deliveryMethod })
+        '/api/fabric-store/quote/', { lines: requestLines, deliveryMethod, countryCode: quoteCountry })
       if (current !== quoteRequest.current) return
       if (status === 200 && data?.ok) setQuote(data)
       else setQuoteError((data && !data.ok && data.error) || 'تعذّر حساب السعر الآن')
@@ -183,7 +185,7 @@ export default function FabricCheckoutPage() {
     } finally {
       if (current === quoteRequest.current) setIsQuoting(false)
     }
-  }, [requestLines, deliveryMethod])
+  }, [requestLines, deliveryMethod, quoteCountry])
 
   useEffect(() => {
     if (!isSourceReady || order) return
@@ -464,7 +466,7 @@ export default function FabricCheckoutPage() {
                   </label>
                   {international ? (
                     <p className="mb-3 text-xs text-[#211b19]/65">
-                      الشحن مجاني لكل الدول، ويصل {STORE_DELIVERY_TIMES.international}.
+                      يصل الطلب {STORE_DELIVERY_TIMES.international}.
                       الجمارك والضرائب في بلد الوصول — إن وُجدت — على المستلمة.
                       يُسلَّم الطلب باسمك ورقم جوالك المكتوبين أعلاه.
                     </p>

@@ -25,5 +25,5 @@ export async function POST(request: NextRequest) {
   }
   if (snapshot.status !== 'ok') return errorResponse(503, 'unavailable', 'تعذّر حساب السعر الآن، أعيدي المحاولة')
 
-  return jsonResponse(priceCart(snapshot.rows, parsed.data.lines, parsed.data.deliveryMethod).quote)
+  return jsonResponse(priceCart(snapshot.rows, parsed.data.lines, parsed.data.deliveryMethod, parsed.data.countryCode).quote)
 }
