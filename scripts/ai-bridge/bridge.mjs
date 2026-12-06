@@ -55,6 +55,7 @@ const WATCHED_FILES = [
   path.join(ROOT, 'src', 'lib', 'assistant', 'actions.ts'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'tools.ts'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'screen.ts'),
+  path.join(ROOT, 'src', 'lib', 'assistant', 'calls.ts'),
 ]
 const CODE_CHECK_MS = 30_000
 const codeStamp = () => WATCHED_FILES.map(file => { try { return fs.statSync(file).mtimeMs } catch { return 0 } }).join(':')
@@ -85,22 +86,26 @@ function log(...parts) {
 
 // ---------------------------------------------------------------- تشغيل البرامج
 
-/** يشغّل برنامجًا بلا shell، ويقتل شجرته كلها عند انتهاء المهلة. */
-function run(command, args, { input, cwd, timeoutMs, env } = {}) {
+/** يشغّل برنامجًا بلا shell، ويقتل شجرته كلها عند انتهاء المهلة أو عند الإيقاف (signal: زر «إيقاف» في المساعد). */
+function run(command, args, { input, cwd, timeoutMs, env, signal } = {}) {
   return new Promise(resolve => {
     const child = spawn(command, args, { cwd, env: env ?? process.env, windowsHide: true })
     let stdout = ''
     let stderr = ''
     let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
+    let aborted = false
+    const killTree = () => {
       if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
       else child.kill('SIGKILL')
-    }, timeoutMs ?? 120_000)
+    }
+    const timer = setTimeout(() => { timedOut = true; killTree() }, timeoutMs ?? 120_000)
+    const onAbort = () => { aborted = true; killTree() }
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
     child.stdout.on('data', chunk => { stdout += chunk })
     child.stderr.on('data', chunk => { stderr += chunk })
     child.on('error', error => { stderr += String(error) })
-    child.on('close', code => { clearTimeout(timer); resolve({ code, stdout, stderr, timedOut }) })
+    child.on('close', code => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolve({ code, stdout, stderr, timedOut, aborted }) })
     if (input !== undefined) child.stdin.end(input)
     else child.stdin.end()
   })
@@ -303,7 +308,7 @@ function agentTrace(events) {
   return trace
 }
 
-async function agentViaClaude({ system, text, mcpConfigFile, allowedTools, cwd, timeoutMs = PROMPT_TIMEOUT_MS }) {
+async function agentViaClaude({ system, text, mcpConfigFile, allowedTools, cwd, timeoutMs = PROMPT_TIMEOUT_MS, signal }) {
   if (!engines.claude) throw new Error('Opus غير متاح على هذا الكمبيوتر الآن')
   const message = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })
   const args = [
@@ -320,7 +325,8 @@ async function agentViaClaude({ system, text, mcpConfigFile, allowedTools, cwd, 
     '--max-turns', '30',
     '--no-session-persistence',
   ]
-  const result = await runClaude(engines.claude, args, { input: `${message}\n`, cwd: cwd ?? WORK_DIR, timeoutMs })
+  const result = await runClaude(engines.claude, args, { input: `${message}\n`, cwd: cwd ?? WORK_DIR, timeoutMs, signal })
+  if (result.aborted) throw new Error('claude: stopped')
   if (result.timedOut) throw new Error('claude: timed out')
   const events = jsonLines(result.stdout)
   const final = events.filter(event => event.type === 'result').pop()
@@ -964,7 +970,7 @@ async function main() {
   // محادثة المساعد (الزر العائم): رسائل المدير تُلتقط من assistant_messages (assistant-chat.mjs).
   let assistant = null
   try {
-    assistant = await createAssistantChat({ root: ROOT, db, host: HOST, log, workDir: WORK_DIR, askAgent: agentViaClaude })
+    assistant = await createAssistantChat({ root: ROOT, db, host: HOST, log, workDir: WORK_DIR, askAgent: agentViaClaude, sonioxKey: ENV.SONIOX_API_KEY })
   } catch (error) {
     log('assistant chat disabled', String(error?.message || error).slice(0, 300))
   }

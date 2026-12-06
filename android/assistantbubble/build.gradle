@@ -1,0 +1,74 @@
+apply plugin: 'com.android.application'
+
+// فقاعة مساعد ياسمين الشام على جوال المدير: زر عائم فوق كل التطبيقات، بطاقة الزبونة عند الرنين،
+// وتسجيلات مكالمات سامسونج ⇒ المساعد. انظر README-ar.md.
+
+def siteEnv = [:]
+def siteEnvFile = new File(rootProject.projectDir, '../.env.local')
+if (siteEnvFile.exists()) {
+    siteEnvFile.eachLine('UTF-8') { rawLine ->
+        def line = rawLine.trim()
+        if (line && !line.startsWith('#')) {
+            def separator = line.indexOf('=')
+            if (separator > 0) {
+                def key = line.substring(0, separator).trim()
+                def value = line.substring(separator + 1).trim()
+                if ((value.startsWith('"') && value.endsWith('"'))
+                        || (value.startsWith("'") && value.endsWith("'"))) {
+                    value = value.substring(1, value.length() - 1)
+                }
+                siteEnv[key] = value
+            }
+        }
+    }
+}
+
+def buildConfigString = { String value ->
+    def escaped = (value ?: '')
+            .replace('\\', '\\\\')
+            .replace('"', '\\"')
+            .replace('\r', '')
+            .replace('\n', '')
+    return "\"${escaped}\""
+}
+
+android {
+    namespace = "com.yasminalsham.assistantbubble"
+    compileSdk = rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "com.yasminalsham.assistantbubble"
+        minSdkVersion 26
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "1.0.0"
+
+        buildConfigField "String", "SUPABASE_URL",
+                buildConfigString(siteEnv['NEXT_PUBLIC_SUPABASE_URL'] as String)
+        buildConfigField "String", "SUPABASE_ANON_KEY",
+                buildConfigString(siteEnv['NEXT_PUBLIC_SUPABASE_ANON_KEY'] as String)
+        buildConfigField "String", "SITE_URL", "\"https://www.yasmin-alsham.fashion\""
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    buildTypes {
+        release {
+            // توزيع داخلي: نفس مفتاح debug الثابت على كمبيوتر المالك، مثل بقية تطبيقات المحل.
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core:$androidxCoreVersion"
+}

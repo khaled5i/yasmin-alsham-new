@@ -20,6 +20,8 @@ import { sanitizeScreen } from '@/lib/assistant/screen'
  * GET  ?conversation=<uuid> (اختياري) ⇒ رسائل تلك المحادثة، وإلا آخر محادثة للمستخدم؛ مع حالة كمبيوتر المساعد.
  * POST { text, conversationId?, context? } ⇒ يحفظ رسالة المستخدم بحالة pending؛ الجسر على كمبيوتر المالك يرد عليها.
  *      بلا conversationId تبدأ محادثة جديدة.
+ * DELETE ?conversation=<uuid> ⇒ زر «إيقاف»: رسالة المستخدم التي تنتظر الرد أو قيد الرد تصير failed؛ الجسر يلاحظ
+ *      خلال ثانية ونصف فيقتل Opus ولا يحفظ ردًا ولا اقتراحات. لا شيء يتغيّر في النظام (الاقتراحات تُحفظ مع الرد فقط).
  * الرسائل تُقرأ وتُكتب بمفتاح الخدمة، ودائمًا مقيّدة بمعرّف صاحب الجلسة.
  */
 
@@ -63,13 +65,15 @@ async function loadConversation(db: SupabaseClient, userId: string, conversation
     : { data: [], error: null }
   if (actionsError) throw new Error(actionsError.message)
   return messages.map(({ meta, ...row }) => {
-    const info = (meta && typeof meta === 'object' ? meta : {}) as { progress?: unknown; orderLinks?: unknown; lessons?: unknown; screen?: unknown }
+    const info = (meta && typeof meta === 'object' ? meta : {}) as { progress?: unknown; orderLinks?: unknown; lessons?: unknown; screen?: unknown; call?: { transcript?: unknown } }
     return {
       ...(row as Omit<AssistantMessageView, 'actions'>),
       progress: row.role === 'user' && row.status === 'processing' && typeof info.progress === 'string' ? info.progress : null,
       orderLinks: row.role === 'assistant' && Array.isArray(info.orderLinks) ? info.orderLinks as AssistantOrderLink[] : undefined,
       lessons: row.role === 'assistant' && Array.isArray(info.lessons) ? info.lessons.filter((item): item is string => typeof item === 'string') : undefined,
       screen: row.role === 'assistant' ? sanitizeScreen(info.screen) : undefined,
+      callTranscript: row.role === 'user' && info.call && typeof info.call === 'object'
+        ? (typeof info.call.transcript === 'string' ? info.call.transcript : null) : undefined,
       actions: (actions ?? []).filter(action => action.message_id === row.id)
         .map(({ id, kind, params, summary, status, result }) => ({
           id, kind, summary, status, result,
@@ -122,6 +126,8 @@ export async function POST(request: NextRequest) {
     // رسالة واحدة في كل مرة: السؤال التالي يعتمد على رد السابق.
     const { count, error: busyError } = await db.from(ASSISTANT_MESSAGES_TABLE)
       .select('id', { count: 'exact', head: true }).eq('user_id', userId).in('status', ['pending', 'processing'])
+      // مكالمات الفقاعة تُعالج بمحادثاتها الخاصة، فلا تمنع المدير من السؤال أثناءها.
+      .is('meta->call', null)
     if (busyError) throw new Error(busyError.message)
     if (count) return reply({ error: 'المساعد ما زال يرد على رسالتك السابقة.' }, 409)
 
@@ -132,6 +138,28 @@ export async function POST(request: NextRequest) {
     return reply({ conversationId, messages, assistantOnline: online })
   } catch (error) {
     console.error('assistant chat send:', (error as Error).message)
+    return reply({ error: tableError((error as Error).message) }, 500)
+  }
+}
+
+const STOPPED_ERROR = 'أوقفته قبل ما يكمّل.'
+
+export async function DELETE(request: NextRequest) {
+  const access = await authorize(request)
+  if (!access.db) return access.response
+  const { db, userId } = access
+  const conversationId = request.nextUrl.searchParams.get('conversation') ?? ''
+  if (!UUID.test(conversationId)) return reply({ error: 'محادثة غير صحيحة.' }, 400)
+
+  try {
+    const { error } = await db.from(ASSISTANT_MESSAGES_TABLE)
+      .update({ status: 'failed', error: STOPPED_ERROR, finished_at: new Date().toISOString() })
+      .eq('user_id', userId).eq('conversation_id', conversationId).eq('role', 'user').in('status', ['pending', 'processing'])
+    if (error) throw new Error(error.message)
+    const [messages, online] = await Promise.all([loadConversation(db, userId, conversationId), assistantOnline(db)])
+    return reply({ conversationId, messages, assistantOnline: online })
+  } catch (error) {
+    console.error('assistant chat stop:', (error as Error).message)
     return reply({ error: tableError((error as Error).message) }, 500)
   }
 }

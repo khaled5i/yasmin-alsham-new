@@ -41,6 +41,11 @@ const OrderModal = dynamic(() => import('@/components/OrderModal'), { ssr: false
  * المحادثة الفارغة تعرض «المهم هلق» من /api/assistant/briefing/ (أرقام مباشرة، تعمل والكمبيوتر مطفأ).
  * «افتحلي…»: إن طلب المساعد فتح طلب/تعديل/صفحة (meta.screen) يُفتح تلقائيًا مرة واحدة عند وصول رده على رسالة
  * أُرسلت من هذه النافذة (لا عند إعادة تحميل محادثة قديمة)، ويبقى تحت الرد زر لفتحه مرة أخرى.
+ * زر «إيقاف» (مكان «إرسال» أثناء الرد، وداخل فقاعة الانتظار): DELETE /api/assistant/chat/ يوقف الرد؛ الجسر يقتل Opus
+ * ولا يُحفظ رد ولا اقتراحات، فلا يتغيّر شيء في النظام.
+ * فقاعة الجوال (android/assistantbubble): التطبيق يفتح /dashboard/assistant/ في WebView فيه window.YasminBubble؛
+ * النافذة تملأ الشاشة وتُفتح فورًا، ?order=<id> يفتح طلبًا (زر «افتح طلبها» عند رنين الزبونة)، ?conversation=<id>
+ * يفتح محادثة مكالمة، «إغلاق» يرجع للفقاعة، والتطبيق يُربط بالحساب مرة (/api/assistant/device-link/).
  * أرقام الطلبات في الرد روابط تفتح نافذة الطلب؛ «ملاحظاتي» تعرض ملاحظات المدير الدائمة (/api/assistant/notes/).
  */
 
@@ -163,6 +168,26 @@ function MessageText({ content, links, onOpenOrder }: { content: string; links?:
         )
       })}
     </>
+  )
+}
+
+/** واجهة تطبيق الفقاعة داخل الـ WebView (android/assistantbubble: BubbleJsBridge). */
+interface YasminBubbleBridge {
+  close(): void
+  needsLink(): boolean
+  link(email: string, tokenHash: string): void
+}
+const bubbleBridge = (): YasminBubbleBridge | null =>
+  typeof window !== 'undefined' ? (window as unknown as { YasminBubble?: YasminBubbleBridge }).YasminBubble ?? null : null
+export const ASSISTANT_BUBBLE_PATH = '/dashboard/assistant'
+
+function CallTranscript({ text }: { text: string | null }) {
+  if (text === null) return <p className="mt-1 text-[11px] text-[#7c8f86]">يفرّغ المكالمة…</p>
+  return (
+    <details className="mt-1 w-full max-w-full text-xs text-[#3c5a4e]">
+      <summary className="cursor-pointer select-none font-semibold text-[#2f7a55]">نص المكالمة</summary>
+      <p className="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap rounded-xl border border-[#e1e6dc] bg-white px-3 py-2 leading-6">{text}</p>
+    </details>
   )
 }
 
@@ -365,6 +390,21 @@ export default function AssistantWidget() {
   const [sending, setSending] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
+  // فقاعة الجوال: تُعرف بعد التحميل فقط (window.YasminBubble) حتى لا يختلف عرض الخادم عن المتصفح.
+  const [bubble, setBubble] = useState(false)
+  const bubbleStart = useRef<{ order: string | null; conversation: string | null } | null>(null)
+  useEffect(() => {
+    if (!bubbleBridge()) return
+    const params = new URLSearchParams(window.location.search)
+    bubbleStart.current = { order: params.get('order'), conversation: params.get('conversation') }
+    setBubble(true)
+    if (window.location.pathname.replace(/\/$/, '') === ASSISTANT_BUBBLE_PATH) setOpen(true)
+  }, [])
+  const closePanel = () => {
+    setOpen(false)
+    if (bubble && pathname?.replace(/\/$/, '') === ASSISTANT_BUBBLE_PATH) bubbleBridge()?.close()
+  }
+
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   // «محادثة جديدة» أثناء قراءة جارية: نتجاهل ردّ المحادثة القديمة عند وصوله.
@@ -395,8 +435,20 @@ export default function AssistantWidget() {
   }, [apply])
 
   useEffect(() => {
-    if (open && allowed && !loaded) void refresh(null)
+    if (!open || !allowed || loaded) return
+    const conversation = bubbleStart.current?.conversation ?? null
+    void refresh(conversation && /^[0-9a-f-]{36}$/i.test(conversation) ? conversation : null)
   }, [open, allowed, loaded, refresh])
+
+  // فقاعة الجوال: ربط التطبيق بالحساب مرة واحدة (جلسة مستقلة للتطبيق، لا كلمة سر ثانية).
+  useEffect(() => {
+    if (!bubble || !allowed) return
+    const bridge = bubbleBridge()
+    if (!bridge?.needsLink()) return
+    api<{ email: string; tokenHash: string }>('/api/assistant/device-link/', { method: 'POST' })
+      .then(({ email, tokenHash }) => bridge.link(email, tokenHash))
+      .catch(e => setError(e instanceof Error ? e.message : 'تعذر ربط الجوال.'))
+  }, [bubble, allowed])
 
   // «المهم هلق»: مرة عند كل فتح لمحادثة فارغة.
   const emptyChat = loaded && messages.length === 0
@@ -458,6 +510,13 @@ export default function AssistantWidget() {
   }
   const runScreenRef = useRef(runScreen)
   runScreenRef.current = runScreen
+  // «افتح طلبها» من الفقاعة عند رنين الزبونة: مرة واحدة عند فتح الصفحة.
+  useEffect(() => {
+    const id = bubbleStart.current?.order
+    if (!bubble || !allowed || !id || !/^[0-9a-f-]{36}$/i.test(id)) return
+    bubbleStart.current = { ...bubbleStart.current!, order: null }
+    runScreenRef.current({ kind: 'order', id, number: '…' })
+  }, [bubble, allowed])
   useEffect(() => {
     let fresh: AssistantMessageView | null = null
     for (const message of messages) {
@@ -789,6 +848,21 @@ export default function AssistantWidget() {
     }
   }
 
+  const [stopping, setStopping] = useState(false)
+  const stopReply = async () => {
+    if (!conversationId || stopping) return
+    setStopping(true)
+    setError('')
+    screenArmed.current = false
+    try {
+      apply(await api<ChatPayload>(`/api/assistant/chat/?conversation=${conversationId}`, { method: 'DELETE' }))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'تعذر إيقاف الرد.')
+    } finally {
+      setStopping(false)
+    }
+  }
+
   const startNew = () => {
     generation.current++
     setView('chat')
@@ -878,10 +952,10 @@ export default function AssistantWidget() {
       {open && (
         <>
           {/* خلفية معتمة على الجوال فقط، تُغلق بالضغط */}
-          <div className="fixed inset-0 z-[59] bg-black/30 backdrop-blur-[2px] sm:hidden" onClick={() => setOpen(false)} aria-hidden="true" />
+          {!bubble && <div className="fixed inset-0 z-[59] bg-black/30 backdrop-blur-[2px] sm:hidden" onClick={() => setOpen(false)} aria-hidden="true" />}
           <section
             role="dialog" aria-label="مساعد ياسمين الشام"
-            className="ya-panel fixed inset-x-0 bottom-0 z-[60] flex h-[88dvh] flex-col overflow-hidden rounded-t-3xl border border-[#cbd4c7]/70 bg-[#f6f7f2] text-[#183d32] shadow-[0_24px_60px_-12px_rgba(15,42,34,.45)] sm:inset-x-auto sm:bottom-5 sm:left-5 sm:h-[min(680px,calc(100dvh-2.5rem))] sm:w-[420px] sm:rounded-3xl"
+            className={`ya-panel fixed z-[60] flex flex-col ${bubble ? 'inset-0 rounded-none' : 'inset-x-0 bottom-0 h-[88dvh]'} overflow-hidden rounded-t-3xl border border-[#cbd4c7]/70 bg-[#f6f7f2] text-[#183d32] shadow-[0_24px_60px_-12px_rgba(15,42,34,.45)] ${bubble ? '' : 'sm:inset-x-auto sm:bottom-5 sm:left-5 sm:h-[min(680px,calc(100dvh-2.5rem))] sm:w-[420px] sm:rounded-3xl'}`}
           >
             <header className="relative overflow-hidden bg-gradient-to-l from-[#0f2a22] via-[#183d32] to-[#245345] px-4 pb-3.5 pt-3 text-white">
               {/* زخرفة خفيفة */}
@@ -910,7 +984,7 @@ export default function AssistantWidget() {
                 <button type="button" onClick={startNew} title="محادثة جديدة" aria-label="محادثة جديدة" className="flex h-9 items-center gap-1 rounded-xl bg-white/10 px-2.5 text-xs font-semibold ring-1 ring-white/10 transition hover:bg-white/20">
                   <Plus size={16} /><span className="hidden sm:inline">جديدة</span>
                 </button>
-                <button type="button" onClick={() => setOpen(false)} title="إغلاق" aria-label="إغلاق" className="flex h-9 w-9 items-center justify-center rounded-xl transition hover:bg-white/15"><X size={18} /></button>
+                <button type="button" onClick={closePanel} title="إغلاق" aria-label="إغلاق" className="flex h-9 w-9 items-center justify-center rounded-xl transition hover:bg-white/15"><X size={18} /></button>
               </div>
             </header>
 
@@ -965,6 +1039,7 @@ export default function AssistantWidget() {
                         >
                           <MessageText content={message.content} links={mine ? undefined : message.orderLinks} onOpenOrder={mine ? undefined : link => void openOrder(link)} />
                         </div>
+                        {mine && message.callTranscript !== undefined && <CallTranscript text={message.callTranscript} />}
                         {!mine && message.screen && (
                           <button
                             type="button" onClick={() => runScreen(message.screen as AssistantScreenCommand)} disabled={orderLoading !== null}
@@ -1004,7 +1079,13 @@ export default function AssistantWidget() {
                         <span className="flex gap-1" aria-hidden="true">
                           {[0, 1, 2].map(i => <span key={i} className="ya-dot h-1.5 w-1.5 rounded-full bg-[#2f7a55]" style={{ animationDelay: `${i * 0.16}s` }} />)}
                         </span>
-                        {pending?.progress ?? (pending?.status === 'processing' ? 'المساعد يفكّر…' : 'وصلت رسالتك للمساعد…')}
+                        <span className="flex-1">{pending?.progress ?? (pending?.status === 'processing' ? 'المساعد يفكّر…' : 'وصلت رسالتك للمساعد…')}</span>
+                        <button
+                          type="button" onClick={() => void stopReply()} disabled={stopping}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-200 px-2 py-1 font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50"
+                        >
+                          {stopping ? <Loader2 size={12} className="animate-spin" /> : <Square size={10} fill="currentColor" />}إيقاف
+                        </button>
                       </div>
                     ) : (
                       <p className="flex items-center gap-2 text-xs text-[#8a6a35]">
@@ -1067,6 +1148,10 @@ export default function AssistantWidget() {
                 {voice === 'live' || voice === 'finishing' ? (
                   <button type="button" onClick={() => stopRecording(true)} disabled={voice === 'finishing'} aria-label="إنهاء الكلام" title="إنهاء" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-600 text-white shadow-sm transition hover:bg-red-700 active:scale-95 disabled:opacity-60">
                     {voice === 'finishing' ? <Loader2 size={18} className="animate-spin" /> : <Square size={15} fill="currentColor" />}
+                  </button>
+                ) : waiting && voice === 'idle' ? (
+                  <button type="button" onClick={() => void stopReply()} disabled={stopping} aria-label="إيقاف الرد" title="إيقاف" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-2 border-red-600 bg-white text-red-600 shadow-sm transition hover:bg-red-600 hover:text-white active:scale-95 disabled:opacity-50">
+                    {stopping ? <Loader2 size={18} className="animate-spin" /> : <Square size={14} fill="currentColor" />}
                   </button>
                 ) : draft.trim() || voice === 'transcribing' ? (
                   <button type="submit" disabled={!draft.trim() || sending || waiting || voice !== 'idle'} aria-label="إرسال" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#245345] to-[#183d32] text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:opacity-40">

@@ -59,6 +59,8 @@ export interface AssistantMessageView {
   lessons?: string[]
   /** رد المساعد: ما طلب فتحه على الشاشة («افتحلي…»)؛ الزر العائم يفتحه مرة عند وصول الرد */
   screen?: AssistantScreenCommand
+  /** رسالة مكالمة من فقاعة الجوال: نص المكالمة بعد التفريغ (يظهر تحت «📞 مكالمة…» عند الضغط) */
+  callTranscript?: string | null
 }
 
 /** أسماء الصفحات كما يعرفها المدير، لسياق السؤال. */

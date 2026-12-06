@@ -10,6 +10,11 @@
 //   4. الدروس التي سجّلها المساعد من أخطائه (save_lesson) تُحفظ فورًا في assistant_notes بلا created_by
 //      (= «تعلّمها المساعد»)، وتظهر تحت الرد (meta.lessons). يبقى منها آخر MAX_LESSONS فقط.
 //   4ب. «افتحلي…»: أمر الفتح الذي سجّله المساعد (open_on_screen) يُحفظ في meta.screen، والزر العائم ينفّذه مرة.
+//   4ب2. مكالمات فقاعة الجوال (meta.call، src/lib/assistant/calls.ts): قبل Opus يُفرَّغ التسجيل بـ Soniox (مع ترقيم
+//      المتحدثين)، يُحفظ النص في meta.call.transcript، ويُحذف الصوت من التخزين. السؤال يُبنى من النص (buildCallQuestion).
+//      رسائل المكالمات تنتظر الكمبيوتر حتى CALL_STALE_MS بدل نصف ساعة.
+//   4ج. زر «إيقاف»: الموقع يعلّم الرسالة failed (DELETE /api/assistant/chat/)؛ الجسر يفحص حالتها أثناء الرد،
+//      فإن لم تعد processing يقتل Opus فورًا ولا يحفظ ردًا ولا اقتراحات ولا دروسًا.
 //   5. للمراجعة: مسار العمل كاملًا (كل أداة بمدخلاتها ونتيجتها) في meta.trace، وما أُرسل من سياق
 //      في meta.contextSent. لا يصل إلى المتصفح؛ يقرؤه scripts/ai-bridge/assistant-review.mjs.
 //
@@ -25,9 +30,16 @@ const CHECK_MS = 2000
 const RETRY_AFTER_ERROR_MS = 60_000
 /** رسالة انتظرت أطول من هذا (الكمبيوتر كان مطفأ) لا يُرد عليها؛ يعيد المدير سؤاله. */
 const STALE_MS = 30 * 60_000
+/** مكالمة وصلت والكمبيوتر مطفأ: تنتظره يومين. */
+const CALL_STALE_MS = 2 * 24 * 60 * 60_000
+const SONIOX_API = 'https://api.soniox.com/v1'
+const SONIOX_MODEL = 'stt-async-v6'
+const CALL_TRANSCRIBE_TIMEOUT_MS = 10 * 60_000
 const REPLY_TIMEOUT_MS = 6 * 60_000
 const MAX_PARALLEL = 2
 const PROGRESS_CHECK_MS = 1000
+/** كل كم نتحقق إن كان المدير ضغط «إيقاف». */
+const STOP_CHECK_MS = 1500
 const MAX_NOTES = 40
 /** دروس المساعد من أخطائه: يبقى أحدثها فقط، والأقدم يُحذف حذفًا ناعمًا. */
 const MAX_LESSONS = 20
@@ -38,8 +50,8 @@ export const ASSISTANT_TOOLS = [
 
 export async function loadAssistantLib(root) {
   const file = name => pathToFileURL(path.join(root, 'src', 'lib', 'assistant', name)).href
-  const [chat, report] = await Promise.all([import(file('chat.ts')), import(file('daily-report.ts'))])
-  return { ...chat, riyadhNow: report.riyadhNow }
+  const [chat, report, calls] = await Promise.all([import(file('chat.ts')), import(file('daily-report.ts')), import(file('calls.ts'))])
+  return { ...chat, riyadhNow: report.riyadhNow, calls }
 }
 
 /** ملف إعداد MCP لتشغيل واحد، وملف الاقتراحات الذي يكتبه خادم الأدوات. */
@@ -72,8 +84,41 @@ function prepareRun(workDir) {
  * db: عميل الخدمة · host: اسم الكمبيوتر · log: سجل الجسر · workDir: مجلد مؤقت
  * askAgent({ system, text, mcpConfigFile, allowedTools, cwd, timeoutMs }) ⇒ { text, model, toolCalls } (يرمي عند الفشل)
  */
-export async function createAssistantChat({ root, db, host, log, workDir, askAgent }) {
+export async function createAssistantChat({ root, db, host, log, workDir, askAgent, sonioxKey = '' }) {
   const lib = await loadAssistantLib(root)
+
+  /** تسجيل مكالمة من الفقاعة ⇒ نص بأسطر «المتحدث 1: …». */
+  async function transcribeCall(call, signal) {
+    if (!sonioxKey) throw new Error('SONIOX_API_KEY missing in .env.local')
+    const { data: signed, error } = await db.storage.from(lib.calls.ASSISTANT_CALLS_BUCKET).createSignedUrl(call.path, 15 * 60)
+    if (error || !signed?.signedUrl) throw new Error(`call audio: ${error?.message ?? 'not found'}`)
+    const headers = { Authorization: `Bearer ${sonioxKey}` }
+    const created = await fetch(`${SONIOX_API}/transcriptions`, {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({ model: SONIOX_MODEL, audio_url: signed.signedUrl, language_hints: ['ar', 'en'], enable_speaker_diarization: true }),
+    })
+    if (!created.ok) throw new Error(`soniox create: ${(await created.text()).slice(0, 200)}`)
+    const { id } = await created.json()
+    try {
+      const deadline = Date.now() + CALL_TRANSCRIBE_TIMEOUT_MS
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 3000))
+        if (signal?.aborted) throw new Error('claude: stopped')
+        const status = await fetch(`${SONIOX_API}/transcriptions/${id}`, { headers }).then(r => (r.ok ? r.json() : null)).catch(() => null)
+        if (status?.status === 'failed') throw new Error(`soniox: ${status.error_message ?? 'failed'}`)
+        if (status?.status !== 'completed') continue
+        const result = await fetch(`${SONIOX_API}/transcriptions/${id}/transcript`, { headers }).then(r => r.json())
+        return lib.calls.formatCallTranscript(Array.isArray(result?.tokens) ? result.tokens : [], String(result?.text ?? ''))
+      }
+      throw new Error('call transcription timed out')
+    } finally {
+      fetch(`${SONIOX_API}/transcriptions/${id}`, { method: 'DELETE', headers }).catch(() => {})
+    }
+  }
+
+  const removeCallAudio = call => db.storage.from(lib.calls.ASSISTANT_CALLS_BUCKET).remove([call.path])
+    .then(({ error }) => { if (error) log('assistant: call audio not removed', call.path, error.message) })
+    .catch(() => {})
   const messages = lib.ASSISTANT_MESSAGES_TABLE
   const actionsTable = lib.ASSISTANT_ACTIONS_TABLE
   const running = new Set()
@@ -81,7 +126,7 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
   let checking = false
 
   /** سؤال واحد ⇒ رد واقتراحات. لا يكتب في القاعدة (onProgress يُستدعى عند تغيّر ما يفعله المساعد). */
-  async function answer({ userName, history, question, context = null, notes = [], lessons = [], onProgress }) {
+  async function answer({ userName, history, question, context = null, notes = [], lessons = [], onProgress, signal }) {
     const run = prepareRun(workDir)
     let shown = ''
     const watcher = onProgress ? setInterval(() => {
@@ -96,6 +141,7 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
         allowedTools: ASSISTANT_TOOLS,
         cwd: run.dir,
         timeoutMs: REPLY_TIMEOUT_MS,
+        signal,
       })
       return { text: lib.cleanAssistantReply(reply.text), model: reply.model, toolCalls: reply.toolCalls, trace: reply.trace ?? [], proposals: run.readProposals(), lessons: run.readLessons(), screen: run.readScreen() }
     } finally {
@@ -166,7 +212,16 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
 
   async function processMessage(message) {
     const started = Date.now()
-    const finish = patch => db.from(messages).update({ ...patch, finished_at: new Date().toISOString() }).eq('id', message.id)
+    // الإنهاء فقط إن بقيت «قيد الرد»: إن أوقفها المدير لا نكتب فوق قراره.
+    const finish = patch => db.from(messages).update({ ...patch, finished_at: new Date().toISOString() }).eq('id', message.id).eq('status', 'processing')
+    const stop = new AbortController()
+    const stillWanted = async () => {
+      const { data, error } = await db.from(messages).select('status').eq('id', message.id).maybeSingle()
+      return error ? true : data?.status === 'processing'
+    }
+    const stopWatcher = setInterval(() => {
+      stillWanted().then(wanted => { if (!wanted && !stop.signal.aborted) { log('assistant stopped by user', message.id); stop.abort() } }).catch(() => {})
+    }, STOP_CHECK_MS)
     try {
       const { data: user } = await db.from('users').select('full_name, role, is_active').eq('id', message.user_id).maybeSingle()
       if (!user?.is_active || !lib.canUseAssistant(user.role)) {
@@ -174,11 +229,39 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
         return
       }
       const [history, { notes, lessons }] = await Promise.all([loadHistory(message), loadNotes()])
-      const meta = message.meta && typeof message.meta === 'object' ? message.meta : {}
+      let meta = message.meta && typeof message.meta === 'object' ? message.meta : {}
+      let question = message.content
+      if (meta.call && typeof meta.call === 'object') {
+        let transcript = typeof meta.call.transcript === 'string' ? meta.call.transcript : ''
+        if (!transcript) {
+          await db.from(messages).update({ meta: { ...meta, progress: 'يفرّغ المكالمة…' } }).eq('id', message.id).eq('status', 'processing')
+          try {
+            transcript = await transcribeCall(meta.call, stop.signal)
+          } catch (error) {
+            if (stop.signal.aborted) return
+            log('assistant call transcription failed', message.id, String(error?.message || error).slice(0, 300))
+            await removeCallAudio(meta.call)
+            await finish({ status: 'failed', error: 'تعذر تفريغ المكالمة.' })
+            return
+          }
+          meta = { ...meta, call: { ...meta.call, transcript } }
+          await db.from(messages).update({ meta }).eq('id', message.id)
+          await removeCallAudio(meta.call)
+          log('assistant call transcribed', message.id, `${transcript.length} chars`)
+        }
+        if (!transcript.trim()) {
+          await finish({ status: 'failed', error: 'ما في كلام واضح بالمكالمة.' })
+          return
+        }
+        question = lib.calls.buildCallQuestion(meta.call, transcript)
+      }
       const reply = await answer({
-        userName: String(user.full_name ?? '').trim(), history, question: message.content, context: meta.context ?? null, notes, lessons,
+        userName: String(user.full_name ?? '').trim(), history, question, context: meta.context ?? null, notes, lessons,
         onProgress: progress => db.from(messages).update({ meta: { ...meta, progress } }).eq('id', message.id).eq('status', 'processing'),
+        signal: stop.signal,
       })
+      // أُوقف بعد أن أنهى Opus وقبل الحفظ: لا رد ولا اقتراحات ولا دروس.
+      if (stop.signal.aborted || !(await stillWanted())) return
       const links = await orderLinks(reply.text)
       const learned = reply.lessons.length ? await saveLessons(reply.lessons, [...notes, ...lessons], message.id) : []
       const { data: saved, error } = await db.from(messages).insert({
@@ -199,12 +282,15 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
       await finish({ status: 'done' })
       log('assistant reply', message.id, `${Math.round((Date.now() - started) / 1000)}s`, `${reply.toolCalls} tool call(s)`, `${reply.proposals.length} proposal(s)`, `${learned.length} lesson(s)`, reply.screen ? `screen ${reply.screen.kind}` : '')
     } catch (error) {
+      if (stop.signal.aborted) return
       const detail = String(error?.message || error).slice(0, 300)
       log('assistant failed', message.id, detail)
       const friendly = /timed out/.test(detail) ? 'أخذ الرد وقتًا أطول من المسموح. جرّب سؤالًا أبسط.'
         : /غير متاح/.test(detail) ? 'Opus غير متاح على كمبيوتر المساعد الآن.'
         : 'تعذر الرد الآن. أعد المحاولة بعد قليل.'
       await finish({ status: 'failed', error: friendly })
+    } finally {
+      clearInterval(stopWatcher)
     }
   }
 
@@ -212,7 +298,9 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
     // رسائل قديمة انتظرت والكمبيوتر مطفأ: تُعلَّم فاشلة بدل الرد بعد ساعات.
     const stale = new Date(Date.now() - STALE_MS).toISOString()
     await db.from(messages).update({ status: 'failed', error: 'لم يكن كمبيوتر المساعد شغالًا وقت السؤال. أعد إرساله.', finished_at: new Date().toISOString() })
-      .eq('status', 'pending').eq('role', 'user').lt('created_at', stale)
+      .eq('status', 'pending').eq('role', 'user').lt('created_at', stale).is('meta->call', null)
+    await db.from(messages).update({ status: 'failed', error: 'كمبيوتر المساعد كان مطفأ يومين؛ المكالمة ما انفرّغت.', finished_at: new Date().toISOString() })
+      .eq('status', 'pending').eq('role', 'user').lt('created_at', new Date(Date.now() - CALL_STALE_MS).toISOString()).not('meta->call', 'is', null)
 
     while (running.size < MAX_PARALLEL) {
       const { data: next, error } = await db.from(messages).select('id').eq('status', 'pending').eq('role', 'user').order('created_at').limit(1)
