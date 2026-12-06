@@ -232,6 +232,8 @@ function ActionCard({ action, onDecided }: { action: AssistantActionView; onDeci
   const isNote = action.kind === 'save_note'
   // رد واتساب من رقم المحل: يُرسل فعلًا بضغطة «أرسل» (لا يفتح واتساب).
   const isReply = action.kind === 'whatsapp_reply'
+  // رواتب العمال: تُسجَّل بجلستك بنفس دوال صفحة الرواتب.
+  const isPayroll = action.kind.startsWith('payroll_')
   const tone = proposed
     ? 'border-[#e3cfa8] bg-gradient-to-b from-[#fffaf0] to-white'
     : action.status === 'executed' ? 'border-[#bfe0cb] bg-[#f3faf5]'
@@ -240,15 +242,15 @@ function ActionCard({ action, onDecided }: { action: AssistantActionView; onDeci
   return (
     <div className={`mt-2 overflow-hidden rounded-2xl border p-3 text-sm shadow-sm ${tone}`}>
       <p className="flex items-center gap-1.5 text-xs font-bold text-[#8a6a35]">
-        {isNote ? <NotebookPen size={14} aria-hidden="true" /> : isReply ? <MessageCircle size={14} aria-hidden="true" /> : <Wand2 size={14} aria-hidden="true" />}
-        {isNote ? 'ملاحظة دائمة' : isReply ? 'رد واتساب من رقم المحل' : 'إجراء مقترح'}
+        {isNote ? <NotebookPen size={14} aria-hidden="true" /> : isReply ? <MessageCircle size={14} aria-hidden="true" /> : isPayroll ? <Wallet size={14} aria-hidden="true" /> : <Wand2 size={14} aria-hidden="true" />}
+        {isNote ? 'ملاحظة دائمة' : isReply ? 'رد واتساب من رقم المحل' : isPayroll ? 'رواتب العمال' : 'إجراء مقترح'}
         {proposed && <span className="ms-auto rounded-full bg-[#f5e7cc] px-2 py-0.5 text-[10px] font-semibold text-[#8a6a35]">بانتظار موافقتك</span>}
       </p>
       <p className="mt-1.5 whitespace-pre-wrap leading-6 text-[#183d32]">{action.summary}</p>
       {proposed ? (
         <div className="mt-3 flex gap-2">
           <button type="button" onClick={() => void decide('execute')} disabled={busy !== null} className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#183d32] px-3 py-2 font-semibold text-white shadow-sm transition hover:bg-[#245345] active:scale-[.98] disabled:opacity-50">
-            {busy === 'execute' ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}{isNote ? 'احفظها' : isReply ? 'أرسل' : 'تنفيذ'}
+            {busy === 'execute' ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}{isNote ? 'احفظها' : isReply ? 'أرسل' : isPayroll ? 'سجّل' : 'تنفيذ'}
           </button>
           <button type="button" onClick={() => void decide('reject')} disabled={busy !== null} className="inline-flex items-center gap-1.5 rounded-xl border border-[#d6dccf] bg-white px-4 py-2 font-semibold text-[#3d5a4e] transition hover:bg-[#f1f3ec] active:scale-[.98] disabled:opacity-50">
             {busy === 'reject' && <Loader2 size={15} className="animate-spin" />}إلغاء

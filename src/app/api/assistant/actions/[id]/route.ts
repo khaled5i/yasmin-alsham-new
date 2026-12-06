@@ -1,14 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@supabase/supabase-js'
 import { getStaffServiceClient, requireActiveStaff } from '@/lib/server/api-auth'
 import { ASSISTANT_ACTIONS_TABLE, canUseAssistant } from '@/lib/assistant/chat'
-import { executeAction } from '@/lib/assistant/actions'
+import { executeAction, PAYROLL_ACTION_KINDS } from '@/lib/assistant/actions'
 
 /**
  * قرار المدير على إجراء اقترحه المساعد: POST { decision: 'execute' | 'reject' }.
  *
  * هنا فقط تُعدَّل بيانات النظام بطلب من المساعد: بعد التحقق من جلسة المدير الأكبر، وأن الاقتراح له،
  * وأنه لم يُقرَّر بعد. الحجز ذرّي (decided_at) فلا تنفّذ ضغطتان الإجراء مرتين. يُحفظ ما كان قبل التغيير.
+ * الرواتب تُنفَّذ بجلسة المدير نفسه (رمزه في الطلب)، فتطبّق دوال الرواتب فحص «مدير» كما من صفحة الرواتب.
  */
+
+/** عميل يحمل رمز المدير: auth.uid() داخل القاعدة = المدير. */
+function sessionClient(request: NextRequest) {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+  const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '').trim()
+  if (!url || !anonKey || !token) return null
+  return createClient(url, anonKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  })
+}
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -42,7 +56,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!action) return reply({ error: 'هذا الإجراء قُرّر من قبل أو غير موجود.' }, 409)
   if (decision === 'reject') return reply({ action: { id, status: 'rejected', result: null } })
 
-  const outcome = await executeAction(db, action.kind, { ...((action.params ?? {}) as Record<string, unknown>), created_by: auth.staff.userId })
+  const userClient = PAYROLL_ACTION_KINDS.includes(action.kind) ? sessionClient(request) : null
+  const outcome = await executeAction(db, action.kind, { ...((action.params ?? {}) as Record<string, unknown>), created_by: auth.staff.userId }, userClient)
   const patch = outcome.ok
     ? { status: 'executed', result: outcome.value.message, before: outcome.value.before }
     : { status: 'failed', result: outcome.error }

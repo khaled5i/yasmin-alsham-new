@@ -2,7 +2,8 @@
 //
 // المساعد لا يكتب في القاعدة. يستدعي أداة propose_action، فنتحقق هنا من الطلب والعامل والتواريخ (resolveAction)
 // ونحفظ الاقتراح؛ وعند ضغط المدير «تنفيذ» يُعاد التحقق ويُنفَّذ على الخادم (executeAction).
-// القائمة مغلقة عمدًا: لا شيء يمس المال أو حالة الطلب (التسليم يولّد فواتير وإشعارات)؛ تُوسَّع نوعًا نوعًا.
+// القائمة مغلقة عمدًا: لا شيء يمس حالة الطلب (التسليم يولّد فواتير وإشعارات)؛ تُوسَّع نوعًا نوعًا.
+// الرواتب (payroll_*) تُنفَّذ بجلسة المدير نفسه وبنفس دوال القاعدة التي تستعملها صفحة الرواتب، فتبقى فحوصها كما هي.
 // whatsapp_message و save_note لا تغيّران طلبًا: الأولى يرسلها المدير بنفسه، والثانية تُحفظ في assistant_notes.
 // whatsapp_reply ترسل من رقم المحل الرسمي (Cloud API) بعد ضغطة المدير، وفقط ضمن نافذة الـ24 ساعة.
 // قواعد القاعدة نفسها (مثل «القصّاص قبل الخياط») تبقى مطبّقة عبر triggers جدول orders.
@@ -12,7 +13,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { sendWhatsAppText, WHATSAPP_MESSAGES_TABLE, WHATSAPP_WINDOW_MS } from '../whatsapp/cloud'
 
-export const ASSISTANT_ACTION_KINDS = ['assign_cutter', 'assign_tailor', 'set_dates', 'add_admin_note', 'set_urgent', 'whatsapp_message', 'whatsapp_reply', 'save_note'] as const
+export const ASSISTANT_ACTION_KINDS = [
+  'assign_cutter', 'assign_tailor', 'set_dates', 'add_admin_note', 'set_urgent', 'whatsapp_message', 'whatsapp_reply', 'save_note',
+  'payroll_payment', 'payroll_debt', 'payroll_settle',
+] as const
+/** إجراءات الرواتب: دوالها في القاعدة تشترط auth.uid() مديرًا، فتُنفَّذ بعميل يحمل جلسة المدير لا بعميل الخدمة. */
+export const PAYROLL_ACTION_KINDS: readonly string[] = ['payroll_payment', 'payroll_debt', 'payroll_settle']
 /** أنواع لا تغيّر طلبًا: رسالة واتساب يرسلها المدير بنفسه، وملاحظة دائمة للمساعد. */
 export const ASSISTANT_NOTES_TABLE = 'assistant_notes'
 export const ASSISTANT_NOTE_MAX_LENGTH = 500
@@ -24,7 +30,7 @@ export type AssistantActionKind = (typeof ASSISTANT_ACTION_KINDS)[number]
 const DUE_DATE_BACKDATE_DAYS = 2
 
 /** وصف الأنواع ومعاملاتها كما يراها Opus في تعريف الأداة. */
-export const ASSISTANT_ACTIONS_HELP = `الأنواع المتاحة (كلها على طلب تفصيل واحد يُحدَّد بـ order_number):
+export const ASSISTANT_ACTIONS_HELP = `الأنواع المتاحة (الخمسة الأولى على طلب تفصيل واحد يُحدَّد بـ order_number):
 - assign_cutter: إسناد القصّاص. params: { order_number, worker_name } — القصّاص يجب أن يكون مدير ورشة.
 - assign_tailor: إسناد الخياط. params: { order_number, worker_name } — يجب أن يكون للطلب قصّاص أولًا.
 - set_dates: تغيير مواعيد. params: { order_number, due_date?, customer_due_date?, proof_delivery_date?, second_proof_date? } بصيغة YYYY-MM-DD (واحد على الأقل). customer_due_date موعد العميلة، وهو «موعد التسليم» في كلام المدير وفي صفحة تعديل الطلب: لا تسأله «العميلة أم الورشة؟». due_date موعد الورشة ويُحسب منه تلقائيًا (قبله بـ ${DUE_DATE_BACKDATE_DAYS} يوم)، فلا ترسله مع موعد العميلة ولا وحده.
@@ -32,7 +38,13 @@ export const ASSISTANT_ACTIONS_HELP = `الأنواع المتاحة (كلها �
 - set_urgent: تعليم الطلب مستعجلًا أو إزالة العلامة. params: { order_number, urgent: true|false }
 - whatsapp_message: تجهيز رسالة واتساب يرسلها المدير بنفسه (لا تُرسل تلقائيًا؛ يفتح له واتساب على الرسالة). params: { order_number?, phone?, message } — رقم الطلب يكفي ويؤخذ جوال العميلة منه (يعمل حتى على الطلب المسلَّم)، أو أعط phone. الرسالة باللهجة المحلية المهذبة، باسم «ياسمين الشام»، بلا روابط.
 - whatsapp_reply: رد على عميلة راسلت واتساب المحل، يُرسل من رقم المحل نفسه بعد ضغطة المدير «أرسل» (لا يفتح واتساب). params: { phone, message } — phone رقمها كما في whatsapp_inbox/whatsapp_conversation. يعمل فقط إن كانت آخر رسالة منها خلال 24 ساعة (replyWindowOpen)؛ بعدها استعمل whatsapp_message. اقرأ المحادثة أولًا، ورد على ما سألته بالضبط، وبنفس أسلوب whatsapp_message.
-- save_note: حفظ ملاحظة دائمة يتذكرها المساعد في كل المحادثات (عندما يقول المدير «تذكر» أو «دايمًا» أو «انتبه»). params: { note } — جملة واحدة واضحة كما قصدها المدير.`
+- save_note: حفظ ملاحظة دائمة يتذكرها المساعد في كل المحادثات (عندما يقول المدير «تذكر» أو «دايمًا» أو «انتبه»). params: { note } — جملة واحدة واضحة كما قصدها المدير.
+
+رواتب عمال التفصيل (نفس أزرار صفحة «الرواتب» ← العامل). worker_name كما في النظام (كثير منها بالإنجليزية: «عمران» = omran)؛ إن لم يطابق تأتيك قائمة الأسماء فاختر منها. month بصيغة YYYY-MM (افتراضيًا الشهر الحالي)، date بصيغة YYYY-MM-DD داخل نفس الشهر (افتراضيًا اليوم، أو آخر يوم إن كان الشهر ماضيًا). المبالغ بالريال.
+- payroll_payment: «دفعة» أو «سلفة» نقدية للعامل من راتب الشهر (في النظام هما نفس الشيء: لا تسأل «سلفة ولا دفعة؟»). params: { worker_name, amount, month?, date?, note?, deduction?, deduction_note? } — مسموح أن تتجاوز المستحق (يصير الباقي بالسالب ويظهر على البطاقة). deduction خصم من الراتب (غياب، غلطة…) ويلزمه deduction_note، ولا يتجاوز المستحق.
+- payroll_debt: «إضافة دين» مستقل على العامل لا علاقة له براتب الشهر (قرض، مبلغ أخذه ليسدّده لاحقًا). params: { worker_name, amount, month?, date?, note? }
+- payroll_settle: «تسوية دين من الراتب»: يُخصم من مستحق الشهر لسداد دينه المستقل، بلا دفع نقدي. params: { worker_name, amount, month?, date?, note? } — لا يتجاوز المستحق المتاح ولا الدين.
+إن لم يذكر المدير المبلغ أو العامل فاسأله؛ غير ذلك اقترح مباشرة (الشهر والتاريخ لهما افتراض).`
 
 const DATE_FIELDS = ['due_date', 'customer_due_date', 'proof_delivery_date', 'second_proof_date'] as const
 type DateField = (typeof DATE_FIELDS)[number]
@@ -228,12 +240,162 @@ async function executeWhatsAppReply(client: SupabaseClient, params: Record<strin
   return { ok: true, value: { message: 'أُرسل الرد من واتساب المحل.', before: {} } }
 }
 
+// ───────────── رواتب العمال ─────────────
+
+const AR_MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر']
+const riyadhToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+const riyal = (value: number) => `${Math.round(value * 100) / 100} ريال`
+const monthLabel = (year: number, month: number) => `${AR_MONTHS[month - 1]} ${year}`
+const PAYROLL_KIND_LABEL: Record<string, string> = { payroll_payment: 'دفعة', payroll_debt: 'دين مستقل', payroll_settle: 'تسوية دين من الراتب' }
+
+/** عامل للرواتب: أي عامل حسابه نشط (حتى لو «غير متاح» للإسناد). */
+async function findPayrollWorker(client: SupabaseClient, workerName: unknown): Promise<ActionResult<{ id: string; name: string }>> {
+  const wanted = str(workerName, 60).toLowerCase()
+  if (!wanted) return fail('اسم العامل مطلوب (worker_name).')
+  const { data: workers, error } = await client.from('workers').select('id, user_id')
+  if (error) return fail(`تعذر قراءة العمال: ${error.message}`)
+  const { data: users, error: usersError } = await client.from('users').select('id, full_name, is_active')
+    .in('id', (workers ?? []).map(worker => worker.user_id).filter(Boolean))
+  if (usersError) return fail(`تعذر قراءة العمال: ${usersError.message}`)
+  const userById = new Map((users ?? []).map(user => [user.id as string, user]))
+  const candidates = (workers ?? []).flatMap(worker => {
+    const user = userById.get(worker.user_id)
+    return user?.is_active ? [{ id: String(worker.id), name: String(user.full_name ?? '').trim() }] : []
+  })
+  const exact = candidates.filter(worker => worker.name.toLowerCase() === wanted)
+  const matches = exact.length ? exact : candidates.filter(worker => worker.name.toLowerCase().includes(wanted))
+  if (matches.length === 1) return { ok: true, value: matches[0] }
+  const names = (matches.length ? matches : candidates).map(worker => worker.name).sort().join('، ')
+  return fail(matches.length
+    ? `أكثر من عامل يطابق «${str(workerName, 60)}»: ${names}. حدّد الاسم كاملًا.`
+    : `لا يوجد عامل باسم «${str(workerName, 60)}» (الأسماء في النظام قد تكون بالإنجليزية). العمال: ${names || 'لا أحد'}.`)
+}
+
+interface PayrollMonthRow { remaining_due: number; net_due: number; total_paid: number; is_locked: boolean }
+
+async function readPayrollMonth(client: SupabaseClient, workerId: string, year: number, month: number): Promise<ActionResult<PayrollMonthRow | null>> {
+  const { data, error } = await client.from('worker_payroll_months')
+    .select('remaining_due, net_due, total_paid, is_locked')
+    .eq('worker_id', workerId).eq('payroll_year', year).eq('payroll_month', month).eq('branch', 'tailoring').maybeSingle()
+  if (error) return fail(`تعذر قراءة راتب العامل: ${error.message}`)
+  return { ok: true, value: data ? {
+    remaining_due: Number(data.remaining_due ?? 0), net_due: Number(data.net_due ?? 0),
+    total_paid: Number(data.total_paid ?? 0), is_locked: data.is_locked === true,
+  } : null }
+}
+
+const money = (value: unknown, max = 100_000) => {
+  if (value === undefined || value === null || value === '') return 0
+  const number = Number(typeof value === 'string' ? value.replace(/[,،\s]/g, '').replace(/ريال|ر\.?س/g, '') : value)
+  return Number.isFinite(number) && number >= 0 && number <= max ? Math.round(number * 100) / 100 : NaN
+}
+
+async function resolvePayroll(client: SupabaseClient, kind: AssistantActionKind, input: Record<string, unknown>): Promise<ActionResult<ResolvedAction>> {
+  const worker = await findPayrollWorker(client, input.worker_name)
+  if (!worker.ok) return worker
+
+  const amount = money(input.amount)
+  const deduction = kind === 'payroll_payment' ? money(input.deduction) : 0
+  if (Number.isNaN(amount) || Number.isNaN(deduction)) return fail('مبلغ غير صحيح (رقم موجب بالريال، حتى 100000).')
+  if (kind === 'payroll_payment' ? amount + deduction <= 0 : amount <= 0) return fail('المبلغ مطلوب (amount).')
+  const deductionNote = str(input.deduction_note, 300)
+  if (deduction > 0 && deductionNote.length < 2) return fail('الخصم يحتاج سببًا (deduction_note).')
+
+  const today = riyadhToday()
+  const monthText = str(input.month, 7) || today.slice(0, 7)
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthText)) return fail(`الشهر «${monthText}» غير صحيح؛ الصيغة YYYY-MM.`)
+  if (monthText > today.slice(0, 7)) return fail('لا تُسجَّل رواتب على شهر لم يبدأ بعد.')
+  const [year, month] = monthText.split('-').map(Number)
+  const lastDay = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10)
+  const date = input.date ? str(input.date, 10) : (monthText === today.slice(0, 7) ? today : lastDay)
+  if (!isDate(date) || date.slice(0, 7) !== monthText) return fail(`التاريخ «${date}» يجب أن يكون داخل ${monthLabel(year, month)} (YYYY-MM-DD).`)
+  if (date > today) return fail('التاريخ في المستقبل.')
+
+  const row = await readPayrollMonth(client, worker.value.id, year, month)
+  if (!row.ok) return row
+  if (row.value?.is_locked) return fail(`رواتب ${monthLabel(year, month)} مقفلة؛ تُفتح أولًا من صفحة الرواتب.`)
+  const remaining = row.value?.remaining_due ?? 0
+  if (deduction > remaining + 0.009) return fail(`الخصم ${riyal(deduction)} أكبر من مستحق العامل المتبقي (${riyal(remaining)}).`)
+  if (kind === 'payroll_settle' && amount > remaining + 0.009) return fail(`التسوية ${riyal(amount)} أكبر من مستحق العامل المتبقي (${riyal(remaining)}).`)
+
+  const note = str(input.note, 300)
+  const lines = [`${PAYROLL_KIND_LABEL[kind]} لـ ${worker.value.name} عن ${monthLabel(year, month)} بتاريخ ${date}`]
+  if (kind === 'payroll_payment') {
+    if (amount > 0) lines.push(`دفعة نقدية: ${riyal(amount)}`)
+    if (deduction > 0) lines.push(`خصم من الراتب: ${riyal(deduction)} (${deductionNote})`)
+    const after = remaining - amount - deduction
+    lines.push(`المتبقي له بهالشهر: ${riyal(remaining)} ← ${after < -0.009 ? `${riyal(-after)} عليه (دفعة فوق المستحق)` : riyal(after)}`)
+  } else if (kind === 'payroll_debt') {
+    lines.push(`مبلغ الدين: ${riyal(amount)} (منفصل عن راتب الشهر)`)
+  } else {
+    lines.push(`يُخصم من مستحق الشهر لسداد دينه: ${riyal(amount)} (بلا دفع نقدي)`, `المتبقي له بهالشهر: ${riyal(remaining)} ← ${riyal(remaining - amount)}`)
+  }
+  if (note) lines.push(`ملاحظة: ${note}`)
+
+  return { ok: true, value: {
+    kind,
+    params: {
+      worker_id: worker.value.id, worker_name: worker.value.name, year, month, date, amount, deduction,
+      note: note || null, deduction_note: deductionNote || null,
+      // نفس معرّف الطلب عند أي إعادة ⇒ الدفعة لا تُسجَّل مرتين (record_tailoring_payroll_disbursement).
+      request_id: crypto.randomUUID(),
+    },
+    summary: lines.join('\n'),
+  } }
+}
+
+async function executePayroll(userClient: SupabaseClient, kind: AssistantActionKind, params: Record<string, unknown>): Promise<ActionResult<{ message: string; before: Record<string, unknown> }>> {
+  const workerId = str(params.worker_id, 40)
+  const workerName = str(params.worker_name, 60)
+  const year = Number(params.year)
+  const month = Number(params.month)
+  const date = str(params.date, 10)
+  const amount = money(params.amount)
+  const deduction = money(params.deduction)
+  const note = str(params.note, 300) || null
+  if (!workerId || !Number.isInteger(year) || !Number.isInteger(month) || !isDate(date) || Number.isNaN(amount) || Number.isNaN(deduction)) {
+    return fail('الإجراء بلا بيانات صالحة.')
+  }
+  const before = await readPayrollMonth(userClient, workerId, year, month)
+  const beforeRemaining = before.ok ? before.value?.remaining_due ?? null : null
+
+  let result
+  if (kind === 'payroll_payment') {
+    result = await userClient.rpc('record_tailoring_payroll_disbursement', {
+      p_worker_id: workerId, p_year: year, p_month: month, p_operation_date: date, p_request_id: str(params.request_id, 40),
+      p_payment: amount, p_deduction: deduction, p_note: note ?? 'دفعة عبر المساعد', p_deduction_note: str(params.deduction_note, 300) || null,
+    })
+  } else if (kind === 'payroll_debt') {
+    result = await userClient.rpc('register_worker_payroll_adjustment', {
+      p_branch: 'tailoring', p_worker_id: workerId, p_worker_name: workerName, p_year: year, p_month: month,
+      p_operation_type: 'deduction', p_operation_date: date, p_amount: amount, p_reference: null, p_note: note, p_payment_account: 'cash',
+    })
+  } else {
+    result = await userClient.rpc('settle_worker_debt_from_salary', {
+      p_branch: 'tailoring', p_worker_id: workerId, p_worker_name: workerName, p_year: year, p_month: month,
+      p_amount: amount, p_payment_date: date, p_note: note,
+    })
+  }
+  if (result.error) return fail(dbMessage(result.error.message))
+
+  const after = await readPayrollMonth(userClient, workerId, year, month)
+  const afterRemaining = after.ok ? after.value?.remaining_due ?? null : null
+  const tail = afterRemaining === null ? '' : afterRemaining < -0.009
+    ? ` صار عليه ${riyal(-afterRemaining)} من ${AR_MONTHS[month - 1]}.`
+    : ` المتبقي له عن ${AR_MONTHS[month - 1]}: ${riyal(afterRemaining)}.`
+  const what = kind === 'payroll_payment'
+    ? [amount > 0 ? `دفعة ${riyal(amount)}` : '', deduction > 0 ? `خصم ${riyal(deduction)}` : ''].filter(Boolean).join(' و')
+    : kind === 'payroll_debt' ? `دين ${riyal(amount)}` : `تسوية دين ${riyal(amount)}`
+  return { ok: true, value: { message: `سُجّل${kind === 'payroll_settle' ? 'ت' : ''} ${what} لـ ${workerName}.${tail}`, before: { remaining_due: beforeRemaining } } }
+}
+
 /** يتحقق من اقتراح المساعد ويحوّله إلى إجراء جاهز للتنفيذ. لا يكتب شيئًا. */
 export async function resolveAction(client: SupabaseClient, kind: unknown, rawParams: unknown): Promise<ActionResult<ResolvedAction>> {
   if (!isKind(kind)) return fail(`نوع إجراء غير معروف. ${ASSISTANT_ACTIONS_HELP}`)
   const input = (rawParams && typeof rawParams === 'object' ? rawParams : {}) as Record<string, unknown>
   if (kind === 'whatsapp_message') return resolveWhatsApp(client, input)
   if (kind === 'whatsapp_reply') return resolveWhatsAppReply(client, input)
+  if (PAYROLL_ACTION_KINDS.includes(kind)) return resolvePayroll(client, kind, input)
   if (kind === 'save_note') {
     const note = str(input.note, ASSISTANT_NOTE_MAX_LENGTH).replace(/\s+/g, ' ')
     if (note.length < 4) return fail('نص الملاحظة مطلوب (note).')
@@ -301,13 +463,18 @@ const dbMessage = (message: string) => message.split(' / ')[0].trim().slice(0, 3
 /**
  * ينفّذ إجراءً محفوظًا بعد تأكيد المدير. يعيد قراءة الطلب أولًا (قد يكون تغيّر منذ الاقتراح)،
  * ويرجع ما كان قبل التغيير ليُحفظ في السجل.
+ * userClient: عميل بجلسة المدير نفسه، لإجراءات الرواتب فقط (دوالها تتحقق من auth.uid()).
  */
 export async function executeAction(
   client: SupabaseClient,
   kind: string,
   params: Record<string, unknown>,
+  userClient?: SupabaseClient | null,
 ): Promise<ActionResult<{ message: string; before: Record<string, unknown> }>> {
   if (!isKind(kind)) return fail('نوع إجراء غير معروف.')
+  if (PAYROLL_ACTION_KINDS.includes(kind)) {
+    return userClient ? executePayroll(userClient, kind, params) : fail('تسجيل الرواتب يحتاج جلسة المدير.')
+  }
   // الرسالة يرسلها المدير من واتساب نفسه؛ هنا يُسجَّل فقط أنه فتحها.
   if (kind === 'whatsapp_message') return { ok: true, value: { message: 'فُتح واتساب على الرسالة.', before: {} } }
   if (kind === 'whatsapp_reply') return executeWhatsAppReply(client, params)
