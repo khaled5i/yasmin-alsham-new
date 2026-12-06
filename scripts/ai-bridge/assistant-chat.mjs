@@ -9,6 +9,7 @@
 //      الاقتراح لا يُنفَّذ هنا أبدًا؛ ينفّذه الخادم بعد ضغطة «تنفيذ».
 //   4. الدروس التي سجّلها المساعد من أخطائه (save_lesson) تُحفظ فورًا في assistant_notes بلا created_by
 //      (= «تعلّمها المساعد»)، وتظهر تحت الرد (meta.lessons). يبقى منها آخر MAX_LESSONS فقط.
+//   4ب. «افتحلي…»: أمر الفتح الذي سجّله المساعد (open_on_screen) يُحفظ في meta.screen، والزر العائم ينفّذه مرة.
 //   5. للمراجعة: مسار العمل كاملًا (كل أداة بمدخلاتها ونتيجتها) في meta.trace، وما أُرسل من سياق
 //      في meta.contextSent. لا يصل إلى المتصفح؛ يقرؤه scripts/ai-bridge/assistant-review.mjs.
 //
@@ -32,7 +33,7 @@ const MAX_NOTES = 40
 const MAX_LESSONS = 20
 export const ASSISTANT_TOOLS = [
   'sales_summary', 'orders_overview', 'order_details', 'customer_profile', 'workload_forecast', 'query_database', 'propose_action', 'save_lesson',
-  'whatsapp_inbox', 'whatsapp_conversation',
+  'whatsapp_inbox', 'whatsapp_conversation', 'open_on_screen',
 ].map(name => `mcp__yasmin__${name}`)
 
 export async function loadAssistantLib(root) {
@@ -48,21 +49,23 @@ function prepareRun(workDir) {
   const proposalsFile = path.join(dir, 'proposals.json')
   const lessonsFile = path.join(dir, 'lessons.json')
   const progressFile = path.join(dir, 'progress.txt')
+  const screenFile = path.join(dir, 'screen.json')
   const mcpConfigFile = path.join(dir, 'mcp.json')
   fs.writeFileSync(mcpConfigFile, JSON.stringify({
     mcpServers: {
       yasmin: {
         command: process.execPath,
         args: ['--no-warnings', '--experimental-strip-types', '--import', pathToFileURL(path.join(HERE, 'register-ts.mjs')).href, path.join(HERE, 'assistant-mcp.mjs')],
-        env: { ASSISTANT_PROPOSALS_FILE: proposalsFile, ASSISTANT_LESSONS_FILE: lessonsFile, ASSISTANT_PROGRESS_FILE: progressFile },
+        env: { ASSISTANT_PROPOSALS_FILE: proposalsFile, ASSISTANT_LESSONS_FILE: lessonsFile, ASSISTANT_PROGRESS_FILE: progressFile, ASSISTANT_SCREEN_FILE: screenFile },
       },
     },
   }))
   const readProposals = () => { try { return JSON.parse(fs.readFileSync(proposalsFile, 'utf8')) } catch { return [] } }
   const readLessons = () => { try { return JSON.parse(fs.readFileSync(lessonsFile, 'utf8')) } catch { return [] } }
+  const readScreen = () => { try { return JSON.parse(fs.readFileSync(screenFile, 'utf8')) } catch { return null } }
   const readProgress = () => { try { return fs.readFileSync(progressFile, 'utf8').trim().slice(0, 80) } catch { return '' } }
   const cleanup = () => { try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* */ } }
-  return { dir, mcpConfigFile, readProposals, readLessons, readProgress, cleanup }
+  return { dir, mcpConfigFile, readProposals, readLessons, readProgress, readScreen, cleanup }
 }
 
 /**
@@ -94,7 +97,7 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
         cwd: run.dir,
         timeoutMs: REPLY_TIMEOUT_MS,
       })
-      return { text: lib.cleanAssistantReply(reply.text), model: reply.model, toolCalls: reply.toolCalls, trace: reply.trace ?? [], proposals: run.readProposals(), lessons: run.readLessons() }
+      return { text: lib.cleanAssistantReply(reply.text), model: reply.model, toolCalls: reply.toolCalls, trace: reply.trace ?? [], proposals: run.readProposals(), lessons: run.readLessons(), screen: run.readScreen() }
     } finally {
       if (watcher) clearInterval(watcher)
       run.cleanup()
@@ -182,6 +185,7 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
         conversation_id: message.conversation_id, user_id: message.user_id, role: 'assistant', status: 'done',
         content: reply.text || 'لم أستطع صياغة رد. أعد صياغة السؤال.', reply_to: message.id, model: reply.model,
         meta: { toolCalls: reply.toolCalls, seconds: Math.round((Date.now() - started) / 1000), ...(links.length ? { orderLinks: links } : {}), ...(learned.length ? { lessons: learned } : {}),
+          ...(reply.screen ? { screen: reply.screen } : {}),
           trace: reply.trace, contextSent: { notes: notes.length, lessons: lessons.length, history: history.length, page: meta.context?.path ?? null } },
         bridge_host: host, finished_at: new Date().toISOString(),
       }).select('id').single()
@@ -193,7 +197,7 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
         if (actionsError) log('assistant: saving proposals failed', actionsError.message)
       }
       await finish({ status: 'done' })
-      log('assistant reply', message.id, `${Math.round((Date.now() - started) / 1000)}s`, `${reply.toolCalls} tool call(s)`, `${reply.proposals.length} proposal(s)`, `${learned.length} lesson(s)`)
+      log('assistant reply', message.id, `${Math.round((Date.now() - started) / 1000)}s`, `${reply.toolCalls} tool call(s)`, `${reply.proposals.length} proposal(s)`, `${learned.length} lesson(s)`, reply.screen ? `screen ${reply.screen.kind}` : '')
     } catch (error) {
       const detail = String(error?.message || error).slice(0, 300)
       log('assistant failed', message.id, detail)

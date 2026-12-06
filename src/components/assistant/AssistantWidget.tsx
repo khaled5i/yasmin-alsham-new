@@ -2,9 +2,9 @@
 
 import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import dynamic from 'next/dynamic'
-import { usePathname } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 import {
-  AlertCircle, AlertTriangle, CalendarClock, Check, CheckCircle2, ClipboardCheck, Info, Loader2, MessageCircle, Mic, NotebookPen,
+  AlertCircle, AlertTriangle, CalendarClock, Check, CheckCircle2, ClipboardCheck, ExternalLink, Info, Loader2, MessageCircle, Mic, NotebookPen,
   Plus, Ruler, Scissors, Send, Sparkles, Square, TrendingUp, Trash2, UserRound, Wallet, Wand2, X, XCircle, Zap,
   type LucideIcon,
 } from 'lucide-react'
@@ -15,6 +15,7 @@ import { pickSupportedMimeType, recordingBlobToWav } from '@/lib/audio-utils'
 import { orderService, type Order } from '@/lib/services/order-service'
 import { useAssistantPageContext } from '@/lib/assistant/page-context'
 import type { AssistantBriefingItem } from '@/lib/assistant/tools'
+import { screenLabel, type AssistantScreenCommand } from '@/lib/assistant/screen'
 import { pageSuggestions, type AssistantSuggestion, type SuggestionIcon, type SuggestionsFocus } from '@/lib/assistant/suggestions'
 import {
   ASSISTANT_MAX_MESSAGE_LENGTH,
@@ -38,6 +39,8 @@ const OrderModal = dynamic(() => import('@/components/OrderModal'), { ssr: false
  * التسجيل نفسه لا يُحفظ.
  * مع كل رسالة يُرسل سياق الصفحة (المسار، والطلب/التعديل المفتوح — page-context.ts) ليفهم «هالطلب».
  * المحادثة الفارغة تعرض «المهم هلق» من /api/assistant/briefing/ (أرقام مباشرة، تعمل والكمبيوتر مطفأ).
+ * «افتحلي…»: إن طلب المساعد فتح طلب/تعديل/صفحة (meta.screen) يُفتح تلقائيًا مرة واحدة عند وصول رده على رسالة
+ * أُرسلت من هذه النافذة (لا عند إعادة تحميل محادثة قديمة)، ويبقى تحت الرد زر لفتحه مرة أخرى.
  * أرقام الطلبات في الرد روابط تفتح نافذة الطلب؛ «ملاحظاتي» تعرض ملاحظات المدير الدائمة (/api/assistant/notes/).
  */
 
@@ -346,6 +349,7 @@ export default function AssistantWidget() {
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<'chat' | 'notes'>('chat')
   const pathname = usePathname()
+  const router = useRouter()
   const contextOrder = useAssistantPageContext(state => state.orderNumber)
   const contextAlteration = useAssistantPageContext(state => state.alterationNumber)
   const { workers, loadWorkers } = useWorkerStore()
@@ -440,6 +444,29 @@ export default function AssistantWidget() {
       setOrderLoading(null)
     }
   }
+
+  // «افتحلي…»: كل رد مساعد يُرى مرة؛ الفتح التلقائي فقط لأول رد بعد «إرسال» من هنا (screenArmed).
+  const seenReplies = useRef<Set<string>>(new Set())
+  const screenArmed = useRef(false)
+  const runScreen = (command: AssistantScreenCommand) => {
+    setError('')
+    if (command.kind === 'order') { void openOrder({ number: command.number, id: command.id }); return }
+    setOpen(false)
+    router.push(command.href)
+  }
+  const runScreenRef = useRef(runScreen)
+  runScreenRef.current = runScreen
+  useEffect(() => {
+    let fresh: AssistantMessageView | null = null
+    for (const message of messages) {
+      if (message.role !== 'assistant' || seenReplies.current.has(message.id)) continue
+      seenReplies.current.add(message.id)
+      fresh = message
+    }
+    if (!fresh || !screenArmed.current) return
+    screenArmed.current = false
+    if (fresh.screen) runScreenRef.current(fresh.screen)
+  }, [messages])
 
   const last = messages[messages.length - 1]
   const waiting = !!last && last.role === 'user' && (last.status === 'pending' || last.status === 'processing')
@@ -747,7 +774,11 @@ export default function AssistantWidget() {
     setError('')
     try {
       const context = { path: pathname ?? undefined, orderNumber: contextOrder ?? undefined, alterationNumber: contextAlteration ?? undefined }
-      apply(await api<ChatPayload>('/api/assistant/chat/', { method: 'POST', body: { text: content, conversationId, context } }))
+      const payload = await api<ChatPayload>('/api/assistant/chat/', { method: 'POST', body: { text: content, conversationId, context } })
+      // ردود موجودة مسبقًا لا تُفتح؛ أول رد جديد بعد هذه الرسالة فقط.
+      for (const message of payload.messages) if (message.role === 'assistant') seenReplies.current.add(message.id)
+      screenArmed.current = true
+      apply(payload)
       setDraft('')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'تعذر إرسال الرسالة.')
@@ -932,6 +963,15 @@ export default function AssistantWidget() {
                         >
                           <MessageText content={message.content} links={mine ? undefined : message.orderLinks} onOpenOrder={mine ? undefined : link => void openOrder(link)} />
                         </div>
+                        {!mine && message.screen && (
+                          <button
+                            type="button" onClick={() => runScreen(message.screen as AssistantScreenCommand)} disabled={orderLoading !== null}
+                            className="mt-1.5 inline-flex max-w-full items-center gap-1.5 self-end rounded-xl border border-[#cfe0d4] bg-white px-3 py-1.5 text-xs font-semibold text-[#2f7a55] shadow-sm transition hover:bg-[#183d32] hover:text-[#f1dcb2] active:scale-[.98] disabled:opacity-50"
+                          >
+                            <ExternalLink size={13} className="shrink-0" aria-hidden="true" />
+                            <span className="truncate">افتح {screenLabel(message.screen)}</span>
+                          </button>
+                        )}
                         {!mine && message.lessons?.map(lesson => (
                           <p key={lesson} className="mt-1.5 flex w-full items-start gap-1.5 rounded-xl bg-[#eef5ef] px-3 py-2 text-xs leading-5 text-[#2f5b48]">
                             <NotebookPen size={13} className="mt-0.5 shrink-0" aria-hidden="true" />

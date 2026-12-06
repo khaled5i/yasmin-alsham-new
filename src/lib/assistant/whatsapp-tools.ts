@@ -7,7 +7,7 @@
 // يُحمَّل من الجسر (بلا مسارات @/)، فيستورد بمسارات نسبية فقط.
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { WHATSAPP_MESSAGES_TABLE, WHATSAPP_WINDOW_MS } from '../whatsapp/cloud'
+import { WHATSAPP_CONTACTS_TABLE, WHATSAPP_MESSAGES_TABLE, WHATSAPP_WINDOW_MS } from '../whatsapp/cloud'
 
 type ToolResult<T> = { ok: true; value: T } | { ok: false; error: string }
 const fail = (error: string): { ok: false; error: string } => ({ ok: false, error })
@@ -57,6 +57,19 @@ async function openOrdersByPhone(client: SupabaseClient): Promise<Map<string, st
   return byPhone
 }
 
+/** الاسم كما حفظه المحل على الجوال (whatsapp_contacts، من مزامنة الربط). الجدول غائب ⇒ خريطة فاضية. */
+async function savedNames(client: SupabaseClient, customers: string[]): Promise<Map<string, string>> {
+  const names = new Map<string, string>()
+  if (!customers.length) return names
+  const { data } = await client.from(WHATSAPP_CONTACTS_TABLE).select('customer_wa_id, full_name, first_name')
+    .in('customer_wa_id', customers.slice(0, 500))
+  for (const row of data ?? []) {
+    const name = String(row.full_name ?? row.first_name ?? '').trim()
+    if (name) names.set(String(row.customer_wa_id), name)
+  }
+  return names
+}
+
 export async function whatsappInbox(client: SupabaseClient, input: { days?: unknown; unanswered_only?: unknown }): Promise<ToolResult<Record<string, unknown>>> {
   const days = clampInt(input.days, 3, 1, 30)
   const since = new Date(Date.now() - days * 86_400_000).toISOString()
@@ -68,6 +81,7 @@ export async function whatsappInbox(client: SupabaseClient, input: { days?: unkn
   const byCustomer = new Map<string, MessageRow[]>()
   for (const row of rows) byCustomer.set(row.customer_wa_id, [...(byCustomer.get(row.customer_wa_id) ?? []), row])
   const orders = await openOrdersByPhone(client)
+  const saved = await savedNames(client, [...byCustomer.keys()])
 
   const conversations = [...byCustomer.entries()].map(([phone, messages]) => {
     const last = messages[messages.length - 1]
@@ -76,8 +90,10 @@ export async function whatsappInbox(client: SupabaseClient, input: { days?: unkn
     const waiting = messages.slice(lastOutIndex + 1).filter(message => message.direction === 'in')
     const name = [...messages].reverse().find(message => message.customer_name)?.customer_name ?? null
     return {
-      phone: `+${phone}`,
+      phone: phone.startsWith('user:') ? null : `+${phone}`,
       name,
+      /** الاسم المحفوظ على جوال المحل */
+      savedName: saved.get(phone) ?? null,
       unanswered: last.direction === 'in',
       waitingMessages: waiting.length,
       waitingSince: waiting.length ? riyadhTime(waiting[0].sent_at) : null,
@@ -88,7 +104,7 @@ export async function whatsappInbox(client: SupabaseClient, input: { days?: unkn
       incomingCount: messages.filter(message => message.direction === 'in').length,
       /** يمكن الرد عليها بنص حر من رقم المحل (whatsapp_reply) */
       replyWindowOpen: Boolean(lastIn && Date.now() - Date.parse(lastIn.sent_at) < WHATSAPP_WINDOW_MS),
-      openOrders: orders.get(phoneTail(phone)) ?? [],
+      openOrders: phone.startsWith('user:') ? [] : orders.get(phoneTail(phone)) ?? [],
       sortKey: last.sent_at,
     }
   })
@@ -123,9 +139,12 @@ export async function whatsappConversation(client: SupabaseClient, input: { phon
   if (!rows.length) return fail('لا توجد رسائل واتساب من هذا الرقم.')
   const lastIn = [...rows].reverse().find(row => row.direction === 'in')
   const windowOpen = Boolean(lastIn && Date.now() - Date.parse(lastIn.sent_at) < WHATSAPP_WINDOW_MS)
+  const customer = rows[rows.length - 1].customer_wa_id
+  const saved = await savedNames(client, [customer])
   return { ok: true, value: {
-    phone: `+${rows[rows.length - 1].customer_wa_id}`,
+    phone: `+${customer}`,
     name: [...rows].reverse().find(row => row.customer_name)?.customer_name ?? null,
+    savedName: saved.get(customer) ?? null,
     note: DATA_NOTE,
     replyWindowOpen: windowOpen,
     replyWindowClosesAt: windowOpen && lastIn ? riyadhTime(new Date(Date.parse(lastIn.sent_at) + WHATSAPP_WINDOW_MS).toISOString()) : null,

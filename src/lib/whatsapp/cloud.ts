@@ -13,6 +13,8 @@
 // لا node:crypto هنا: الملف يصل لحزمة المتصفح (chat.ts ← actions.ts)؛ التحقق من التوقيع في route.ts.
 
 export const WHATSAPP_MESSAGES_TABLE = 'whatsapp_messages'
+export const WHATSAPP_CONTACTS_TABLE = 'whatsapp_contacts'
+export const WHATSAPP_SYNC_LOG_TABLE = 'whatsapp_sync_log'
 /** نافذة خدمة العملاء عند Meta: الرد النصي الحر مسموح خلال 24 ساعة من آخر رسالة للعميلة. */
 export const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000
 const BODY_MAX = 4096
@@ -31,6 +33,42 @@ export interface WhatsAppMessageRow {
   reply_to_wa_message_id: string | null
   sent_at: string
   payload: Record<string, unknown>
+  /** للمحادثات القديمة الصادرة من المحل: حالتها كما في الجوال (read/delivered…). */
+  delivery_status?: string | null
+}
+
+/** جهة اتصال من جوال المحل (smb_app_state_sync). removed ⇒ المحل حذفها: لا نمسح الاسم، نعلّمها فقط. */
+export interface WhatsAppContactRow {
+  customer_wa_id: string
+  wa_user_id: string | null
+  phone_number_id: string
+  full_name: string | null
+  first_name: string | null
+  removed: boolean
+  synced_at: string
+  payload: Record<string, unknown>
+}
+
+/** سطر في whatsapp_sync_log: دفعة محادثات قديمة، دفعة جهات اتصال، أو رفض مشاركة المحادثات. */
+export interface WhatsAppSyncLogRow {
+  phone_number_id: string
+  kind: 'request' | 'history' | 'contacts' | 'history_error'
+  sync_type?: string | null
+  request_id?: string | null
+  phase?: number | null
+  chunk_order?: number | null
+  progress?: number | null
+  item_count?: number | null
+  error_code?: number | null
+  error_text?: string | null
+}
+
+/** معرّفات الوسائط لرسائل قديمة وصلت أولًا كـ media_placeholder (آخر 14 يومًا قبل الربط فقط). */
+export interface WhatsAppMediaUpdate {
+  wa_message_id: string
+  message_type: string
+  body: string | null
+  media: Record<string, unknown> | null
 }
 
 export interface WhatsAppStatusUpdate {
@@ -86,6 +124,9 @@ function describe(message: Json): { body: string | null; media: Json | null } {
     return { body: choice ? `[اختارت: ${choice}]` : '[رد تفاعلي]', media: null }
   }
   if (type === 'button') return { body: `[ضغطت: ${str(obj(message.button).text, 200)}]`, media: null }
+  // المحادثات القديمة: Meta لا تعطي محتوى الوسائط هنا (تصل معرّفاتها لاحقًا لآخر 14 يومًا فقط).
+  if (type === 'media_placeholder') return { body: '[وسائط من محادثة قديمة]', media: null }
+  if (type === 'revoke') return { body: '[حذف رسالة]', media: null }
   if (type === 'reaction') {
     const emoji = str(obj(message.reaction).emoji, 16)
     return { body: emoji ? `[تفاعلت بـ ${emoji}]` : '[أزالت تفاعلها]', media: null }
@@ -93,15 +134,33 @@ function describe(message: Json): { body: string | null; media: Json | null } {
   return { body: `[رسالة من نوع غير مدعوم: ${type || 'unknown'}]`, media: null }
 }
 
+const int = (value: unknown): number | null => {
+  const number = Math.trunc(Number(value))
+  return Number.isFinite(number) ? number : null
+}
+
+export interface ParsedWebhook {
+  messages: WhatsAppMessageRow[]
+  statuses: WhatsAppStatusUpdate[]
+  contacts: WhatsAppContactRow[]
+  syncLog: WhatsAppSyncLogRow[]
+  mediaUpdates: WhatsAppMediaUpdate[]
+}
+
 /**
- * يحوّل حدث webhook من Meta إلى صفوف رسائل وتحديثات حالة.
+ * يحوّل حدث webhook من Meta إلى صفوف رسائل وتحديثات حالة، ومعها (بعد ربط coexistence) المحادثات القديمة
+ * (حقل history) وجهات اتصال جوال المحل (حقل smb_app_state_sync).
  * allowedNumbers فارغ ⇒ كل أرقام الحساب مقبولة.
  */
-export function parseWebhook(payload: unknown, allowedNumbers: string[] = []): { messages: WhatsAppMessageRow[]; statuses: WhatsAppStatusUpdate[] } {
+export function parseWebhook(payload: unknown, allowedNumbers: string[] = []): ParsedWebhook {
   const messages: WhatsAppMessageRow[] = []
   const statuses: WhatsAppStatusUpdate[] = []
+  const contacts: WhatsAppContactRow[] = []
+  const syncLog: WhatsAppSyncLogRow[] = []
+  const mediaUpdates: WhatsAppMediaUpdate[] = []
+  const result = { messages, statuses, contacts, syncLog, mediaUpdates }
   const root = obj(payload)
-  if (root.object !== 'whatsapp_business_account') return { messages, statuses }
+  if (root.object !== 'whatsapp_business_account') return result
 
   for (const entry of list(root.entry)) {
     for (const change of list(entry.changes)) {
@@ -174,9 +233,128 @@ export function parseWebhook(payload: unknown, allowedNumbers: string[] = []): {
           })
         }
       }
+
+      // المحادثات القديمة (لحد 6 أشهر) بعد طلب المزامنة: دفعات history[] فيها threads لكل عميلة.
+      if (field === 'history') {
+        // دفعة لاحقة فيها معرّفات وسائط رسائل وصلت قبل كـ media_placeholder (value.messages مباشرة).
+        for (const message of list(value.messages)) {
+          const id = str(message.id, 200)
+          const type = str(message.type, 40)
+          if (!id || !(type in MEDIA_LABEL)) continue
+          const { body, media } = describe(message)
+          mediaUpdates.push({ wa_message_id: id, message_type: type, body, media })
+        }
+
+        for (const chunk of list(value.history)) {
+          const errors = list(chunk.errors)
+          if (errors.length) {
+            syncLog.push({
+              phone_number_id: phoneNumberId,
+              kind: 'history_error',
+              error_code: int(errors[0].code),
+              error_text: errors.map(error => [str(error.title, 200), str(obj(error.error_data).details, 300)].filter(Boolean).join(': ')).join(' | ').slice(0, 600) || null,
+            })
+            continue
+          }
+          let count = 0
+          for (const thread of list(chunk.threads)) {
+            const context = obj(thread.context)
+            const userId = str(context.user_id, 100)
+            const customer = digits(thread.id) || digits(context.wa_id) || (userId ? `user:${userId}` : '')
+            if (!customer) continue
+            for (const message of list(thread.messages)) {
+              const id = str(message.id, 200)
+              if (!id) continue
+              const from = digits(message.from)
+              // from = رقم المحل ⇒ رسالة من المحل؛ غير ذلك (أو غائب) ⇒ من العميلة.
+              const fromShop = Boolean(from) && (businessNumber ? from === businessNumber : from !== customer)
+              const { body, media } = describe(message)
+              messages.push({
+                wa_message_id: id,
+                phone_number_id: phoneNumberId,
+                business_number: businessNumber,
+                customer_wa_id: customer,
+                customer_name: null,
+                direction: fromShop ? 'out' : 'in',
+                origin: fromShop ? 'phone_app' : 'customer',
+                message_type: str(message.type, 40) || 'unknown',
+                body,
+                media,
+                reply_to_wa_message_id: str(obj(message.context).id, 200) || null,
+                sent_at: timestamp(message.timestamp),
+                payload: message,
+                delivery_status: fromShop ? (str(obj(message.history_context).status, 20).toLowerCase() || null) : null,
+              })
+              count += 1
+            }
+          }
+          const meta = obj(chunk.metadata)
+          syncLog.push({
+            phone_number_id: phoneNumberId,
+            kind: 'history',
+            phase: int(meta.phase),
+            chunk_order: int(meta.chunk_order),
+            progress: int(meta.progress),
+            item_count: count,
+          })
+        }
+      }
+
+      // جهات اتصال جوال المحل (الاسم كما حفظه المحل)، بعد طلب المزامنة ثم مع كل تعديل على الجوال.
+      if (field === 'smb_app_state_sync') {
+        let count = 0
+        for (const item of list(value.state_sync)) {
+          if (str(item.type, 30) !== 'contact') continue
+          const contact = obj(item.contact)
+          const userId = str(contact.user_id, 100)
+          const key = digits(contact.phone_number) || (userId ? `user:${userId}` : '')
+          if (!key) continue
+          contacts.push({
+            customer_wa_id: key,
+            wa_user_id: userId || null,
+            phone_number_id: phoneNumberId,
+            full_name: str(contact.full_name, 120) || null,
+            first_name: str(contact.first_name, 80) || null,
+            removed: str(item.action, 20) === 'remove',
+            synced_at: timestamp(obj(item.metadata).timestamp),
+            payload: item,
+          })
+          count += 1
+        }
+        if (count) syncLog.push({ phone_number_id: phoneNumberId, kind: 'contacts', item_count: count })
+      }
     }
   }
-  return { messages, statuses }
+  return result
+}
+
+export type SyncRequestResult = { ok: true; requestId: string | null } | { ok: false; error: string }
+
+/**
+ * يطلب من Meta مزامنة ربط coexistence لرقم المحل: 'smb_app_state_sync' (جهات الاتصال) ثم 'history' (المحادثات).
+ * مرة وحدة لكل نوع، وخلال 24 ساعة من الربط؛ بعدها لازم فك الربط وإعادته.
+ */
+export async function requestCoexistenceSync(input: {
+  phoneNumberId: string
+  syncType: 'smb_app_state_sync' | 'history'
+  accessToken: string
+  graphVersion?: string
+}): Promise<SyncRequestResult> {
+  const version = input.graphVersion || 'v27.0'
+  try {
+    const response = await fetch(`https://graph.facebook.com/${version}/${encodeURIComponent(input.phoneNumberId)}/smb_app_data`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${input.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messaging_product: 'whatsapp', sync_type: input.syncType }),
+      signal: AbortSignal.timeout(20_000),
+    })
+    const data = obj(await response.json().catch(() => ({})))
+    if (response.ok) return { ok: true, requestId: str(data.request_id, 200) || null }
+    const error = obj(data.error)
+    return { ok: false, error: `${str(error.code, 20) || response.status}: ${str(obj(error.error_data).details, 300) || str(error.message, 300)}` }
+  } catch (error) {
+    return { ok: false, error: `تعذر الاتصال بواتساب: ${String((error as Error)?.message || error).slice(0, 200)}` }
+  }
 }
 
 export type SendResult = { ok: true; waMessageId: string } | { ok: false; error: string }

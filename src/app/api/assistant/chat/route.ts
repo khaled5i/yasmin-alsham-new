@@ -12,6 +12,7 @@ import {
   type AssistantMessageView,
 } from '@/lib/assistant/chat'
 import { whatsappLink } from '@/lib/assistant/actions'
+import { sanitizeScreen } from '@/lib/assistant/screen'
 
 /**
  * محادثة المساعد الذكي (الزر العائم) — المدير الأكبر فقط الآن (canUseAssistant).
@@ -62,12 +63,13 @@ async function loadConversation(db: SupabaseClient, userId: string, conversation
     : { data: [], error: null }
   if (actionsError) throw new Error(actionsError.message)
   return messages.map(({ meta, ...row }) => {
-    const info = (meta && typeof meta === 'object' ? meta : {}) as { progress?: unknown; orderLinks?: unknown; lessons?: unknown }
+    const info = (meta && typeof meta === 'object' ? meta : {}) as { progress?: unknown; orderLinks?: unknown; lessons?: unknown; screen?: unknown }
     return {
       ...(row as Omit<AssistantMessageView, 'actions'>),
       progress: row.role === 'user' && row.status === 'processing' && typeof info.progress === 'string' ? info.progress : null,
       orderLinks: row.role === 'assistant' && Array.isArray(info.orderLinks) ? info.orderLinks as AssistantOrderLink[] : undefined,
       lessons: row.role === 'assistant' && Array.isArray(info.lessons) ? info.lessons.filter((item): item is string => typeof item === 'string') : undefined,
+      screen: row.role === 'assistant' ? sanitizeScreen(info.screen) : undefined,
       actions: (actions ?? []).filter(action => action.message_id === row.id)
         .map(({ id, kind, params, summary, status, result }) => ({
           id, kind, summary, status, result,

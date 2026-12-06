@@ -177,18 +177,27 @@ function OrdersPageInner() {
   const [dateFilter, setDateFilter] = useState('')
   const [selectedOrder, setSelectedOrder] = useState<any>(null)
 
-  // Read URL query params on first render (set from schedule calendar page)
+  // Read URL query params (set from the schedule calendar page and from the smart assistant's «افتحلي…»:
+  // src/lib/assistant/screen.ts). Re-read when the query changes, since the assistant can navigate here while
+  // this page is already open.
+  const urlFilters = searchParams?.toString() ?? ''
   useEffect(() => {
     const dateParam = searchParams?.get('date')
     const typeParam = searchParams?.get('type')
+    const statusParam = searchParams?.get('status')
+    const searchParam = searchParams?.get('q')
     if (dateParam) setDateFilter(dateParam)
     if (typeParam === 'delivery') {
       setDateFilterType('delivery')
     } else if (typeParam === 'proof') {
       setDateFilterType('proof')
     }
+    if (statusParam && ['pending', 'in_progress', 'urgent', 'pre_booking', 'has_alterations', 'needs_review', 'incomplete_progress'].includes(statusParam)) {
+      setStatusFilter(statusParam)
+    }
+    if (searchParam) setSearchTerm(searchParam.slice(0, 60))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [urlFilters])
 
   // Debounce search term
   useEffect(() => {
@@ -1306,6 +1315,9 @@ function OrdersPageInner() {
                 <option value="all">{t('all_orders')}</option>
                 <option value="needs_review">{isArabic ? 'يحتاج مراجعة' : 'Needs Review'}</option>
                 <option value="pre_booking">{isArabic ? 'حجز مسبق' : 'Pre-booking'}</option>
+                <option value="urgent">{isArabic ? 'مستعجل' : 'Urgent'}</option>
+                <option value="pending">{isArabic ? 'جديد لم يبدأ' : 'Pending'}</option>
+                <option value="in_progress">{isArabic ? 'قيد الخياطة' : 'In progress'}</option>
                 <option value="has_alterations">{isArabic ? 'يوجد تعديل' : 'Has Alteration'}</option>
                 <option value="incomplete_progress">{isArabic ? 'غير مكتملة (أقل من 100%)' : 'Incomplete (< 100%)'}</option>
               </select>

@@ -54,6 +54,7 @@ const WATCHED_FILES = [
   path.join(ROOT, 'src', 'lib', 'assistant', 'chat.ts'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'actions.ts'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'tools.ts'),
+  path.join(ROOT, 'src', 'lib', 'assistant', 'screen.ts'),
 ]
 const CODE_CHECK_MS = 30_000
 const codeStamp = () => WATCHED_FILES.map(file => { try { return fs.statSync(file).mtimeMs } catch { return 0 } }).join(':')
@@ -746,6 +747,7 @@ async function assistantRun(question) {
   const reply = await chat.answer({ userName: 'تجربة', history: [], question })
   console.log(`\n— الرد (${reply.model}) —\n${reply.text}`)
   console.log('\n— الاقتراحات —\n' + (reply.proposals.length ? JSON.stringify(reply.proposals, null, 2) : 'لا شيء'))
+  console.log('\n— الفتح على الشاشة —\n' + (reply.screen ? JSON.stringify(reply.screen) : 'لا شيء'))
   console.log('\n— مسار العمل (يُحفظ في meta.trace) —\n' + JSON.stringify(reply.trace, null, 2).slice(0, 4000))
   console.log('\n— الدروس (لا تُحفظ في التجربة) —\n' + (reply.lessons.length ? JSON.stringify(reply.lessons, null, 2) : 'لا شيء'))
 }

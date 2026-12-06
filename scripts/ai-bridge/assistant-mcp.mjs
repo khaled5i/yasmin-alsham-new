@@ -8,6 +8,8 @@
 //   query_database : SELECT واحد للقراءة فقط عبر الدالة public.assistant_readonly_query (للأسئلة غير المتوقعة).
 //   propose_action : يتحقق من الإجراء (src/lib/assistant/actions.ts) ويكتبه في ملف الاقتراحات؛
 //                    الجسر يحفظه بعد انتهاء الرد، ولا يُنفَّذ إلا بضغطة «تنفيذ» من المدير.
+//   open_on_screen : يفتح للمدير طلبًا أو تعديلًا أو صفحة (src/lib/assistant/screen.ts). عرض فقط بلا «تنفيذ»؛
+//                    يُكتب الأمر في ملف الشاشة، والجسر يحفظه في meta.screen، والزر العائم ينفّذه عند وصول الرد.
 //   save_lesson    : درس تعلّمه المساعد من خطأ وقع فيه (أو صحّحه له المدير). يُكتب في ملف الدروس،
 //                    والجسر يحفظه في assistant_notes (created_by = null ⇒ «تعلّمها المساعد») بلا ضغطة،
 //                    فيقرؤه المساعد في كل المحادثات التالية، ويراه المدير في «ملاحظاتي» ويحذفه إن لم يعجبه.
@@ -29,12 +31,14 @@ const { createClient } = require('@supabase/supabase-js')
 const actions = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'assistant', 'actions.ts')).href)
 const tools = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'assistant', 'tools.ts')).href)
 const whatsappTools = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'assistant', 'whatsapp-tools.ts')).href)
+const screen = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'assistant', 'screen.ts')).href)
 
 const RESULT_LIMIT = 24_000
 const QUERY_TIMEOUT_MS = 20_000
 const MAX_PROPOSALS = 5
 const PROPOSALS_FILE = process.env.ASSISTANT_PROPOSALS_FILE || ''
 const LESSONS_FILE = process.env.ASSISTANT_LESSONS_FILE || ''
+const SCREEN_FILE = process.env.ASSISTANT_SCREEN_FILE || ''
 const MAX_LESSONS_PER_REPLY = 2
 const LESSON_MIN = 12
 const LESSON_MAX = 300
@@ -49,6 +53,7 @@ const PROGRESS_TEXT = {
   query_database: 'يقرأ بيانات النظام…',
   propose_action: 'يجهّز الاقتراح…',
   save_lesson: 'يسجّل ما تعلّمه…',
+  open_on_screen: 'يجهّز الفتح على الشاشة…',
   whatsapp_inbox: 'يقرأ رسائل واتساب…',
   whatsapp_conversation: 'يقرأ محادثة العميلة…',
 }
@@ -131,6 +136,23 @@ const TOOLS = [
     },
   },
   {
+    name: 'open_on_screen',
+    description: `يفتح على شاشة المدير طلبًا أو تعديلًا أو صفحة من النظام، عندما يقول «افتحلي…» أو «ورجيني…» أو «وديني على…». ينفتح تلقائيًا عند وصول ردك.
+${screen.SCREEN_HELP}`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        order_number: { type: 'string', description: 'رقم طلب التفصيل' },
+        alteration_number: { type: 'string', description: 'رقم التعديل' },
+        page: { type: 'string', enum: Object.keys(screen.SCREEN_PAGES) },
+        date: { type: 'string', description: 'مع page=orders: YYYY-MM-DD' },
+        date_type: { type: 'string', enum: ['delivery', 'proof'] },
+        status: { type: 'string', enum: Object.keys(screen.ORDERS_STATUS_FILTERS) },
+        search: { type: 'string', description: 'مع page=orders: اسم أو جوال أو رقم' },
+      },
+    },
+  },
+  {
     name: 'save_lesson',
     description: 'يحفظ درسًا تعلّمته من خطأ وقعت فيه في هذه المحادثة (صحّحك المدير، أو اكتشفت بنفسك أن رقمًا أو افتراضًا سابقًا كان غلطًا). يُحفظ فورًا بلا موافقة ويُقرأ في كل المحادثات القادمة، ويظهر للمدير في «ملاحظاتي» تحت «تعلّمها المساعد». اكتب قاعدة عامة واحدة تمنع تكرار الخطأ (ماذا تفعل بدل ماذا)، لا وصفًا لما حدث ولا تفاصيل عميلة أو طلب. حدّ أقصى درسان في الرد.',
     inputSchema: {
@@ -208,6 +230,14 @@ async function saveLesson(args) {
   return text(`سُجّل الدرس وسيُحفظ بعد انتهاء الرد: ${lesson}`)
 }
 
+async function openOnScreen(args) {
+  if (!SCREEN_FILE) return text('الفتح على الشاشة غير متاح في هذا التشغيل.', true)
+  const resolved = await screen.resolveScreen(db, args)
+  if (!resolved.ok) return text(`لم يُفتح شيء: ${resolved.error}`, true)
+  fs.writeFileSync(SCREEN_FILE, JSON.stringify(resolved.value))
+  return text(`سينفتح للمدير عند وصول ردك: ${screen.screenLabel(resolved.value)}. قل له باختصار ماذا فتحت.`)
+}
+
 async function handle(request) {
   const { id, method, params } = request
   if (id === undefined || id === null) return null // إشعار: لا رد
@@ -224,6 +254,7 @@ async function handle(request) {
       if (params?.name === 'query_database') return ok(await queryDatabase(params.arguments))
       if (params?.name === 'propose_action') return ok(await proposeAction(params.arguments))
       if (params?.name === 'save_lesson') return ok(await saveLesson(params.arguments))
+      if (params?.name === 'open_on_screen') return ok(await openOnScreen(params.arguments))
       return ok(text(`أداة غير معروفة: ${params?.name}`, true))
     } catch (error) {
       return ok(text(`تعذر تنفيذ الأداة: ${String(error?.message || error).slice(0, 500)}`, true))
