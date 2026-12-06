@@ -45,6 +45,8 @@ export interface DailyReportFacts {
     total: number
     over7Days: number
     over30Days: number
+    /** كيف تُحسب days (تقارير محفوظة قبل 2026-12-06 بلا هذا الحقل) */
+    definition?: string
     remainingTotal: number
     rows: { number: string; client: string; days: number; remaining: number }[]
   }
@@ -85,6 +87,19 @@ export function shiftDate(date: string, days: number): string {
 }
 
 const dayDiff = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
+
+/**
+ * تاريخ جاهزية الطلب المكتمل — تعريف واحد للمساعد والتقرير اليومي («جاهز من متى؟»):
+ * إكمال الخياط (worker_completed_at)، وإلا اعتماد المدير (admin_completed_at)، وإلا آخر تعديل (updated_at).
+ * يرجع يوم الرياض yyyy-mm-dd، والأيام = فرق أيام التقويم حتى اليوم (لا ساعات)، فلا يتغير الرقم خلال اليوم.
+ */
+export const READY_SINCE_DEFINITION = 'days = أيام التقويم (الرياض) من إكمال الخياط worker_completed_at، وإلا اعتماد المدير admin_completed_at، وإلا آخر تعديل updated_at، حتى اليوم. «أكثر من أسبوع» = days > 7، «أكثر من شهر» = days > 30.'
+export function readySinceDay(order: { worker_completed_at?: string | null; admin_completed_at?: string | null; updated_at?: string | null }): string | null {
+  const value = order.worker_completed_at || order.admin_completed_at || order.updated_at
+  if (!value) return null
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? null : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh' }).format(parsed)
+}
 /** بداية اليوم بتوقيت الرياض كلحظة مطلقة (لمقارنة أعمدة timestamptz). */
 const riyadhDayStart = (date: string) => `${date}T00:00:00+03:00`
 
@@ -109,7 +124,8 @@ interface OpenOrder {
 const text = (value: unknown, max = 60) => (typeof value === 'string' ? value.trim().slice(0, max) : '')
 
 /** يقرأ كل ما يحتاجه تقرير يوم `date` (بتوقيت الرياض). يرمي عند أي خطأ قراءة حتى لا يُحفظ تقرير ناقص. */
-export async function collectDailyFacts(client: SupabaseClient, date: string): Promise<DailyReportFacts> {
+export async function collectDailyFacts(client: SupabaseClient, date: string, options: { readyListLimit?: number } = {}): Promise<DailyReportFacts> {
+  const readyListLimit = options.readyListLimit ?? READY_LIST_LIMIT
   const yesterday = shiftDate(date, -1)
   const todayStart = riyadhDayStart(date)
 
@@ -188,14 +204,14 @@ export async function collectDailyFacts(client: SupabaseClient, date: string): P
     load.set(row.worker, entry)
   }
 
-  // المكتملة التي لم تُستلم: الأقدم أولًا
+  // المكتملة التي لم تُستلم: الأقدم أولًا (تاريخ الجاهزية: readySinceDay)
   const now = Date.now()
   const readyRows = (ready.data ?? []).map(order => {
-    const finished = order.admin_completed_at ?? order.worker_completed_at ?? order.updated_at
+    const since = readySinceDay(order)
     return {
       number: text(order.order_number, 30),
       client: text(order.client_name),
-      days: finished ? Math.max(0, Math.floor((now - Date.parse(finished)) / 86_400_000)) : 0,
+      days: since ? Math.max(0, dayDiff(since, date)) : 0,
       remaining: Math.max(0, Number(order.remaining_amount) || 0),
     }
   }).sort((a, b) => b.days - a.days)
@@ -228,8 +244,9 @@ export async function collectDailyFacts(client: SupabaseClient, date: string): P
       total: readyRows.length,
       over7Days: readyRows.filter(row => row.days > 7).length,
       over30Days: readyRows.filter(row => row.days > 30).length,
+      definition: READY_SINCE_DEFINITION,
       remainingTotal: Math.round(readyRows.reduce((sum, row) => sum + row.remaining, 0)),
-      rows: readyRows.slice(0, READY_LIST_LIMIT),
+      rows: readyRows.slice(0, readyListLimit),
     },
     appointmentsToday: (appointments.data ?? []).slice(0, LIST_LIMIT).map(item => ({
       time: text(item.appointment_time, 5), client: text(item.customer_name), service: text(item.service_type, 40),

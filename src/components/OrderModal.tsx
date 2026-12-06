@@ -2,6 +2,7 @@
 
 import OrderTakerLabel from '@/components/OrderTakerLabel'
 import { getAuthHeader } from '@/lib/client-auth'
+import { useAssistantContextRegistration } from '@/lib/assistant/page-context'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { createPortal } from 'react-dom'
@@ -254,6 +255,9 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
   useEffect(() => {
     setIsClientMounted(true)
   }, [])
+
+  // المساعد الذكي يعرف أي طلب مفتوح أمام المدير («هالطلب»).
+  useAssistantContextRegistration({ orderNumber: isOpen ? initialOrder?.order_number : null })
 
   const canNavigateLightbox = lightboxImages.length > 1
 

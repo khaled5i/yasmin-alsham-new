@@ -10,7 +10,7 @@
 //   WHATSAPP_PHONE_NUMBER_IDS      (اختياري) معرّفات أرقام المحل المسموحة مفصولة بفواصل؛ غيرها يُتجاهل.
 //   WHATSAPP_GRAPH_VERSION         (اختياري) نسخة Graph API، الافتراضي v27.0.
 
-import { createHmac, timingSafeEqual } from 'node:crypto'
+// لا node:crypto هنا: الملف يصل لحزمة المتصفح (chat.ts ← actions.ts)؛ التحقق من التوقيع في route.ts.
 
 export const WHATSAPP_MESSAGES_TABLE = 'whatsapp_messages'
 /** نافذة خدمة العملاء عند Meta: الرد النصي الحر مسموح خلال 24 ساعة من آخر رسالة للعميلة. */
@@ -50,15 +50,6 @@ const digits = (value: unknown) => str(value, 30).replace(/\D/g, '')
 function timestamp(value: unknown): string {
   const seconds = Number(value)
   return Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000).toISOString() : new Date().toISOString()
-}
-
-/** يتحقق أن جسم الطلب موقّع من Meta بسر التطبيق (X-Hub-Signature-256: sha256=…). */
-export function verifyWebhookSignature(rawBody: string, header: string | null, appSecret: string): boolean {
-  if (!header || !appSecret) return false
-  const expected = `sha256=${createHmac('sha256', appSecret).update(rawBody, 'utf8').digest('hex')}`
-  const given = Buffer.from(header.trim())
-  const wanted = Buffer.from(expected)
-  return given.length === wanted.length && timingSafeEqual(given, wanted)
 }
 
 const MEDIA_LABEL: Record<string, string> = {

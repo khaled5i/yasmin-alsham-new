@@ -1,9 +1,16 @@
 // خادم أدوات المساعد الذكي (MCP عبر stdio) — يشغّله Claude Code لكل رسالة، من assistant-chat.mjs.
 //
 // هذه هي كل ما يستطيعه Opus في المحادثة (الأدوات المدمجة في Claude Code معطّلة):
-//   query_database : SELECT واحد للقراءة فقط عبر الدالة public.assistant_readonly_query.
+//   أدوات الأرقام الثابتة (src/lib/assistant/tools.ts): sales_summary، orders_overview، order_details،
+//                    customer_profile، workload_forecast — نفس حسابات صفحات النظام، وهي المفضّلة.
+//   واتساب المحل (src/lib/assistant/whatsapp-tools.ts): whatsapp_inbox، whatsapp_conversation — قراءة فقط؛
+//                    الرد يمر عبر propose_action (whatsapp_reply) ويُرسل بعد ضغطة المدير.
+//   query_database : SELECT واحد للقراءة فقط عبر الدالة public.assistant_readonly_query (للأسئلة غير المتوقعة).
 //   propose_action : يتحقق من الإجراء (src/lib/assistant/actions.ts) ويكتبه في ملف الاقتراحات؛
 //                    الجسر يحفظه بعد انتهاء الرد، ولا يُنفَّذ إلا بضغطة «تنفيذ» من المدير.
+//   save_lesson    : درس تعلّمه المساعد من خطأ وقع فيه (أو صحّحه له المدير). يُكتب في ملف الدروس،
+//                    والجسر يحفظه في assistant_notes (created_by = null ⇒ «تعلّمها المساعد») بلا ضغطة،
+//                    فيقرؤه المساعد في كل المحادثات التالية، ويراه المدير في «ملاحظاتي» ويحذفه إن لم يعجبه.
 // الخادم لا يكتب في القاعدة أبدًا.
 //
 // مفتاح الخدمة يُقرأ من .env.local هنا (لا يمر عبر Claude Code ولا ملف إعداد MCP).
@@ -20,11 +27,35 @@ const ROOT = path.resolve(HERE, '..', '..')
 const require = createRequire(path.join(ROOT, 'package.json'))
 const { createClient } = require('@supabase/supabase-js')
 const actions = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'assistant', 'actions.ts')).href)
+const tools = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'assistant', 'tools.ts')).href)
+const whatsappTools = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'assistant', 'whatsapp-tools.ts')).href)
 
 const RESULT_LIMIT = 24_000
 const QUERY_TIMEOUT_MS = 20_000
 const MAX_PROPOSALS = 5
 const PROPOSALS_FILE = process.env.ASSISTANT_PROPOSALS_FILE || ''
+const LESSONS_FILE = process.env.ASSISTANT_LESSONS_FILE || ''
+const MAX_LESSONS_PER_REPLY = 2
+const LESSON_MIN = 12
+const LESSON_MAX = 300
+/** الجسر يقرأ هذا الملف أثناء الرد ليعرض للمدير ماذا يفعل المساعد الآن. */
+const PROGRESS_FILE = process.env.ASSISTANT_PROGRESS_FILE || ''
+const PROGRESS_TEXT = {
+  sales_summary: 'يحسب المبيعات…',
+  orders_overview: 'يراجع الطلبات والمواعيد…',
+  order_details: 'يقرأ تفاصيل الطلب…',
+  customer_profile: 'يبحث عن العميلة…',
+  workload_forecast: 'يحسب ضغط الخياطين…',
+  query_database: 'يقرأ بيانات النظام…',
+  propose_action: 'يجهّز الاقتراح…',
+  save_lesson: 'يسجّل ما تعلّمه…',
+  whatsapp_inbox: 'يقرأ رسائل واتساب…',
+  whatsapp_conversation: 'يقرأ محادثة العميلة…',
+}
+function progress(name) {
+  if (!PROGRESS_FILE || !PROGRESS_TEXT[name]) return
+  try { fs.writeFileSync(PROGRESS_FILE, PROGRESS_TEXT[name]) } catch { /* */ }
+}
 
 function loadEnv() {
   const env = {}
@@ -41,7 +72,43 @@ function loadEnv() {
 const ENV = loadEnv()
 const db = createClient(ENV.NEXT_PUBLIC_SUPABASE_URL, ENV.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false, autoRefreshToken: false } })
 
+const DATE = { type: 'string', description: 'YYYY-MM-DD بتوقيت الرياض' }
 const TOOLS = [
+  {
+    name: 'sales_summary',
+    description: 'المبيعات (الواردات) لفترة من..إلى شاملة، لكل قسم (التفصيل، الأقمشة، ورشة النساء) مع الكاش والشبكة وعدد العمليات، ويوم بيوم للفترات القصيرة. نفس أرقام صفحة «تقارير كامل المؤسسة». استعملها لأي سؤال عن المبيعات أو الدخل بدل query_database. بلا تواريخ = اليوم.',
+    inputSchema: { type: 'object', properties: { from: DATE, to: DATE } },
+  },
+  {
+    name: 'orders_overview',
+    description: 'صورة الطلبات الآن (نفس التقرير اليومي): المتأخرة عن موعد الورشة ومن تجاوزت موعد العميلة، موعدها اليوم، خلال 3 أيام، بروفات اليوم، المكتملة غير المستلمة والمتبقي عليها مع أيام جاهزيتها (ready.rows، والتعريف في ready.definition؛ استعملها لأي سؤال «جاهز من متى»)، مواعيد اليوم، حمل كل خياط، طلبات المتجر المدفوعة غير المجهزة، وأرقام الأمس.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'order_details',
+    description: 'كل تفاصيل طلب تفصيل واحد برقمه: العميلة وجوالها، الحالة، المبالغ، كل المواعيد، الخياط والقصّاص بالاسم، الملاحظات، التعديلات، والدفعات المضافة.',
+    inputSchema: { type: 'object', properties: { order_number: { type: 'string' } }, required: ['order_number'] },
+  },
+  {
+    name: 'customer_profile',
+    description: 'ملف عميلة برقم جوالها (الأدق) أو اسمها: طلباتها وحالاتها والمتبقي عليها، تعديلاتها، ومشترياتها من الأقمشة.',
+    inputSchema: { type: 'object', properties: { phone: { type: 'string' }, name: { type: 'string' } } },
+  },
+  {
+    name: 'workload_forecast',
+    description: 'ضغط كل خياط: المفتوح، المتأخر، المستحق خلال 7 و14 يومًا، ومعدل إنجازه الأسبوعي (آخر 4 أسابيع، كمية)، ومتوسط أيامه من القص إلى الإكمال (آخر 90 يومًا، سرعة: الأقل أسرع) مع حجم العينة؛ atRisk = حمله هذا الأسبوع أكبر من معدله. للتنبيه قبل التأخير واقتراح إعادة التوزيع أو خياط لطلب.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'whatsapp_inbox',
+    description: 'محادثات واتساب المحل في آخر أيام (الافتراضي 3، حتى 30): لكل عميلة رقمها واسمها، هل آخر رسالة منها بلا رد (unanswered) ومن متى تنتظر، آخر رسالة، هل يمكن الرد عليها الآن من رقم المحل (replyWindowOpen: آخر رسالة منها خلال 24 ساعة)، وطلباتها المفتوحة. غير المردود عليها أولًا. unanswered_only=true للتي تنتظر ردًا فقط. لأي سؤال «مين راسلنا / مين ما رديناله / شو سألوا الزبونات».',
+    inputSchema: { type: 'object', properties: { days: { type: 'number' }, unanswered_only: { type: 'boolean' } } },
+  },
+  {
+    name: 'whatsapp_conversation',
+    description: 'رسائل واتساب عميلة واحدة برقم جوالها بالترتيب (آخر 60 افتراضيًا، حتى 200): من أرسل كل رسالة ومتى ونصها، وهل نافذة الرد الحر مفتوحة ومتى تُغلق. اقرأها قبل تلخيص محادثة أو كتابة رد.',
+    inputSchema: { type: 'object', properties: { phone: { type: 'string' }, limit: { type: 'number' } }, required: ['phone'] },
+  },
   {
     name: 'query_database',
     description: 'يقرأ قاعدة بيانات النظام باستعلام PostgreSQL واحد من نوع SELECT (أو WITH … SELECT) على مخطط public. للقراءة فقط، بلا فاصلة منقوطة، وبحد أقصى 200 صف. يرجع الصفوف بصيغة JSON.',
@@ -63,9 +130,39 @@ const TOOLS = [
       required: ['kind', 'params'],
     },
   },
+  {
+    name: 'save_lesson',
+    description: 'يحفظ درسًا تعلّمته من خطأ وقعت فيه في هذه المحادثة (صحّحك المدير، أو اكتشفت بنفسك أن رقمًا أو افتراضًا سابقًا كان غلطًا). يُحفظ فورًا بلا موافقة ويُقرأ في كل المحادثات القادمة، ويظهر للمدير في «ملاحظاتي» تحت «تعلّمها المساعد». اكتب قاعدة عامة واحدة تمنع تكرار الخطأ (ماذا تفعل بدل ماذا)، لا وصفًا لما حدث ولا تفاصيل عميلة أو طلب. حدّ أقصى درسان في الرد.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lesson: { type: 'string', description: `القاعدة بجملة واضحة (${LESSON_MIN}–${LESSON_MAX} حرفًا)، مثل: «مبيعات التفصيل = المقبوض في الفترة، لا قيمة الطلبات الجديدة»` },
+        mistake: { type: 'string', description: 'ما الخطأ الذي وقعت فيه باختصار (للسجل فقط)' },
+      },
+      required: ['lesson'],
+    },
+  },
 ]
 
 const text = (value, isError = false) => ({ content: [{ type: 'text', text: value }], isError })
+
+const FIXED_TOOLS = {
+  sales_summary: args => tools.salesSummary(db, args ?? {}),
+  orders_overview: () => tools.ordersOverview(db),
+  order_details: args => tools.orderDetails(db, args ?? {}),
+  customer_profile: args => tools.customerProfile(db, args ?? {}),
+  workload_forecast: () => tools.workloadForecast(db),
+  whatsapp_inbox: args => whatsappTools.whatsappInbox(db, args ?? {}),
+  whatsapp_conversation: args => whatsappTools.whatsappConversation(db, args ?? {}),
+}
+
+async function fixedTool(name, args) {
+  const result = await FIXED_TOOLS[name](args)
+  if (!result.ok) return text(result.error, true)
+  const json = JSON.stringify(result.value)
+  return text(json.length <= RESULT_LIMIT ? json : `${json.slice(0, RESULT_LIMIT)}
+(قُطعت النتيجة لطولها)`)
+}
 
 async function queryDatabase(args) {
   const sql = typeof args?.sql === 'string' ? args.sql : ''
@@ -93,6 +190,24 @@ async function proposeAction(args) {
   return text(`سُجّل الاقتراح وسيظهر للمدير بزر «تنفيذ»: ${resolved.value.summary}`)
 }
 
+function readLessons() {
+  try { return JSON.parse(fs.readFileSync(LESSONS_FILE, 'utf8')) } catch { return [] }
+}
+
+async function saveLesson(args) {
+  if (!LESSONS_FILE) return text('حفظ الدروس غير متاح في هذا التشغيل.', true)
+  const lesson = String(args?.lesson ?? '').replace(/\s+/g, ' ').trim()
+  const mistake = String(args?.mistake ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
+  if (lesson.length < LESSON_MIN) return text('الدرس قصير جدًا: اكتب قاعدة كاملة.', true)
+  if (lesson.length > LESSON_MAX) return text(`الدرس أطول من ${LESSON_MAX} حرف: اختصره لقاعدة واحدة.`, true)
+  const lessons = readLessons()
+  if (lessons.length >= MAX_LESSONS_PER_REPLY) return text(`الحد ${MAX_LESSONS_PER_REPLY} دروس في الرد الواحد.`, true)
+  if (lessons.some(item => item.lesson === lesson)) return text('هذا الدرس محفوظ في هذا الرد.')
+  lessons.push({ lesson, mistake })
+  fs.writeFileSync(LESSONS_FILE, JSON.stringify(lessons))
+  return text(`سُجّل الدرس وسيُحفظ بعد انتهاء الرد: ${lesson}`)
+}
+
 async function handle(request) {
   const { id, method, params } = request
   if (id === undefined || id === null) return null // إشعار: لا رد
@@ -104,8 +219,11 @@ async function handle(request) {
   if (method === 'tools/list') return ok({ tools: TOOLS })
   if (method === 'tools/call') {
     try {
+      progress(params?.name)
+      if (FIXED_TOOLS[params?.name]) return ok(await fixedTool(params.name, params.arguments))
       if (params?.name === 'query_database') return ok(await queryDatabase(params.arguments))
       if (params?.name === 'propose_action') return ok(await proposeAction(params.arguments))
+      if (params?.name === 'save_lesson') return ok(await saveLesson(params.arguments))
       return ok(text(`أداة غير معروفة: ${params?.name}`, true))
     } catch (error) {
       return ok(text(`تعذر تنفيذ الأداة: ${String(error?.message || error).slice(0, 500)}`, true))
@@ -120,7 +238,7 @@ input.on('line', line => {
   if (!line.trim()) return
   let request
   try { request = JSON.parse(line) } catch { return }
-  // بالترتيب: اقتراحان متتاليان لا يتسابقان على ملف الاقتراحات.
+  // بالترتيب: اقتراحان (أو درسان) متتاليان لا يتسابقان على ملفهما.
   chain = chain.then(async () => {
     const response = await handle(request)
     if (response) process.stdout.write(`${JSON.stringify(response)}\n`)

@@ -2,8 +2,15 @@
 //
 // الموقع يحفظ رسالة المدير في assistant_messages بحالة pending. الجسر يلتقطها (tick كل ثانيتين)، ثم:
 //   1. يتحقق أن صاحب الرسالة ما زال مسموحًا له (src/lib/assistant/chat.ts: canUseAssistant).
-//   2. يشغّل Opus عبر Claude Code بأداتين فقط من assistant-mcp.mjs: قراءة القاعدة، واقتراح إجراء.
-//   3. يحفظ رد المساعد واقتراحاته. الاقتراح لا يُنفَّذ هنا أبدًا؛ ينفّذه الخادم بعد ضغطة «تنفيذ».
+//   2. يشغّل Opus عبر Claude Code بأدوات assistant-mcp.mjs فقط (أرقام ثابتة، قراءة القاعدة، اقتراح إجراء)،
+//      مع ملاحظات المدير الدائمة (assistant_notes) وسياق الصفحة التي سأل منها (meta.context).
+//      أثناء الرد يكتب في meta.progress ماذا يفعل الآن، فيظهر للمدير.
+//   3. يحفظ رد المساعد واقتراحاته، وأرقام الطلبات المذكورة فيه (meta.orderLinks) لتصير روابط.
+//      الاقتراح لا يُنفَّذ هنا أبدًا؛ ينفّذه الخادم بعد ضغطة «تنفيذ».
+//   4. الدروس التي سجّلها المساعد من أخطائه (save_lesson) تُحفظ فورًا في assistant_notes بلا created_by
+//      (= «تعلّمها المساعد»)، وتظهر تحت الرد (meta.lessons). يبقى منها آخر MAX_LESSONS فقط.
+//   5. للمراجعة: مسار العمل كاملًا (كل أداة بمدخلاتها ونتيجتها) في meta.trace، وما أُرسل من سياق
+//      في meta.contextSent. لا يصل إلى المتصفح؛ يقرؤه scripts/ai-bridge/assistant-review.mjs.
 //
 // تجربة بلا كتابة في القاعدة: node … bridge.mjs --assistant "السؤال"
 
@@ -19,7 +26,14 @@ const RETRY_AFTER_ERROR_MS = 60_000
 const STALE_MS = 30 * 60_000
 const REPLY_TIMEOUT_MS = 6 * 60_000
 const MAX_PARALLEL = 2
-export const ASSISTANT_TOOLS = ['mcp__yasmin__query_database', 'mcp__yasmin__propose_action']
+const PROGRESS_CHECK_MS = 1000
+const MAX_NOTES = 40
+/** دروس المساعد من أخطائه: يبقى أحدثها فقط، والأقدم يُحذف حذفًا ناعمًا. */
+const MAX_LESSONS = 20
+export const ASSISTANT_TOOLS = [
+  'sales_summary', 'orders_overview', 'order_details', 'customer_profile', 'workload_forecast', 'query_database', 'propose_action', 'save_lesson',
+  'whatsapp_inbox', 'whatsapp_conversation',
+].map(name => `mcp__yasmin__${name}`)
 
 export async function loadAssistantLib(root) {
   const file = name => pathToFileURL(path.join(root, 'src', 'lib', 'assistant', name)).href
@@ -32,19 +46,23 @@ function prepareRun(workDir) {
   const dir = path.join(workDir, `assistant-${randomUUID()}`)
   fs.mkdirSync(dir, { recursive: true })
   const proposalsFile = path.join(dir, 'proposals.json')
+  const lessonsFile = path.join(dir, 'lessons.json')
+  const progressFile = path.join(dir, 'progress.txt')
   const mcpConfigFile = path.join(dir, 'mcp.json')
   fs.writeFileSync(mcpConfigFile, JSON.stringify({
     mcpServers: {
       yasmin: {
         command: process.execPath,
         args: ['--no-warnings', '--experimental-strip-types', '--import', pathToFileURL(path.join(HERE, 'register-ts.mjs')).href, path.join(HERE, 'assistant-mcp.mjs')],
-        env: { ASSISTANT_PROPOSALS_FILE: proposalsFile },
+        env: { ASSISTANT_PROPOSALS_FILE: proposalsFile, ASSISTANT_LESSONS_FILE: lessonsFile, ASSISTANT_PROGRESS_FILE: progressFile },
       },
     },
   }))
   const readProposals = () => { try { return JSON.parse(fs.readFileSync(proposalsFile, 'utf8')) } catch { return [] } }
+  const readLessons = () => { try { return JSON.parse(fs.readFileSync(lessonsFile, 'utf8')) } catch { return [] } }
+  const readProgress = () => { try { return fs.readFileSync(progressFile, 'utf8').trim().slice(0, 80) } catch { return '' } }
   const cleanup = () => { try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* */ } }
-  return { dir, mcpConfigFile, readProposals, cleanup }
+  return { dir, mcpConfigFile, readProposals, readLessons, readProgress, cleanup }
 }
 
 /**
@@ -59,22 +77,71 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
   let nextCheck = 0
   let checking = false
 
-  /** سؤال واحد ⇒ رد واقتراحات. لا يكتب في القاعدة. */
-  async function answer({ userName, history, question }) {
+  /** سؤال واحد ⇒ رد واقتراحات. لا يكتب في القاعدة (onProgress يُستدعى عند تغيّر ما يفعله المساعد). */
+  async function answer({ userName, history, question, context = null, notes = [], lessons = [], onProgress }) {
     const run = prepareRun(workDir)
+    let shown = ''
+    const watcher = onProgress ? setInterval(() => {
+      const current = run.readProgress()
+      if (current && current !== shown) { shown = current; Promise.resolve(onProgress(current)).catch(() => {}) }
+    }, PROGRESS_CHECK_MS) : null
     try {
       const reply = await askAgent({
         system: lib.ASSISTANT_SYSTEM,
-        text: lib.assistantMaterial({ userName, today: lib.riyadhNow().date, history, question }),
+        text: lib.assistantMaterial({ userName, today: lib.riyadhNow().date, history, question, context, notes, lessons }),
         mcpConfigFile: run.mcpConfigFile,
         allowedTools: ASSISTANT_TOOLS,
         cwd: run.dir,
         timeoutMs: REPLY_TIMEOUT_MS,
       })
-      return { text: lib.cleanAssistantReply(reply.text), model: reply.model, toolCalls: reply.toolCalls, proposals: run.readProposals() }
+      return { text: lib.cleanAssistantReply(reply.text), model: reply.model, toolCalls: reply.toolCalls, trace: reply.trace ?? [], proposals: run.readProposals(), lessons: run.readLessons() }
     } finally {
+      if (watcher) clearInterval(watcher)
       run.cleanup()
     }
+  }
+
+  const notesTable = lib.ASSISTANT_NOTES_TABLE ?? 'assistant_notes'
+
+  /** ملاحظات المدير الدائمة (لها created_by) ودروس المساعد من أخطائه (بلا created_by). قبل هجرة 20261206105135 ترجع فارغة. */
+  async function loadNotes() {
+    const { data, error } = await db.from(notesTable)
+      .select('content, created_by').is('deleted_at', null).order('created_at').limit(MAX_NOTES + MAX_LESSONS)
+    if (error) return { notes: [], lessons: [] }
+    const text = row => String(row.content ?? '').trim()
+    return {
+      notes: (data ?? []).filter(row => row.created_by).map(text).filter(Boolean),
+      lessons: (data ?? []).filter(row => !row.created_by).map(text).filter(Boolean),
+    }
+  }
+
+  /** يحفظ دروس الرد (بلا تكرار) ثم يُبقي أحدث MAX_LESSONS درسًا. يرجع ما حُفظ فعلًا. */
+  async function saveLessons(lessons, known, messageId) {
+    const seen = new Set(known)
+    const fresh = []
+    for (const item of lessons) {
+      const lesson = String(item?.lesson ?? '').trim()
+      if (!lesson || seen.has(lesson)) continue
+      seen.add(lesson)
+      fresh.push(lesson)
+    }
+    if (!fresh.length) return []
+    const { error } = await db.from(notesTable).insert(fresh.map(content => ({ content, created_by: null })))
+    if (error) { log('assistant: saving lessons failed', error.message.slice(0, 200)); return [] }
+    for (const item of lessons) log('assistant learned', messageId, item?.lesson, item?.mistake ? `(خطأ: ${item.mistake})` : '')
+    const { data: all } = await db.from(notesTable).select('id').is('deleted_at', null).is('created_by', null).order('created_at', { ascending: false })
+    const extra = (all ?? []).slice(MAX_LESSONS).map(row => row.id)
+    if (extra.length) await db.from(notesTable).update({ deleted_at: new Date().toISOString() }).in('id', extra)
+    return fresh
+  }
+
+  /** أرقام الطلبات المذكورة في الرد والموجودة فعلًا ⇒ روابط. */
+  async function orderLinks(reply) {
+    const numbers = lib.orderNumbersInReply(reply)
+    if (!numbers.length) return []
+    const { data, error } = await db.from('orders').select('id, order_number').in('order_number', numbers)
+    if (error) return []
+    return (data ?? []).map(row => ({ number: String(row.order_number), id: row.id }))
   }
 
   async function loadHistory(message) {
@@ -103,12 +170,19 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
         await finish({ status: 'failed', error: 'المساعد متاح للمدير الأكبر فقط.' })
         return
       }
-      const history = await loadHistory(message)
-      const reply = await answer({ userName: String(user.full_name ?? '').trim(), history, question: message.content })
+      const [history, { notes, lessons }] = await Promise.all([loadHistory(message), loadNotes()])
+      const meta = message.meta && typeof message.meta === 'object' ? message.meta : {}
+      const reply = await answer({
+        userName: String(user.full_name ?? '').trim(), history, question: message.content, context: meta.context ?? null, notes, lessons,
+        onProgress: progress => db.from(messages).update({ meta: { ...meta, progress } }).eq('id', message.id).eq('status', 'processing'),
+      })
+      const links = await orderLinks(reply.text)
+      const learned = reply.lessons.length ? await saveLessons(reply.lessons, [...notes, ...lessons], message.id) : []
       const { data: saved, error } = await db.from(messages).insert({
         conversation_id: message.conversation_id, user_id: message.user_id, role: 'assistant', status: 'done',
         content: reply.text || 'لم أستطع صياغة رد. أعد صياغة السؤال.', reply_to: message.id, model: reply.model,
-        meta: { toolCalls: reply.toolCalls, seconds: Math.round((Date.now() - started) / 1000) },
+        meta: { toolCalls: reply.toolCalls, seconds: Math.round((Date.now() - started) / 1000), ...(links.length ? { orderLinks: links } : {}), ...(learned.length ? { lessons: learned } : {}),
+          trace: reply.trace, contextSent: { notes: notes.length, lessons: lessons.length, history: history.length, page: meta.context?.path ?? null } },
         bridge_host: host, finished_at: new Date().toISOString(),
       }).select('id').single()
       if (error) throw new Error(error.message)
@@ -119,7 +193,7 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
         if (actionsError) log('assistant: saving proposals failed', actionsError.message)
       }
       await finish({ status: 'done' })
-      log('assistant reply', message.id, `${Math.round((Date.now() - started) / 1000)}s`, `${reply.toolCalls} tool call(s)`, `${reply.proposals.length} proposal(s)`)
+      log('assistant reply', message.id, `${Math.round((Date.now() - started) / 1000)}s`, `${reply.toolCalls} tool call(s)`, `${reply.proposals.length} proposal(s)`, `${learned.length} lesson(s)`)
     } catch (error) {
       const detail = String(error?.message || error).slice(0, 300)
       log('assistant failed', message.id, detail)
@@ -143,7 +217,7 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
       const { data: claimed } = await db.from(messages)
         .update({ status: 'processing', started_at: new Date().toISOString(), bridge_host: host })
         .eq('id', next[0].id).eq('status', 'pending')
-        .select('id, conversation_id, user_id, content, created_at')
+        .select('id, conversation_id, user_id, content, created_at, meta')
       if (!claimed?.length) continue
       const task = processMessage(claimed[0]).finally(() => running.delete(task))
       running.add(task)

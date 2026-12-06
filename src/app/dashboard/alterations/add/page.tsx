@@ -59,6 +59,7 @@ import {
 import { renderDrawingsOnCanvas } from '@/lib/canvas-renderer'
 import { MEASUREMENT_ORDER, getMeasurementLabelWithSymbol } from '@/types/measurements'
 import ProtectedWorkerRoute from '@/components/ProtectedWorkerRoute'
+import { useAssistantContextRegistration } from '@/lib/assistant/page-context'
 
 const getDesignViewLabel = (view: 'front' | 'back') => (view === 'front' ? 'أمام' : 'خلف')
 
@@ -242,6 +243,12 @@ function AddAlterationContent() {
     imageAnnotations: [] as ImageAnnotation[],
     imageDrawings: [] as DrawingPath[],
     savedDesignComments: [] as SavedDesignComment[]
+  })
+
+  // المساعد الذكي يعرف التعديل المفتوح («هالتعديل») والطلب المرتبط به («هالطلب»).
+  useAssistantContextRegistration({
+    alterationNumber: isEditMode ? formData.alterationNumber : null,
+    orderNumber: originalOrder?.order_number,
   })
 
   // معرف الطلب الأصلي المستخرج من بيانات التعديل عند التعديل على تعديل داخلي

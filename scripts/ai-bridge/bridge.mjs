@@ -53,6 +53,7 @@ const WATCHED_FILES = [
   path.join(HERE, 'assistant-mcp.mjs'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'chat.ts'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'actions.ts'),
+  path.join(ROOT, 'src', 'lib', 'assistant', 'tools.ts'),
 ]
 const CODE_CHECK_MS = 30_000
 const codeStamp = () => WATCHED_FILES.map(file => { try { return fs.statSync(file).mtimeMs } catch { return 0 } }).join(':')
@@ -266,6 +267,41 @@ async function textViaClaude(system, text, timeoutMs = PROMPT_TIMEOUT_MS) {
  * Opus كوكيل بأدوات MCP محددة فقط (محادثة المساعد): الأدوات المدمجة في Claude Code معطّلة (--tools "")،
  * ولا يُحمَّل أي خادم MCP غير الملف المعطى (--strict-mcp-config)، ولا يُسمح إلا بالأدوات المسماة.
  */
+/**
+ * مسار عمل الوكيل للمراجعة لاحقًا: كل أداة استدعاها بمدخلاتها ونتيجتها (مقطوعة)، وما قاله بين الأدوات.
+ * يُحفظ مع رد المساعد في meta.trace (scripts/ai-bridge/assistant-review.mjs يعرضه).
+ */
+const TRACE_RESULT_CHARS = 1500
+const TRACE_INPUT_CHARS = 2000
+function agentTrace(events) {
+  const resultText = block => (typeof block.content === 'string' ? block.content
+    : Array.isArray(block.content) ? block.content.map(part => part?.text ?? '').join(' ') : '')
+  const results = new Map()
+  for (const event of events) {
+    if (event.type !== 'user') continue
+    for (const block of event.message?.content ?? []) {
+      if (block?.type === 'tool_result') results.set(block.tool_use_id, { text: resultText(block), isError: Boolean(block.is_error) })
+    }
+  }
+  const trace = []
+  for (const event of events) {
+    if (event.type !== 'assistant') continue
+    for (const block of event.message?.content ?? []) {
+      if (block?.type === 'text' && block.text?.trim()) trace.push({ say: block.text.trim().slice(0, 1000) })
+      if (block?.type !== 'tool_use') continue
+      const result = results.get(block.id)
+      const full = result?.text ?? ''
+      trace.push({
+        tool: String(block.name ?? '').replace(/^mcp__[^_]+__/, ''),
+        input: JSON.stringify(block.input ?? {}).slice(0, TRACE_INPUT_CHARS),
+        result: full.length > TRACE_RESULT_CHARS ? `${full.slice(0, TRACE_RESULT_CHARS)}… (${full.length} حرف)` : full,
+        ...(result?.isError ? { error: true } : {}),
+      })
+    }
+  }
+  return trace
+}
+
 async function agentViaClaude({ system, text, mcpConfigFile, allowedTools, cwd, timeoutMs = PROMPT_TIMEOUT_MS }) {
   if (!engines.claude) throw new Error('Opus غير متاح على هذا الكمبيوتر الآن')
   const message = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })
@@ -292,7 +328,7 @@ async function agentViaClaude({ system, text, mcpConfigFile, allowedTools, cwd, 
   const init = events.find(event => event.type === 'system' && event.subtype === 'init')
   const toolCalls = events.filter(event => event.type === 'assistant')
     .flatMap(event => event.message?.content ?? []).filter(block => block.type === 'tool_use')
-  return { text: reply, model: init?.model || Object.keys(final.modelUsage || {})[0] || null, toolCalls: toolCalls.length, tools: init?.tools ?? [], calls: toolCalls }
+  return { text: reply, model: init?.model || Object.keys(final.modelUsage || {})[0] || null, toolCalls: toolCalls.length, tools: init?.tools ?? [], calls: toolCalls, trace: agentTrace(events).filter(step => !step.say || !reply.startsWith(step.say.slice(0, 200))) }
 }
 
 /** Codex يقرأ النتيجة النهائية من أحداث --json: آخر رسالة للوكيل، ومعرّف المحادثة. */
@@ -710,6 +746,8 @@ async function assistantRun(question) {
   const reply = await chat.answer({ userName: 'تجربة', history: [], question })
   console.log(`\n— الرد (${reply.model}) —\n${reply.text}`)
   console.log('\n— الاقتراحات —\n' + (reply.proposals.length ? JSON.stringify(reply.proposals, null, 2) : 'لا شيء'))
+  console.log('\n— مسار العمل (يُحفظ في meta.trace) —\n' + JSON.stringify(reply.trace, null, 2).slice(0, 4000))
+  console.log('\n— الدروس (لا تُحفظ في التجربة) —\n' + (reply.lessons.length ? JSON.stringify(reply.lessons, null, 2) : 'لا شيء'))
 }
 
 async function heartbeat(db) {

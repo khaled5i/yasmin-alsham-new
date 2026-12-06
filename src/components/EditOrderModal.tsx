@@ -24,6 +24,7 @@ import {
   History
 } from 'lucide-react'
 import { openWhatsApp } from '@/utils/whatsapp'
+import { useAssistantContextRegistration } from '@/lib/assistant/page-context'
 import { shiftDate, DUE_DATE_BACKDATE_DAYS } from '@/lib/date-utils'
 import ImageUpload from './ImageUpload'
 import UnifiedNotesInput from './UnifiedNotesInput'
@@ -96,6 +97,8 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
   }
   const voiceSessionVersion = voiceSessionRef.current.version
   const { t, isArabic } = useTranslation()
+  // المساعد الذكي يعرف أي طلب مفتوح للتعديل أمام المدير («هالطلب»).
+  useAssistantContextRegistration({ orderNumber: isOpen ? initialOrder?.order_number : null })
   const summaryBusyRef = useRef(false)
   const voiceBusyRef = useRef(false)
   const annotationRef = useRef<InteractiveImageAnnotationRef>(null)

@@ -6,15 +6,18 @@ import {
   ASSISTANT_MAX_MESSAGE_LENGTH,
   ASSISTANT_MESSAGES_TABLE,
   canUseAssistant,
+  sanitizePageContext,
   type AssistantActionView,
+  type AssistantOrderLink,
   type AssistantMessageView,
 } from '@/lib/assistant/chat'
+import { whatsappLink } from '@/lib/assistant/actions'
 
 /**
  * محادثة المساعد الذكي (الزر العائم) — المدير الأكبر فقط الآن (canUseAssistant).
  *
  * GET  ?conversation=<uuid> (اختياري) ⇒ رسائل تلك المحادثة، وإلا آخر محادثة للمستخدم؛ مع حالة كمبيوتر المساعد.
- * POST { text, conversationId? } ⇒ يحفظ رسالة المستخدم بحالة pending؛ الجسر على كمبيوتر المالك يرد عليها.
+ * POST { text, conversationId?, context? } ⇒ يحفظ رسالة المستخدم بحالة pending؛ الجسر على كمبيوتر المالك يرد عليها.
  *      بلا conversationId تبدأ محادثة جديدة.
  * الرسائل تُقرأ وتُكتب بمفتاح الخدمة، ودائمًا مقيّدة بمعرّف صاحب الجلسة.
  */
@@ -24,7 +27,7 @@ export const dynamic = 'force-dynamic'
 
 const reply = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const MESSAGE_COLUMNS = 'id, role, content, status, error, created_at'
+const MESSAGE_COLUMNS = 'id, role, content, status, error, created_at, meta'
 const MESSAGES_LIMIT = 80
 const BRIDGE_ONLINE_MS = 90_000
 
@@ -55,14 +58,23 @@ async function loadConversation(db: SupabaseClient, userId: string, conversation
   const messages = (rows ?? []).reverse()
   const assistantIds = messages.filter(row => row.role === 'assistant').map(row => row.id)
   const { data: actions, error: actionsError } = assistantIds.length
-    ? await db.from(ASSISTANT_ACTIONS_TABLE).select('id, message_id, kind, summary, status, result').in('message_id', assistantIds).order('created_at')
+    ? await db.from(ASSISTANT_ACTIONS_TABLE).select('id, message_id, kind, params, summary, status, result').in('message_id', assistantIds).order('created_at')
     : { data: [], error: null }
   if (actionsError) throw new Error(actionsError.message)
-  return messages.map(row => ({
-    ...(row as Omit<AssistantMessageView, 'actions'>),
-    actions: (actions ?? []).filter(action => action.message_id === row.id)
-      .map(({ id, kind, summary, status, result }) => ({ id, kind, summary, status, result }) as AssistantActionView),
-  }))
+  return messages.map(({ meta, ...row }) => {
+    const info = (meta && typeof meta === 'object' ? meta : {}) as { progress?: unknown; orderLinks?: unknown; lessons?: unknown }
+    return {
+      ...(row as Omit<AssistantMessageView, 'actions'>),
+      progress: row.role === 'user' && row.status === 'processing' && typeof info.progress === 'string' ? info.progress : null,
+      orderLinks: row.role === 'assistant' && Array.isArray(info.orderLinks) ? info.orderLinks as AssistantOrderLink[] : undefined,
+      lessons: row.role === 'assistant' && Array.isArray(info.lessons) ? info.lessons.filter((item): item is string => typeof item === 'string') : undefined,
+      actions: (actions ?? []).filter(action => action.message_id === row.id)
+        .map(({ id, kind, params, summary, status, result }) => ({
+          id, kind, summary, status, result,
+          link: kind === 'whatsapp_message' ? whatsappLink((params ?? {}) as Record<string, unknown>) : undefined,
+        }) as AssistantActionView),
+    }
+  })
 }
 
 export async function GET(request: NextRequest) {
@@ -95,13 +107,14 @@ export async function POST(request: NextRequest) {
   if (!access.db) return access.response
   const { db, userId } = access
 
-  const body = await request.json().catch(() => null) as { text?: unknown; conversationId?: unknown } | null
+  const body = await request.json().catch(() => null) as { text?: unknown; conversationId?: unknown; context?: unknown } | null
   const text = typeof body?.text === 'string' ? body.text.trim() : ''
   if (!text) return reply({ error: 'اكتب رسالتك أولًا.' }, 400)
   if (text.length > ASSISTANT_MAX_MESSAGE_LENGTH) return reply({ error: 'الرسالة أطول من المسموح.' }, 400)
   const given = typeof body?.conversationId === 'string' ? body.conversationId : ''
   if (given && !UUID.test(given)) return reply({ error: 'محادثة غير صحيحة.' }, 400)
   const conversationId = given || crypto.randomUUID()
+  const context = sanitizePageContext(body?.context)
 
   try {
     // رسالة واحدة في كل مرة: السؤال التالي يعتمد على رد السابق.
@@ -111,7 +124,7 @@ export async function POST(request: NextRequest) {
     if (count) return reply({ error: 'المساعد ما زال يرد على رسالتك السابقة.' }, 409)
 
     const { error } = await db.from(ASSISTANT_MESSAGES_TABLE)
-      .insert({ conversation_id: conversationId, user_id: userId, role: 'user', content: text, status: 'pending' })
+      .insert({ conversation_id: conversationId, user_id: userId, role: 'user', content: text, status: 'pending', meta: context ? { context } : {} })
     if (error) throw new Error(error.message)
     const [messages, online] = await Promise.all([loadConversation(db, userId, conversationId), assistantOnline(db)])
     return reply({ conversationId, messages, assistantOnline: online })

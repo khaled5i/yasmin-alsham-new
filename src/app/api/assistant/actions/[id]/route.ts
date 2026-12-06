@@ -42,7 +42,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!action) return reply({ error: 'هذا الإجراء قُرّر من قبل أو غير موجود.' }, 409)
   if (decision === 'reject') return reply({ action: { id, status: 'rejected', result: null } })
 
-  const outcome = await executeAction(db, action.kind, (action.params ?? {}) as Record<string, unknown>)
+  const outcome = await executeAction(db, action.kind, { ...((action.params ?? {}) as Record<string, unknown>), created_by: auth.staff.userId })
   const patch = outcome.ok
     ? { status: 'executed', result: outcome.value.message, before: outcome.value.before }
     : { status: 'failed', result: outcome.error }

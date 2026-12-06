@@ -1,6 +1,17 @@
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { getStaffServiceClient } from '@/lib/server/api-auth'
-import { parseWebhook, verifyWebhookSignature, WHATSAPP_MESSAGES_TABLE } from '@/lib/whatsapp/cloud'
+import { parseWebhook, WHATSAPP_MESSAGES_TABLE } from '@/lib/whatsapp/cloud'
+
+/** يتحقق أن جسم الطلب موقّع من Meta بسر التطبيق (X-Hub-Signature-256: sha256=…).
+ *  هنا لا في cloud.ts: cloud.ts يصل لحزمة المتصفح عبر chat.ts ← actions.ts، و node:crypto للخادم فقط. */
+function verifyWebhookSignature(rawBody: string, header: string | null, appSecret: string): boolean {
+  if (!header || !appSecret) return false
+  const expected = `sha256=${createHmac('sha256', appSecret).update(rawBody, 'utf8').digest('hex')}`
+  const given = Buffer.from(header.trim())
+  const wanted = Buffer.from(expected)
+  return given.length === wanted.length && timingSafeEqual(given, wanted)
+}
 
 /**
  * Webhook واتساب المحل الرسمي (Meta → هنا). العنوان في إعداد Meta: https://<الموقع>/api/whatsapp/webhook/
