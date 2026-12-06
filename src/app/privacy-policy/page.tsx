@@ -131,9 +131,28 @@ export default function PrivacyPolicyPage() {
               </li>
               <li className="flex items-start gap-2">
                 <span className="text-pink-600 mt-1">•</span>
+                <span><strong>واتساب (Meta)</strong> عند مراسلتنا على رقم المحل: تمر الرسائل عبر منصة واتساب للأعمال التابعة لشركة Meta</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="text-pink-600 mt-1">•</span>
+                <span><strong>Anthropic (Claude)</strong> مزوّد المساعد الذكي الذي نستخدمه داخلياً، بالقدر اللازم لتلخيص الرسائل وتجهيز مسودات الردود (انظر «رسائل واتساب» أدناه)</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="text-pink-600 mt-1">•</span>
                 <span>الجهات القانونية عند الضرورة القانونية</span>
               </li>
             </ul>
+          </section>
+
+          {/* رسائل واتساب */}
+          <section className="mb-8" id="whatsapp">
+            <h2 className="text-2xl font-bold text-gray-800 mb-4">رسائل واتساب</h2>
+            <div className="bg-green-50 rounded-lg p-6 space-y-2">
+              <p className="text-gray-700">• عندما تراسليننا على رقم واتساب المحل نحفظ في نظامنا <strong>رقمك واسمك في واتساب ونص رسائلك ووقتها</strong>، وردودنا عليها، لنرد عليك ونتابع طلبك.</p>
+              <p className="text-gray-700">• يساعد موظفينا <strong>مساعد ذكي</strong> يقرأ الرسائل ليلخصها ويربطها بطلبك ويقترح مسودة رد. <strong>لا يُرسَل أي رد قبل أن يراجعه موظف ويوافق عليه</strong>، ولا يُتخذ بناءً عليه أي قرار يخصك تلقائياً.</p>
+              <p className="text-gray-700">• لا يطّلع على الرسائل إلا الإدارة المخوّلة، ولا نستخدمها للإعلانات ولا نبيعها.</p>
+              <p className="text-gray-700">• نرسل لك رسائل واتساب عن طلبك وردوداً على استفساراتك. ولا نرسل رسائل تسويقية إلا لمن وافقت عليها، ويمكنك إيقافها في أي وقت بكتابة «إيقاف».</p>
+            </div>
           </section>
 
           {/* مدة الاحتفاظ */}
@@ -142,6 +161,7 @@ export default function PrivacyPolicyPage() {
             <div className="bg-pink-50 rounded-lg p-6 space-y-2">
               <p className="text-gray-700">• <strong>عنوان الشحن</strong> (اسم المستلم وجواله والحي والشارع وبقية العنوان): يُمحى تلقائياً بعد <strong>90 يوماً</strong> من تسليم الطلب أو إلغائه، أو من انتهاء مهلة دفع طلب لم يُدفع. تبقى المدينة وحدها لأغراض الإحصاء.</p>
               <p className="text-gray-700">• <strong>بيانات الطلب والفاتورة</strong> (الأصناف والمبالغ والاسم والجوال في الفاتورة): تُحفظ المدة التي يفرضها النظام للسجلات المحاسبية والضريبية.</p>
+              <p className="text-gray-700">• <strong>رسائل واتساب</strong>: تُحفظ ما دامت لازمة لخدمتك ومتابعة طلباتك، وتُحذف عند طلبك.</p>
             </div>
           </section>
 
@@ -153,6 +173,15 @@ export default function PrivacyPolicyPage() {
               <p className="text-gray-700">• الحق في تصحيح أو تحديث بياناتك</p>
               <p className="text-gray-700">• الحق في حذف بياناتك</p>
               <p className="text-gray-700">• الحق في الاعتراض على معالجة بياناتك</p>
+            </div>
+          </section>
+
+          {/* طلب حذف البيانات — رابط «تعليمات حذف البيانات» في تطبيق Meta يشير إلى هنا */}
+          <section className="mb-8" id="data-deletion">
+            <h2 className="text-2xl font-bold text-gray-800 mb-4">طلب حذف بياناتك</h2>
+            <div className="bg-purple-50 rounded-lg p-6 space-y-2">
+              <p className="text-gray-700">• راسلينا على واتساب أو اتصلي على <strong dir="ltr">{STORE_SUPPORT_PHONE.display}</strong> واكتبي «احذفوا بياناتي» من نفس الرقم المسجل لدينا.</p>
+              <p className="text-gray-700">• نحذف رسائل واتساب وبيانات التواصل خلال <strong>30 يوماً</strong> ونؤكد لك ذلك، إلا ما يلزم النظام حفظه من الفواتير والسجلات المحاسبية.</p>
             </div>
           </section>
 
