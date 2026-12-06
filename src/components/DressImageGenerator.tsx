@@ -19,10 +19,13 @@ import { supabase } from '@/lib/supabase'
 import { orderService } from '@/lib/services/order-service'
 import { useTranslation } from '@/hooks/useTranslation'
 import { createFinalDesignFromImages, finalDesignHasEdits, removeOrderDressImage, removesFinalDesign, type FinalDesignComment } from '@/lib/final-design'
+import { dressImageMeta } from '@/lib/dress-image-meta'
 
 const MAX_REFERENCES = 4
-// صورة القماش تحتاج تفاصيل النقشة؛ المراجع للشكل العام فقط. الأحجام تُبقي الطلب تحت حد Vercel (4.5MB).
-const FABRIC_LONG_SIDE = 1280
+// صورة القماش تحتاج تفاصيل النقشة (الكاتب يصفها منها والرسّام ينسخها)؛ المراجع للشكل العام فقط.
+// 1536 هي أعلى دقة يقرؤها الكاتب فعلًا؛ إن كبر الطلب عن حد Vercel (4.5MB) تُعاد بـ 1280.
+const FABRIC_LONG_SIDE = 1536
+const FABRIC_FALLBACK_SIDE = 1280
 const REFERENCE_LONG_SIDE = 1024
 // الجسر: كمبيوتر المالك يولّد باشتراكاته (Opus يكتب الوصف وChatGPT يرسم). النافذة تسأل عن المهمة كل 3 ثوانٍ.
 const BRIDGE_POLL_MS = 3000
@@ -30,9 +33,12 @@ const BRIDGE_TIMEOUT_MS = 12 * 60_000
 const BRIDGE_OFFLINE_GRACE_MS = 75_000
 // «توليد سريع»: كل صور التصميم بلا تصنيف (أوبوس يحدد القماش والمراجع). الحجم يبقي الطلب تحت حد Vercel.
 const QUICK_MAX_PHOTOS = 8
-const QUICK_LONG_SIDE = 1024
-const QUICK_SMALL_SIDE = 768
+// صورة القماش تكون بين هذه الصور، فتُرسل بأعلى دقة يسمح بها حجم الطلب: [الضلع الأطول، جودة JPEG] من الأكبر إلى الأصغر.
+// صورة أو صورتان (الحالة الغالبة) تبدآن من 1536، والأكثر من 1280.
+const QUICK_SIZES: [number, number][] = [[1536, 0.82], [1280, 0.8], [1024, 0.78], [768, 0.7]]
 const MAX_BODY_CHARS = 4_200_000
+// الخادم يرفض أي صورة مضمّنة أكبر من 1.5 مليون حرف.
+const MAX_INLINE_IMAGE_CHARS = 1_450_000
 // «توليد تلقائي»: بعد رفع صور تصميم جديدة ننتظر قليلًا (قد تُرفع صور أخرى) ثم نبدأ توليدًا سريعًا عبر الكمبيوتر.
 const AUTO_KEY = 'yasmin:dress-auto-generate'
 const AUTO_DELAY_MS = 10_000
@@ -40,7 +46,7 @@ const AUTO_DELAY_MS = 10_000
 // «تعديل بالذكاء الاصطناعي»: الصورة المولّدة تُرسل بدقتها الأصلية تقريبًا حتى لا تضيع تفاصيل القماش.
 const EDIT_LONG_SIDE = 1536
 const MAX_EDIT_HELPERS = 3
-const MAX_EDIT_IMAGE_CHARS = 1_450_000
+const MAX_EDIT_IMAGE_CHARS = MAX_INLINE_IMAGE_CHARS
 
 type Engine = 'bridge' | 'api'
 /** design: من النافذة؛ quick: «توليد سريع»؛ edit: «تعديل بالذكاء الاصطناعي» على صورة مولّدة. */
@@ -118,6 +124,11 @@ export interface DressImageGeneratorProps {
    * مع تفعيل «التوليد التلقائي» يبدأ توليد سريع بعد لحظات.
    */
   autoGenerateSignal?: number
+  /**
+   * آخر تعديل على الرسمة أو الملخص (latestDesignEdit). إن كان بعد لحظة قراءة التصميم للصورة المعتمدة
+   * يظهر تنبيه «تغيّر التصميم بعد توليد الصورة» حتى لا تُخاط أو تُطبع صورة قديمة.
+   */
+  designChangedAt?: number
 }
 
 /** النص المحسّن هو الأساس، والتفريغ الأصلي مرجع لكشف أخطاء التنقيح. الملخص الممسوح عمدًا لا يُرسل. */
@@ -147,7 +158,7 @@ async function readOrderImages(orderId: string): Promise<string[]> {
 export default function DressImageGenerator({
   photos, getDesignImages, summaryNotes, fabric, disabled = false, className = '',
   orderId, images: controlledImages, onImagesChange, onFinalDesign, finalDesignComments, onFinalDesignAfterRemoval,
-  autoGenerateSignal = 0,
+  autoGenerateSignal = 0, designChangedAt = 0,
 }: DressImageGeneratorProps) {
   const { isArabic } = useTranslation()
   const tr = (ar: string, en: string) => (isArabic ? ar : en)
@@ -198,7 +209,8 @@ export default function DressImageGenerator({
   const [editHelpers, setEditHelpers] = useState<string[]>([])
   /** الصور الناتجة عن تعديل في هذه الجلسة (للتسمية «بعد التعديل»). */
   const [editedUrls, setEditedUrls] = useState<Record<string, true>>({})
-  const [autoEnabled, setAutoEnabled] = useState(false)
+  // التوليد التلقائي مفعّل دائمًا ولا يمكن إطفاؤه (قرار المالك 2026-12-05).
+  const autoEnabled = true
   /** موعد التوليد التلقائي القادم (عدّ تنازلي)، أو null. */
   const [autoAt, setAutoAt] = useState<number | null>(null)
   const [autoNow, setAutoNow] = useState(() => Date.now())
@@ -264,23 +276,14 @@ export default function DressImageGenerator({
     return () => { cancelled = true; clearInterval(timer) }
   }, [anyDialogOpen])
 
-  // التوليد التلقائي يُحفظ لكل جهاز. وحالة الجسر تُقرأ مرة عند الفتح لإظهار المفتاح لأصحاب الصلاحية فقط.
+  // حالة الجسر تُقرأ مرة عند الفتح لإظهار حالة التوليد التلقائي لأصحاب الصلاحية فقط.
   useEffect(() => {
-    // مفعّل افتراضيًا (قرار المالك 2026-11-29)؛ يُطفأ فقط إن أطفأته المستخدمة على هذا الجهاز.
-    try { setAutoEnabled(window.localStorage.getItem(AUTO_KEY) !== '0') } catch { setAutoEnabled(true) }
+    // مفتاح الإطفاء القديم المحفوظ على الأجهزة لم يعد له أثر.
+    try { window.localStorage.removeItem(AUTO_KEY) } catch { /* تجاهل */ }
     let cancelled = false
     void fetchBridgeInfo().then(info => { if (!cancelled && info) setBridge(current => current ?? info) })
     return () => { cancelled = true }
   }, [])
-
-  const toggleAuto = () => {
-    setAutoEnabled(current => {
-      const next = !current
-      try { window.localStorage.setItem(AUTO_KEY, next ? '1' : '0') } catch { /* تجاهل */ }
-      if (!next) setAutoAt(null)
-      return next
-    })
-  }
 
   // رفع صور جديدة (والتفعيل مشغّل): نبدأ العدّ من جديد، فالصور المرفوعة تباعًا تُرسل معًا في توليد واحد.
   useEffect(() => {
@@ -355,29 +358,40 @@ export default function DressImageGenerator({
 
   /** جسم الطلب نفسه للمسارين (الجسر والـ API). meta وorderId للسجلّ والحفظ فقط. */
   const buildRequestBody = async () => {
+    // لحظة قراءة الرسمة والملخص: تُحمل في اسم ملف الصورة، وأي تعديل على التصميم بعدها يُظهر تنبيه «تغيّر التصميم».
+    const capturedAt = Date.now()
     const designImages = await prepareDesignImages(await getDesignImages())
     if (designImages.length === 0) {
       throw new Error(tr('لا يوجد رسم للأمام أو الخلف بعد؛ ارسمي التصميم أولاً', 'Draw the front or back design first'))
     }
-    const [fabricImage, ...referenceData] = await Promise.all([
+    const [fabricLarge, ...referenceData] = await Promise.all([
       fabricChoice ? prepareImageData(fabricChoice, FABRIC_LONG_SIDE) : Promise.resolve(null),
       ...references.map(photo => prepareImageData(photo, REFERENCE_LONG_SIDE, 0.8)),
     ])
-    if (fabricChoice && !fabricImage) throw new Error(tr('تعذّر تحميل صورة القماش', 'Could not load the fabric photo'))
+    if (fabricChoice && !fabricLarge) throw new Error(tr('تعذّر تحميل صورة القماش', 'Could not load the fabric photo'))
     const referenceImages = referenceData.filter((item): item is string => !!item)
     if (referenceImages.length < references.length) {
       throw new Error(tr('تعذّر تحميل إحدى الصور المرجعية', 'Could not load a reference photo'))
     }
-    return {
+    const make = (fabricImage: string | null) => ({
       designImages,
       fabricImage,
       referenceImages,
       ...summaryTexts(summaryNotes),
       fabric: (fabric || '').trim().slice(0, 300),
       notes: notes.trim().slice(0, 4000),
+      capturedAt,
       orderId: orderIdRef.current ?? null,
       meta: { fabricPhoto: fabricChoice, referencePhotos: references },
+    })
+    const body = make(fabricLarge)
+    // صورة قماش كبيرة جدًا للخادم أو لحد حجم الطلب: تُعاد بالدقة السابقة.
+    if (fabricChoice && fabricLarge && (fabricLarge.length > MAX_INLINE_IMAGE_CHARS || JSON.stringify(body).length > MAX_BODY_CHARS)) {
+      const smaller = await prepareImageData(fabricChoice, FABRIC_FALLBACK_SIDE)
+      if (!smaller) throw new Error(tr('تعذّر تحميل صورة القماش', 'Could not load the fabric photo'))
+      return make(smaller)
     }
+    return body
   }
 
   /**
@@ -385,6 +399,7 @@ export default function DressImageGenerator({
    * كاتب الوصف يحدد أيها القماش وأيها المرجع وما يُهمل.
    */
   const buildQuickBody = async () => {
+    const capturedAt = Date.now()
     const designImages = await prepareDesignImages(await getDesignImages())
     if (designImages.length === 0) {
       throw new Error(tr('لا يوجد رسم للأمام أو الخلف بعد؛ ارسمي التصميم أولاً', 'Draw the front or back design first'))
@@ -400,13 +415,20 @@ export default function DressImageGenerator({
       ...summaryTexts(summaryNotes),
       fabric: (fabric || '').trim().slice(0, 300),
       notes: '',
+      capturedAt,
       orderId: orderIdRef.current ?? null,
       meta: { quickPhotos: photos },
     })
-    let body = make(await prepare(QUICK_LONG_SIDE, 0.78))
-    // صور كثيرة كبيرة: نصغّرها مرة واحدة بدل أن يرفض الخادم الطلب.
-    if (JSON.stringify(body).length > MAX_BODY_CHARS) body = make(await prepare(QUICK_SMALL_SIDE, 0.7))
-    if (JSON.stringify(body).length > MAX_BODY_CHARS) {
+    // أعلى دقة يتسع لها الطلب: صور كثيرة أو كبيرة تُصغَّر درجة درجة بدل أن يرفضها الخادم.
+    let body: ReturnType<typeof make> | null = null
+    for (const [side, quality] of QUICK_SIZES.slice(photos.length <= 2 ? 0 : 1)) {
+      const candidate = make(await prepare(side, quality))
+      if (candidate.unclassifiedImages.every(image => image.length <= MAX_INLINE_IMAGE_CHARS) && JSON.stringify(candidate).length <= MAX_BODY_CHARS) {
+        body = candidate
+        break
+      }
+    }
+    if (!body) {
       throw new Error(tr('الصور كثيرة أو كبيرة جدًا للتوليد السريع؛ استخدمي «توليد صورة الفستان» واختاري الصور', 'Too many or too large photos for quick generation; use “Generate dress image” and pick the photos'))
     }
     if (body.unclassifiedImages.length < photos.length) {
@@ -531,6 +553,10 @@ export default function DressImageGenerator({
           ? tr(`تم توليد ${urls.length} صور للفستان؛ اختاري الأمام والخلف`, `${urls.length} dress images generated; pick the front and back`)
           : tr('تم توليد صورة الفستان', 'Dress image generated'))
       else toast.error(tr('تم توليد الصورة لكن تعذّر حفظها في الطلب', 'Generated, but saving to the order failed'))
+      if (kind !== 'edit' && urls.some(url => dressImageMeta(url).approxFabric)) {
+        toast(tr('لا توجد صورة قماش في الطلب؛ القماش في الصورة تقريبي من الوصف. أضيفي صورة القماش وأعيدي التوليد ليطابق.',
+          'No fabric photo on the order: the fabric in the image is approximate. Add the fabric photo and generate again to match it.'), { icon: '⚠️', duration: 9000 })
+      }
       if (kind === 'edit' && saved && mountedRef.current) {
         setEditNotes('')
         setEditVoiceNotes([])
@@ -691,6 +717,29 @@ export default function DressImageGenerator({
 
   const isGenerating = startedAt !== null
   const canGenerate = !disabled && !isGenerating && !isDeleting && !applyingUrl
+
+  /**
+   * هل تغيّرت الرسمة أو الملخص بعد قراءة التصميم للصورة المعتمدة (أو لآخر صورة إن لم يُعتمد تصميم نهائي)؟
+   * لحظة القراءة في اسم ملف الصورة؛ للصور القديمة بلا هذه المعلومة نقارن بوقت اعتماد التصميم النهائي، ولا تنبيه بدونه.
+   */
+  const designStale = useMemo(() => {
+    if (!designChangedAt || generated.length === 0) return false
+    const finals = finalDesignComments.filter(comment => comment.sourceImage && generated.includes(comment.sourceImage))
+    const times = finals.length
+      ? finals.map(comment => dressImageMeta(comment.sourceImage).capturedAt ?? comment.timestamp ?? null)
+      : [dressImageMeta(generated[generated.length - 1]).capturedAt]
+    if (times.some(time => typeof time !== 'number')) return false
+    return designChangedAt > Math.min(...(times as number[]))
+  }, [designChangedAt, generated, finalDesignComments])
+
+  const approxFabricBadge = (url: string, className = '') => dressImageMeta(url).approxFabric ? (
+    <span
+      className={`block bg-amber-100 py-1 text-center text-xs font-bold text-amber-900 ${className}`}
+      title={tr('لم تُرفق صورة قماش؛ القماش مرسوم من الوصف وقد لا يطابق القماش الحقيقي', 'No fabric photo was attached; the fabric is drawn from the description and may not match the real one')}
+    >
+      {tr('القماش تقريبي — بلا صورة قماش', 'Approximate fabric — no fabric photo')}
+    </span>
+  ) : null
 
   const photoGrid = (mode: 'fabric' | 'reference') => (
     <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
@@ -1090,12 +1139,20 @@ export default function DressImageGenerator({
                         {label}
                         {selected && <Check className="h-4 w-4" />}
                       </span>
+                      {approxFabricBadge(candidate.url)}
                     </button>
                   )
                 })}
               </div>
             </section>
           ))}
+          {picker.front !== picker.back && (
+            <p className="flex items-start gap-2 rounded-xl bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900" role="alert">
+              <AlertTriangle className="mt-1 h-4 w-4 shrink-0 text-amber-600" />
+              {tr('الأمام والخلف من صورتين مختلفتين. كل صورة رُسمت مستقلة، فقد يختلف القماش أو اللون أو الطول أو التفاصيل بينهما. تأكدي أنهما فستان واحد قبل الاعتماد؛ الخياط يخيط ما يراه.',
+                'The front and back come from two different images. Each was drawn separately, so the fabric, colour, length or details may differ. Make sure they show one dress before confirming; the tailor sews what they see.')}
+            </p>
+          )}
         </div>
         <div className="flex flex-col gap-2 border-t border-pink-100 px-5 py-4 sm:flex-row-reverse">
           <button
@@ -1167,6 +1224,11 @@ export default function DressImageGenerator({
       <div className="relative flex min-h-0 flex-1 items-center justify-center px-2 pb-6">
         {/* eslint-disable-next-line @next/next/no-img-element -- generated images are Storage URLs or legacy data URLs */}
         <img src={current} alt={tr('صورة الفستان المولّدة', 'Generated dress image')} className="max-h-full max-w-full object-contain" onClick={event => event.stopPropagation()} />
+        {dressImageMeta(current).approxFabric && (
+          <span className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-amber-400 px-3 py-1 text-xs font-bold text-amber-950">
+            {tr('القماش تقريبي — بلا صورة قماش', 'Approximate fabric — no fabric photo')}
+          </span>
+        )}
         {generated.length > 1 && (
           <>
             <button type="button" onClick={event => { event.stopPropagation(); setLightbox((lightbox! - 1 + generated.length) % generated.length) }} className="absolute start-2 top-1/2 -translate-y-1/2 rounded-full bg-white/15 p-2 text-white hover:bg-white/25" aria-label={tr('السابقة', 'Previous')}>
@@ -1211,8 +1273,33 @@ export default function DressImageGenerator({
               {((engineByUrl[url] && engineByUrl[url] !== 'api') || editedUrls[url]) && (
                 <span className="block bg-white py-1 text-center text-xs font-bold text-gray-600">{candidateLabel({ engine: engineByUrl[url] ?? '', url }, index)}</span>
               )}
+              {approxFabricBadge(url)}
             </button>
           ))}
+        </div>
+      )}
+
+      {designStale && !isGenerating && (
+        <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900" role="alert">
+          <p className="flex items-start gap-2">
+            <AlertTriangle className="mt-1 h-4 w-4 shrink-0 text-amber-600" />
+            <span>
+              <span className="font-bold">{tr('تغيّر التصميم بعد توليد الصورة. ', 'The design changed after the image was generated. ')}</span>
+              {tr('أُضيف رسم أو تعليق أو ملخص بعد قراءة التصميم للصورة، فالصورة لا تعكس آخر تعديل. أعيدي التوليد قبل اعتمادها أو طباعتها.',
+                'A drawing, comment or summary was added after the design was read, so the image does not show the latest change. Generate again before confirming or printing it.')}
+            </span>
+          </p>
+          {!disabled && (
+            <button
+              type="button"
+              onClick={() => { setError(null); void quickGenerate() }}
+              disabled={!canGenerate}
+              className="mt-3 flex min-h-11 items-center gap-2 rounded-xl bg-white px-4 font-bold text-amber-900 shadow-sm ring-1 ring-amber-300 hover:bg-amber-100 disabled:opacity-50"
+            >
+              <Zap className="h-4 w-4" />
+              {tr('إعادة التوليد الآن', 'Generate again now')}
+            </button>
+          )}
         </div>
       )}
 
@@ -1315,16 +1402,9 @@ export default function DressImageGenerator({
               <span className="text-sm font-bold text-gray-800">{tr('توليد تلقائي عند رفع صور التصميم', 'Auto-generate when design photos are uploaded')}</span>
               <span className="text-xs text-gray-500">{tr('توليد سريع عبر كمبيوتري (بلا تكلفة) بعد ١٠ ثوانٍ من آخر صورة', 'Quick generation on my computer (no cost), 10 s after the last photo')}</span>
             </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={autoEnabled}
-              aria-label={tr('توليد تلقائي عند رفع صور التصميم', 'Auto-generate when design photos are uploaded')}
-              onClick={toggleAuto}
-              className={`relative h-7 w-12 shrink-0 rounded-full transition ${autoEnabled ? 'bg-pink-600' : 'bg-gray-300'}`}
-            >
-              <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${autoEnabled ? 'start-[1.375rem]' : 'start-0.5'}`} />
-            </button>
+            <span className="shrink-0 rounded-full bg-pink-600 px-3 py-1 text-xs font-bold text-white">
+              {tr('مفعّل دائمًا', 'Always on')}
+            </span>
           </div>
           {autoAt !== null && (
             <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-pink-900" role="status">
@@ -1334,9 +1414,6 @@ export default function DressImageGenerator({
               </span>
               <button type="button" onClick={() => { setAutoAt(null); autoFireRef.current() }} className="rounded-lg bg-pink-600 px-3 py-1 text-xs font-bold text-white hover:bg-pink-700">
                 {tr('ابدئي الآن', 'Start now')}
-              </button>
-              <button type="button" onClick={() => setAutoAt(null)} className="rounded-lg bg-white px-3 py-1 text-xs font-bold text-gray-700 ring-1 ring-gray-200 hover:bg-gray-50">
-                {tr('إلغاء', 'Cancel')}
               </button>
             </div>
           )}

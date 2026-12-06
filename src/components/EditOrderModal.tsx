@@ -40,6 +40,7 @@ import {
   type DesignMode, type FinalDesignComment,
 } from '@/lib/final-design'
 import { designImagesFromComments } from '@/lib/design-summary-images'
+import { latestDesignEdit } from '@/lib/dress-image-meta'
 import { Order, orderService } from '@/lib/services/order-service'
 import { issueOrderPaymentReceipt } from '@/lib/services/order-payment-receipt'
 import { recordOrderAdditionalPayment } from '@/lib/services/simple-accounting-service'
@@ -156,6 +157,13 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
   const [finalDesignVersion, setFinalDesignVersion] = useState(0)
   /** يزيد مع كل رفع لصور تصميم جديدة → «التوليد التلقائي» في DressImageGenerator. */
   const [designUploadSignal, setDesignUploadSignal] = useState(0)
+  // آخر خط أو تعليق على الرسمة أو تسجيل ملخص → تنبيه «تغيّر التصميم بعد توليد الصورة» في DressImageGenerator.
+  const designChangedAt = useMemo(() => latestDesignEdit({
+    comments: formData.savedDesignComments,
+    annotations: formData.imageAnnotations,
+    drawings: formData.imageDrawings,
+    notes: formData.designSummaryNotes,
+  }), [formData.savedDesignComments, formData.imageAnnotations, formData.imageDrawings, formData.designSummaryNotes])
   const showFinalDesign = designMode === 'final' && hasFinalDesign(formData.finalDesignComments)
 
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -1646,6 +1654,7 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
                   orderId={order.id}
                   photos={formData.images}
                   autoGenerateSignal={designUploadSignal}
+                  designChangedAt={designChangedAt}
                   getDesignImages={() => designImagesFromComments(formData.savedDesignComments)}
                   summaryNotes={formData.designSummaryNotes}
                   fabric={formData.fabric}

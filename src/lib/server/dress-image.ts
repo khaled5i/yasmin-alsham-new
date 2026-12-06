@@ -5,6 +5,10 @@
 // الملف بلا اعتماد على Next حتى يُشغَّل من سكربت تجربة بالدالة نفسها.
 
 import { parseDesignImages, type DesignImage } from './design-summary-refine'
+import { dressImageMeta, dressImageNameSuffix, validCapturedAt } from '../dress-image-meta'
+
+// الجسر (scripts/ai-bridge) يستورد هذا الملف وحده: نعيد تصدير ما يحتاجه من معلومات اسم ملف الصورة.
+export { dressImageMeta, dressImageNameSuffix, validCapturedAt }
 
 export const DRESS_PROMPT_MODEL = 'openai/gpt-6.2-sol'
 export const DRESS_IMAGE_MODEL = 'openai/gpt-image-2.6-sunburst'
@@ -28,6 +32,8 @@ export interface DressImageInput {
   sourceSummary: string
   fabric: string
   notes: string
+  /** لحظة قراءة الرسمة والملخص على جهاز الموظفة (ميلي ثانية)؛ تُحمل في اسم ملف الصورة لكشف تغيّر التصميم بعدها. */
+  capturedAt: number | null
 }
 
 export class DressImageError extends Error {
@@ -63,7 +69,10 @@ export function parseDressImageInput(body: unknown): DressImageInput | null {
   const fabric = optionalText(input.fabric, MAX_FABRIC)
   const notes = optionalText(input.notes, MAX_NOTES)
   if (summary === null || sourceSummary === null || fabric === null || notes === null) return null
-  return { designImages, fabricImage, referenceImages: references, unclassifiedImages: unclassified, summary, sourceSummary, fabric, notes }
+  return {
+    designImages, fabricImage, referenceImages: references, unclassifiedImages: unclassified, summary, sourceSummary, fabric, notes,
+    capturedAt: validCapturedAt(input.capturedAt),
+  }
 }
 
 // مصطلحات الخياطة المحلية كما تُقال في الاستقبال وتُكتب على الرسمة.
@@ -72,14 +81,14 @@ const GLOSSARY = [
   'سمكة / حورية = mermaid silhouette (fitted down to the knee, then flares out)',
   'إي لاين = A-line',
   'ستريت = straight column',
-  'كلوش = flared circle skirt; نص كلوش = half-circle; دبل كلوش = double circle skirt (two full flared layers, very full)',
+  'كلوش = flared circle skirt; نص كلوش = half-circle; ربع كلوش = quarter-circle (a gentle flare); دبل كلوش = double circle skirt (two full flared layers, very full)',
   'قصّة قلب = sweetheart neckline / sweetheart-shaped bodice cut',
   'أوف شولدر = off-the-shoulder; كتف واحد = one-shoulder',
   'هاي نيك = high neck; أبّة / ياقة = collar',
   'كم رجلان = raglan sleeve; كم ماسك = fitted sleeve; كم منفوخ / باف = puff sleeve',
   'إسوارة = sleeve cuff',
   'طقطق / كبسات = snap buttons; سحّاب مخفي = concealed zipper',
-  'ذيل = train. «بدون ذيل», «ما في ذيل», «لا ذيل», «ما يكون في ذيل», «الذيل ما يكون» = NO train. «ذيل أطول ما يكون» / «ذيل اطول ما يكون» = a train as long as possible (a superlative idiom, NOT a negation)',
+  'ذيل = train. «بدون ذيل», «ما في ذيل», «لا ذيل», «ما يكون في ذيل», «الذيل ما يكون» = NO train. «ذيل أطول ما يكون» / «ذيل اطول ما يكون» = a train as long as possible (a superlative idiom, NOT a negation). «عالآخر» / «على الآخر» / «للآخر» after a word = to the maximum (e.g. «ذيل طويل عالآخر» = a very long train)',
   'حاشية = a band or border along an edge or across a section (often the beaded or embroidered band); it is a ruffle only if the sketch draws a ruffle',
   'كشكش / كشكشة = ruffle',
   'زمّ = gathering / ruching; زم ناعم = soft gathers',
@@ -87,7 +96,11 @@ const GLOSSARY = [
   'كسرات = pleats',
   'قصّة = a seam line where two panels or fabrics meet',
   'حركة = a design feature (drape, cape, panel, layer) — describe it from the sketch',
-  'بطانة = lining; مبطّن = lined; جيبون = petticoat under the skirt for volume (not visible)',
+  'بطانة = lining; مبطّن = lined; جيبون = petticoat under the skirt for volume (not visible); جيبون نايلون = a stiff nylon-net petticoat (more volume)',
+  'شلحة = a slip: the opaque inner dress worn under a sheer or beaded fabric',
+  'كورسيه = corset: a boned, structured, fitted bodice',
+  'وصل / وصلة = a join: a separate piece attached with a visible seam (e.g. «وصل من الأسفل» = a piece joined on at the bottom)',
+  'تلبيسة / تلبيس = one fabric laid over another as its covering layer (e.g. «تلبيسة دانتيل» = lace laid over the base fabric); the sketch and the words say which part it covers',
   'شفاف = sheer',
   'سادة = plain, no embellishment',
   'شكّ = hand beadwork (beads, sequins, crystals) — also the beaded embroidered fabric itself',
@@ -108,8 +121,18 @@ const GLOSSARY = [
 
 const OUTPUT_SPEC = 'One photorealistic studio photograph, landscape 3:2. The SAME dress shown twice on two identical headless, armless ivory dress forms standing side by side at the same scale: the RIGHT form shows the FRONT of the dress, the LEFT form shows the BACK. The whole dress is visible from the shoulders down to the complete hem; nothing cropped. Plain light warm-grey seamless background, soft even lighting, gentle shadows on the floor. No people, no faces, no hands, no text, no numbers, no logos, no labels.'
 
-/** تُنسخ كما هي في كل برومبت، ويكرّرها الجسر لـ Codex: نموذج الصور ينفّذ ولا يجتهد. */
-export const DRESS_IMAGE_STRICT_RULES = 'This is a binding tailoring specification, not inspiration. Follow every line exactly. Draw only what is specified: do not add a train, slit, ruffle, flounce, bow, belt, flower, cape, drape, extra layer, beadwork, lace or any other detail that is not listed, and do not remove, move or restyle anything that is listed. A line that says «none» means that element must not appear at all. The FRONT and BACK views show the same dress, with the same length and hem unless a train is specified. Unless a train is specified, the hem is level all around at the specified length and no fabric pools or spreads on the floor. Every drape, panel, cape, scarf and overskirt ends at the hem level and hangs straight down; none of it rests, trails or spreads on the floor unless a train is specified. Whatever goes all around the dress (its fabric, tiers, bands, beading, layers) appears the same on the BACK view as on the FRONT view.'
+// قواعد الرسم الثابتة بنسختين، يختار الكاتب إحداهما حسب سطر «Train» وينسخها كما هي، ويكرّرها الجسر لمحرّكات الرسم
+// (نموذج الصور ينفّذ ولا يجتهد). كانت نسخة واحدة تمنع الذيل والقماش على الأرض في كل برومبت، فضاع ذيل مطلوب
+// «طويل عالآخر» في طلب حقيقي (مراجعة 2026-12-05): الوصف يطلب الذيل والقواعد تحته تمنعه.
+const STRICT_OPENING = 'This is a binding tailoring specification, not inspiration. Follow every line exactly.'
+const STRICT_NOT_LISTED = 'slit, ruffle, flounce, bow, belt, flower, cape, drape, extra layer, beadwork, lace or any other detail that is not listed, and do not remove, move or restyle anything that is listed. A line that says «none» means that element must not appear at all.'
+const STRICT_ALL_AROUND = 'Whatever goes all around the dress (its fabric, tiers, bands, beading, layers) appears the same on the BACK view as on the FRONT view.'
+
+/** بلا ذيل (الحالة الغالبة). */
+export const DRESS_IMAGE_STRICT_RULES = `${STRICT_OPENING} Draw only what is specified: do not add a train, ${STRICT_NOT_LISTED} The FRONT and BACK views show the same dress, with the same length and hem. THIS DRESS HAS NO TRAIN: the hem is level all around at the specified length and no fabric pools or spreads on the floor. Every drape, panel, cape, scarf and overskirt ends at the hem level and hangs straight down; none of it rests, trails or spreads on the floor. ${STRICT_ALL_AROUND}`
+
+/** الذيل مطلوب: يُرسم كاملًا في الخلف، والأمام يبقى مستويًا. */
+export const DRESS_IMAGE_STRICT_RULES_TRAIN = `${STRICT_OPENING} Draw only what is specified: do not add a ${STRICT_NOT_LISTED} THIS DRESS HAS A TRAIN and the train is mandatory: draw it exactly as the «Train» line specifies, at its full length and in its fabric. On the BACK view (LEFT form) the train flows from the back of the skirt down onto the floor and lies spread out on the floor toward the viewer, fully visible to its end; a BACK view with no fabric lying on the floor is wrong. On the FRONT view (RIGHT form) the front hem is level at the specified front length with no fabric pooling in front of the dress; the train may show only as fabric lying on the floor behind the form. Leave enough floor in the frame and enough space between the two forms that the whole train is inside the picture, not cropped. Apart from the train, the FRONT and BACK views show the same dress and nothing else rests on the floor: every other drape, panel, cape, scarf and overskirt ends at the hem level and hangs straight down. ${STRICT_ALL_AROUND}`
 
 export const DRESS_PROMPT_INSTRUCTIONS = `You are the technical art director between a ladies' couture tailoring atelier in Saudi Arabia (Yasmin Al-Sham) and an image-generation model. The image you specify is shown to the client and handed to the tailors, who sew exactly what they see. Anything the image model invents (a train nobody asked for, a slit, a ruffle, beadwork in the wrong place, a missing fabric) becomes a real tailoring mistake. Your job is to turn the order material into a COMPLETE, BINDING specification that leaves the image model nothing to imagine.
 
@@ -130,10 +153,11 @@ The original recording transcript, if given, is raw speech-to-text with recognit
 READING THE SKETCHES (drawn by reception staff over a grey body template, sometimes over a photo of a dress)
 - First transcribe every handwritten word and note which area its arrow or position points to. Apply each note to that area. Read the whole phrase: «لا», «بدون», «ما في», «ما يكون», «مو», «مش» reverse its meaning, but «أطول / أوسع / أكبر / أقصر ما يكون» is a superlative («as long / wide / big / short as possible»), not a negation. Handwriting is often misspelt (e.g. «الطول ما يكون» for «أطول ما يكون»): read for the meaning. Notes about the workshop process (e.g. showing the fabric to the client before cutting) are not design.
 - The outline is exact: read the width at bust, waist, hips, knee and hem from the drawn lines; state where the dress is fitted, where any flare starts and how wide the hem is relative to the hips.
-- LENGTH AND TRAIN: a train that nobody asked for is the worst possible mistake. A train exists ONLY if a note or the words ask for «ذيل», or the BACK sketch unmistakably draws the hem extending far behind the feet, much longer than the front. If you are not certain, there is NO train. A back hem drawn slightly lower, curved or wider, a wavy or scalloped hem line (the edge finish: scalloped lace, a flounce band), a hem drawn at the floor, or a train on a reference photo is NOT a train. Without a train the dress ends at the drawn length, level all around, the back hem at the same level as the front, and no fabric rests, pools or spreads on the floor. Never write sweep, puddle, pooling, «brush» or «slightly longer at the back» unless a train is specified. Always state the length (just touching the floor / ankle / midi …) and always state the train («Train: none» or its exact length); without a train, also list in DO NOT: no train, no sweep, no fabric pooling on the floor.
+- LENGTH AND TRAIN: a train that nobody asked for is the worst possible mistake. A train exists ONLY if a note or the words ask for «ذيل», or the BACK sketch unmistakably draws the hem extending far behind the feet, much longer than the front. If you are not certain, there is NO train. A back hem drawn slightly lower, curved or wider, a wavy or scalloped hem line (the edge finish: scalloped lace, a flounce band), a hem drawn at the floor, or a train on a reference photo is NOT a train. Without a train the dress ends at the drawn length, level all around, the back hem at the same level as the front, and no fabric rests, pools or spreads on the floor. Never write sweep, puddle, pooling, «brush» or «slightly longer at the back» unless a train is specified. Always state the length (just touching the floor / ankle / midi …) and always state the train («Train: none» or its exact length); without a train, also list in DO NOT: no train, no sweep, no fabric pooling on the floor. A train that IS asked for is just as binding as its absence, and leaving it out is as bad a mistake as adding one: in the «Train» line state where it starts (the back waist, the knee, the back hem), its length lying on the floor in centimetres or metres (from the words and the BACK sketch; «أطول ما يكون», «طويل عالآخر», «طويل جدًا» = a very long train of about two and a half metres), its fabric, how wide it spreads, and that the FRONT hem stays level at the stated front length. With a train, do not list «no train», «no sweep» or «no fabric on the floor» in DO NOT; list instead «no BACK view without the train lying on the floor» and «no fabric pooling at the FRONT hem».
 - Openings exist only if drawn or written: a slit, a cut-out, an open back. Otherwise state «none». Closure as drawn (a line down the centre back = concealed centre-back zipper); otherwise a concealed centre-back zipper.
 - Dots, dashes or scribbles are shorthand for beadwork or the beaded fabric: they show WHERE it goes, not how dense it is. A few dots on an area mean that area is beaded, never «sparse scattered beads»; the density and motif come from the words and the FABRIC photo. Follow a gradient only when it is clearly drawn as one or the words ask for it. Missing or sparse marks never make a part plain (see FABRICS). Crosshatching marks lace or a different fabric. Coloured lines mark the area the nearby note talks about.
 - Sleeves: length, width, cuff and shape exactly as drawn on both views; no sleeves if none are drawn.
+- AN EMPTY VIEW: a sketch that shows only the grey body template — no drawn lines, no handwriting — is not a design of that view and tells you nothing: it does NOT mean a bare back, no sleeves or a plain surface. The same holds when only one sketch is given. Build the missing view from the other sketch, the notes and the photos: the same silhouette, length, sleeves, fabrics and embellishment seen from the other side, with a neckline that continues the other view's shoulders and straps at the same height (for a back: closed, with a concealed centre-back zipper), and nothing added. Say in the ANALYSIS that the view was empty.
 - A sketch drawn over a photo of a dress: that dress IS the design base. Keep its visible construction, layers, panels and embellishment wherever the drawing and the words do not change them; the words written on each area name that area's fabric or finish.
 - Ignore the grey template body, its guide lines and drawn hands, initials (e.g. HA, AK, AL), and measurement numbers (inches; use them only as proportions). Never render text or numbers.
 
@@ -156,12 +180,14 @@ YOUR REPLY has two parts.
 ANALYSIS (working notes, English, for the atelier's records): every handwritten note transcribed with its area and meaning; the fabric inventory and which part each fabric covers; your reading of the silhouette, the length and the hem on the front and the back (train or not, and why); every conflict and how the source order resolved it.
 PROMPT (for the image model; English, plain text, no markdown), in these sections and in this order:
 1. The output description, copied exactly: ${OUTPUT_SPEC}
-2. STRICT RULES, copied exactly: ${DRESS_IMAGE_STRICT_RULES}
+2. STRICT RULES, copied exactly — ONE of these two versions, chosen by your «Train» line.
+   When the «Train» line is «none»: ${DRESS_IMAGE_STRICT_RULES}
+   When the «Train» line specifies a train: ${DRESS_IMAGE_STRICT_RULES_TRAIN}
 3. FABRIC MAP.
 4. DRESS SPECIFICATION — one labelled line each, every line filled, «none» where something does not exist: Silhouette and fit; Neckline (front); Neckline (back); Shoulders and straps; Sleeves; Bodice; Waist; Skirt; Length and hem (front and back); Train; Slits and openings; Closure; Embellishment placement (where it is AND where it is not); Extra elements (drapes, capes, bows, belts, flowers, extra layers).
 5. IMAGES: for each image number, exactly what to take and what to ignore.
-6. DO NOT: short lines for every mistake that is likely for this dress.
-Completeness matters more than brevity: up to about 800 words.
+6. DO NOT: at most eight short lines — only the mistakes most likely for THIS dress; do not repeat what the STRICT RULES already forbid.
+Completeness matters more than brevity, but say each thing once: the PROMPT is normally 500 to 800 words.
 
 Glossary (Gulf/Levantine tailoring Arabic as used at reception and on the sketches):
 ${GLOSSARY.map(entry => '- ' + entry).join('\n')}`
@@ -176,16 +202,32 @@ export const DRESS_PROMPT_TAG_FORMAT = `Reply in exactly this format and nothing
 </prompt>
 <images>
 …the numbers of the images the image model must receive, comma-separated (e.g. 1,2,3): always the sketches, plus every photo the PROMPT tells it to take something from; leave out photos that are not useful…
-</images>`
+</images>
+<fabric>
+…the number of the image you used as the order's FABRIC photo (the material source), or the word none when no image shows the order's fabric…
+</fabric>`
 
-/** يفصل التحليل عن البرومبت (والصور المطلوبة للرسم) في رد كاتب الوصف؛ null إن لم يكن فيه برومبت صالح. */
-export function parseDressPromptReply(text: string): { prompt: string; analysis: string; useImages: number[] } | null {
+export interface DressPromptReply {
+  prompt: string
+  analysis: string
+  useImages: number[]
+  /** رقم صورة القماش التي اعتمدها الكاتب؛ null = قال إنه لا توجد صورة قماش؛ undefined = لم يذكر (ردّ التعديل أو ردّ قديم). */
+  fabricImage: number | null | undefined
+}
+
+/** يفصل التحليل عن البرومبت (والصور المطلوبة للرسم وصورة القماش) في رد كاتب الوصف؛ null إن لم يكن فيه برومبت صالح. */
+export function parseDressPromptReply(text: string): DressPromptReply | null {
   const analysis = /<analysis>([\s\S]*?)<\/analysis>/i.exec(text)?.[1]?.trim() ?? ''
-  const tagged = /<prompt>([\s\S]*?)(?:<\/prompt>|<images>|$)/i.exec(text)?.[1]?.trim()
+  const tagged = /<prompt>([\s\S]*?)(?:<\/prompt>|<images>|<fabric>|$)/i.exec(text)?.[1]?.trim()
   const prompt = tagged ?? (/<analysis>/i.test(text) ? '' : text.trim())
-  const imagesText = /<images>([\s\S]*?)(?:<\/images>|$)/i.exec(text)?.[1] ?? ''
+  const imagesText = /<images>([\s\S]*?)(?:<\/images>|<fabric>|$)/i.exec(text)?.[1] ?? ''
   const useImages = [...new Set((imagesText.match(/\d+/g) ?? []).map(Number).filter(n => n >= 1 && n <= 32))]
-  return prompt.length > 200 ? { prompt, analysis, useImages } : null
+  const fabricText = /<fabric>([\s\S]*?)(?:<\/fabric>|$)/i.exec(text)?.[1]
+  const fabricNumber = Number(fabricText?.match(/\d+/)?.[0] ?? 0)
+  const fabricImage = fabricText === undefined ? undefined : fabricNumber >= 1 && fabricNumber <= 32 ? fabricNumber : null
+  // صورة القماش تُرسل للرسّام دائمًا حتى لو نسيها الكاتب في قائمة الصور.
+  if (fabricImage && useImages.length && !useImages.includes(fabricImage)) useImages.push(fabricImage)
+  return prompt.length > 200 ? { prompt, analysis, useImages, fabricImage } : null
 }
 
 export interface LabelledImage { label: string; data: string }
@@ -329,6 +371,48 @@ export function dressTask(input: DressImageInput | DressEditInput): DressTask {
   }
 }
 
+export interface NumberedImage extends LabelledImage { number: number }
+
+/**
+ * الصور التي تُرسل لمحرّك الرسم: ما طلبه الكاتب (مهم في «التوليد السريع»: صور القياسات والمكرر لا تُرسل)،
+ * والرسمات دائمًا. كل صورة تحتفظ برقمها الأصلي (Image N) لأن الوصف يشير إليها به. بلا اختيار: كل الصور.
+ * المسار المدفوع والجسر يستخدمان الدالة نفسها.
+ */
+export function selectDrawImages(images: LabelledImage[], useImages: number[] | null | undefined): NumberedImage[] {
+  const numbered = images.map((image, index) => ({ ...image, number: index + 1 }))
+  const keep = new Set(useImages ?? [])
+  if (!keep.size) return numbered
+  const wanted = numbered.filter(image => keep.has(image.number) || /sketch/i.test(image.label))
+  return wanted.length ? wanted : numbered
+}
+
+const TRAIN_LINE = /(?:^|\n)[ \t]*(?:[-•*]|\d+[.)])?[ \t]*Train[ \t]*:[ \t]*([^\n]*)/i
+
+/** هل تطلب المواصفة ذيلًا؟ من سطر «Train:» فيها؛ وإن غاب السطر فمن نسخة القواعد التي نسخها الكاتب. */
+export function dressPromptHasTrain(prompt: string): boolean {
+  const value = TRAIN_LINE.exec(prompt)?.[1]?.trim()
+  if (!value) return prompt.includes('THIS DRESS HAS A TRAIN')
+  return !/^[«"'(\s]*(?:none|no\b|not\b|n\/a|without)/i.test(value)
+}
+
+/**
+ * يضمن أن قواعد الرسم داخل البرومبت تطابق سطر «Train» (لو نسخ الكاتب النسخة الخطأ تُستبدل)،
+ * ويعيد النسخة التي يكرّرها الجسر لمحرّكات الرسم. فحص نصّي فوري، بلا أي نداء إضافي للنماذج.
+ */
+export function finalizeDressPrompt(prompt: string): { prompt: string; strictRules: string; hasTrain: boolean } {
+  const hasTrain = dressPromptHasTrain(prompt)
+  const right = hasTrain ? DRESS_IMAGE_STRICT_RULES_TRAIN : DRESS_IMAGE_STRICT_RULES
+  const wrong = hasTrain ? DRESS_IMAGE_STRICT_RULES : DRESS_IMAGE_STRICT_RULES_TRAIN
+  return { prompt: prompt.includes(wrong) ? prompt.split(wrong).join(right) : prompt, strictRules: right, hasTrain }
+}
+
+/** القماش في الصورة تقريبي: لم تُحدَّد صورة قماش، والكاتب لم يجد صورة تُظهر قماش الطلب. */
+export function fabricIsApproximate(input: DressImageInput | DressEditInput, fabricImage: number | null | undefined): boolean {
+  if (isDressEditInput(input) || input.fabricImage) return false
+  if (fabricImage === undefined) return input.referenceImages.length + (input.unclassifiedImages?.length ?? 0) === 0
+  return fabricImage === null
+}
+
 async function openRouter(path: string, apiKey: string, body: unknown, signal?: AbortSignal) {
   const response = await fetch(`${OPENROUTER}${path}`, {
     method: 'POST',
@@ -346,11 +430,24 @@ async function openRouter(path: string, apiKey: string, body: unknown, signal?: 
   try { return JSON.parse(raw) } catch { throw new DressImageError('ردّ غير صالح من خدمة الذكاء الاصطناعي', 502) }
 }
 
-export interface DressPrompt { prompt: string; analysis: string }
+export interface DressPrompt {
+  prompt: string
+  analysis: string
+  /** أرقام الصور التي يحتاجها نموذج الرسم (فارغة = كلها). */
+  useImages: number[]
+  /** لا توجد صورة قماش: القماش في الصورة تقريبي. */
+  approxFabric: boolean
+}
 
 /** Sol يكتب برومبت الصورة (ومعه تحليله) من نص الطلب وصوره — لتصميم جديد أو لتعديل صورة. */
 export async function writeDressPrompt(input: DressImageInput | DressEditInput, apiKey: string, signal?: AbortSignal): Promise<DressPrompt> {
   const task = dressTask(input)
+  const design = task.kind === 'design'
+  // التصميم الجديد: الكاتب يحدد أيضًا الصور التي تُرسل للرسّام وصورة القماش (كما يفعل Opus عبر الجسر بالوسمين images وfabric).
+  const fields = design
+    ? 'Return these JSON fields: "analysis" and "prompt" (the two parts); "images": the numbers of the images the image model must receive — always the sketches, plus every photo the PROMPT tells it to take something from; leave out photos that are not useful; and "fabric_image": the number of the image you used as the order\'s FABRIC photo (the material source), or 0 when no image shows the order\'s fabric.'
+    : 'Return the two parts as the JSON fields "analysis" and "prompt".'
+  const text = { type: 'string' }
   const content: unknown[] = [{ type: 'text', text: task.material }]
   task.images.forEach((image, i) => {
     content.push({ type: 'text', text: `Image ${i + 1} — ${image.label}:` })
@@ -363,29 +460,47 @@ export async function writeDressPrompt(input: DressImageInput | DressEditInput, 
     // بلا سقف يحجز OpenRouter كلفة أقصى مخرجات ممكنة فيرفض الطلب حين يقلّ الرصيد.
     max_tokens: task.kind === 'edit' ? 8000 : 12000,
     messages: [
-      { role: 'system', content: `${task.instructions}\n\nReturn the two parts as the JSON fields "analysis" and "prompt".` },
+      { role: 'system', content: `${task.instructions}\n\n${fields}` },
       { role: 'user', content },
     ],
     response_format: { type: 'json_schema', json_schema: { name: 'dress_image_prompt', strict: true, schema: {
-      type: 'object', additionalProperties: false, required: ['analysis', 'prompt'],
-      properties: { analysis: { type: 'string' }, prompt: { type: 'string' } },
+      type: 'object', additionalProperties: false,
+      required: design ? ['analysis', 'prompt', 'images', 'fabric_image'] : ['analysis', 'prompt'],
+      properties: design
+        ? { analysis: text, prompt: text, images: { type: 'array', items: { type: 'integer' } }, fabric_image: { type: 'integer' } }
+        : { analysis: text, prompt: text },
     } } },
   }, signal)
   try {
     const parsed = JSON.parse(data.choices?.[0]?.message?.content ?? '')
     if (typeof parsed.prompt === 'string' && parsed.prompt.trim().length > 200) {
-      return { prompt: parsed.prompt.trim(), analysis: typeof parsed.analysis === 'string' ? parsed.analysis.trim() : '' }
+      const analysis = typeof parsed.analysis === 'string' ? parsed.analysis.trim() : ''
+      if (!design) return { prompt: parsed.prompt.trim(), analysis, useImages: [], approxFabric: false }
+      const useImages: number[] = Array.isArray(parsed.images)
+        ? [...new Set<number>(parsed.images.filter((n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 32))]
+        : []
+      const fabricImage: number | null | undefined = Number.isInteger(parsed.fabric_image) ? (parsed.fabric_image >= 1 ? parsed.fabric_image : null) : undefined
+      if (fabricImage && useImages.length && !useImages.includes(fabricImage)) useImages.push(fabricImage)
+      // قواعد الرسم داخل البرومبت تتبع سطر «Train» (بلا ذيل / ذيل مطلوب).
+      return { prompt: finalizeDressPrompt(parsed.prompt.trim()).prompt, analysis, useImages, approxFabric: fabricIsApproximate(input, fabricImage) }
     }
   } catch { /* يقع أدناه */ }
   throw new DressImageError('تعذّر تجهيز وصف الفستان؛ أعيدي المحاولة', 502)
 }
 
-/** يرسم الفستان بالبرومبت والصور نفسها، ويعيد JPEG. */
-export async function renderDressImage(prompt: string, input: DressImageInput | DressEditInput, apiKey: string, signal?: AbortSignal): Promise<Uint8Array> {
+/**
+ * يرسم الفستان بالبرومبت، ويعيد JPEG. useImages: الصور التي طلبها الكاتب فقط (الرسمات دائمًا)، كما يفعل الجسر —
+ * صور القياسات والمكرر والمراجع غير المفيدة في «التوليد السريع» لا تصل إلى نموذج الرسم.
+ */
+export async function renderDressImage(prompt: string, input: DressImageInput | DressEditInput, apiKey: string, signal?: AbortSignal, useImages: number[] = []): Promise<Uint8Array> {
+  const images = selectDrawImages(dressTask(input).images, useImages)
+  // إن أُسقطت صور تتغير مواقعها؛ سطر تعريف يربط كل مرجع برقمه في الوصف (Image N).
+  const renumbered = images.some((image, index) => image.number !== index + 1)
+  const legend = images.map((image, index) => `reference ${index + 1} = Image ${image.number} (${image.label})`).join('; ')
   const data = await openRouter('/images', apiKey, {
     model: DRESS_IMAGE_MODEL,
-    prompt,
-    input_references: dressTask(input).images.map(image => ({ type: 'image_url', image_url: { url: image.data } })),
+    prompt: renumbered ? `Reference images, in order: ${legend}.\n\n${prompt}` : prompt,
+    input_references: images.map(image => ({ type: 'image_url', image_url: { url: image.data } })),
     aspect_ratio: '3:2',
     quality: 'high',
     output_format: 'jpeg',
@@ -398,6 +513,6 @@ export async function renderDressImage(prompt: string, input: DressImageInput | 
 }
 
 export async function generateDressImage(input: DressImageInput | DressEditInput, apiKey: string, signal?: AbortSignal): Promise<{ image: Uint8Array } & DressPrompt> {
-  const { prompt, analysis } = await writeDressPrompt(input, apiKey, signal)
-  return { image: await renderDressImage(prompt, input, apiKey, signal), prompt, analysis }
+  const written = await writeDressPrompt(input, apiKey, signal)
+  return { image: await renderDressImage(written.prompt, input, apiKey, signal, written.useImages), ...written }
 }

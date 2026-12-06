@@ -773,6 +773,16 @@ function DashboardContent() {
                   </Link>
                   )}
 
+                  {can('reports.view') && (
+                  <Link
+                    href="/dashboard/daily-report"
+                    className="p-4 bg-gradient-to-r from-lime-50 to-lime-100 rounded-lg border border-lime-200 hover:shadow-md transition-all duration-300 text-center block"
+                  >
+                    <Zap className="w-6 h-6 text-lime-700 mx-auto mb-2" />
+                    <span className="text-sm font-medium text-lime-900">تقرير اليوم</span>
+                  </Link>
+                  )}
+
                   {can('reports.whatsapp') && (
                   <Link
                     href="/dashboard/whatsapp-stats"
@@ -1005,6 +1015,16 @@ function DashboardContent() {
                   >
                     <Users className="w-6 h-6 text-teal-600 mx-auto mb-2" />
                     <span className="text-sm font-medium text-teal-800">متابعة العمال</span>
+                  </Link>
+                  )}
+
+                  {can('reports.view') && (
+                  <Link
+                    href="/dashboard/daily-report"
+                    className="p-4 bg-gradient-to-r from-lime-50 to-lime-100 rounded-lg border border-lime-200 hover:shadow-md transition-all duration-300 text-center block"
+                  >
+                    <Zap className="w-6 h-6 text-lime-700 mx-auto mb-2" />
+                    <span className="text-sm font-medium text-lime-900">تقرير اليوم</span>
                   </Link>
                   )}
 

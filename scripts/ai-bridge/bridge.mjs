@@ -19,6 +19,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createDailyReporter } from './daily-report.mjs'
+import { createAssistantChat } from './assistant-chat.mjs'
 
 const BRIDGE_VERSION = '1.0.0'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -44,6 +46,13 @@ const WATCHED_FILES = [
   fileURLToPath(import.meta.url),
   path.join(ROOT, 'src', 'lib', 'server', 'dress-image.ts'),
   path.join(ROOT, 'src', 'lib', 'server', 'design-summary-refine.ts'),
+  path.join(ROOT, 'src', 'lib', 'dress-image-meta.ts'),
+  path.join(HERE, 'daily-report.mjs'),
+  path.join(ROOT, 'src', 'lib', 'assistant', 'daily-report.ts'),
+  path.join(HERE, 'assistant-chat.mjs'),
+  path.join(HERE, 'assistant-mcp.mjs'),
+  path.join(ROOT, 'src', 'lib', 'assistant', 'chat.ts'),
+  path.join(ROOT, 'src', 'lib', 'assistant', 'actions.ts'),
 ]
 const CODE_CHECK_MS = 30_000
 const codeStamp = () => WATCHED_FILES.map(file => { try { return fs.statSync(file).mtimeMs } catch { return 0 } }).join(':')
@@ -224,6 +233,66 @@ async function promptViaClaude(task) {
   const model = events.find(event => event.type === 'system' && event.subtype === 'init')?.model
     || Object.keys(final.modelUsage || {})[0] || null
   return { ...parsed, model }
+}
+
+/** نص حر من Opus بلا أدوات ولا صور (التقرير اليومي ومهام المساعد النصية). يرمي إن لم يتوفر Opus أو فشل الرد. */
+async function textViaClaude(system, text, timeoutMs = PROMPT_TIMEOUT_MS) {
+  if (!engines.claude) throw new Error('Opus غير متاح على هذا الكمبيوتر الآن')
+  const message = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })
+  const args = [
+    '-p',
+    '--model', ENV.AI_BRIDGE_CLAUDE_MODEL || 'opus',
+    '--system-prompt', system,
+    '--tools', '',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--max-turns', '1',
+    '--no-session-persistence',
+    '--strict-mcp-config',
+  ]
+  const result = await runClaude(engines.claude, args, { input: `${message}\n`, cwd: WORK_DIR, timeoutMs })
+  if (result.timedOut) throw new Error('claude: timed out')
+  const events = jsonLines(result.stdout)
+  const final = events.filter(event => event.type === 'result').pop()
+  const reply = typeof final?.result === 'string' ? final.result.trim() : ''
+  if (!final || final.is_error || !reply) throw new Error(`claude: ${(reply || result.stderr || `exit ${result.code}`).slice(0, 300)}`)
+  const model = events.find(event => event.type === 'system' && event.subtype === 'init')?.model
+    || Object.keys(final.modelUsage || {})[0] || null
+  return { text: reply, model }
+}
+
+/**
+ * Opus كوكيل بأدوات MCP محددة فقط (محادثة المساعد): الأدوات المدمجة في Claude Code معطّلة (--tools "")،
+ * ولا يُحمَّل أي خادم MCP غير الملف المعطى (--strict-mcp-config)، ولا يُسمح إلا بالأدوات المسماة.
+ */
+async function agentViaClaude({ system, text, mcpConfigFile, allowedTools, cwd, timeoutMs = PROMPT_TIMEOUT_MS }) {
+  if (!engines.claude) throw new Error('Opus غير متاح على هذا الكمبيوتر الآن')
+  const message = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })
+  const args = [
+    '-p',
+    '--model', ENV.AI_BRIDGE_CLAUDE_MODEL || 'opus',
+    '--system-prompt', system,
+    '--tools', '',
+    '--mcp-config', mcpConfigFile,
+    '--strict-mcp-config',
+    '--allowedTools', allowedTools.join(','),
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--max-turns', '30',
+    '--no-session-persistence',
+  ]
+  const result = await runClaude(engines.claude, args, { input: `${message}\n`, cwd: cwd ?? WORK_DIR, timeoutMs })
+  if (result.timedOut) throw new Error('claude: timed out')
+  const events = jsonLines(result.stdout)
+  const final = events.filter(event => event.type === 'result').pop()
+  const reply = typeof final?.result === 'string' ? final.result.trim() : ''
+  if (!final || final.is_error || !reply) throw new Error(`claude: ${(reply || final?.subtype || result.stderr || `exit ${result.code}`).slice(0, 300)}`)
+  const init = events.find(event => event.type === 'system' && event.subtype === 'init')
+  const toolCalls = events.filter(event => event.type === 'assistant')
+    .flatMap(event => event.message?.content ?? []).filter(block => block.type === 'tool_use')
+  return { text: reply, model: init?.model || Object.keys(final.modelUsage || {})[0] || null, toolCalls: toolCalls.length, tools: init?.tools ?? [], calls: toolCalls }
 }
 
 /** Codex يقرأ النتيجة النهائية من أحداث --json: آخر رسالة للوكيل، ومعرّف المحادثة. */
@@ -545,6 +614,7 @@ async function generate(input, { onStage = async () => {}, shouldStop = async ()
     let analysis = ''
     let promptEngine = null
     let useImages = []
+    let fabricImage
     const failures = []
     for (const name of engines.promptEngines) {
       await onStage('prompt', name)
@@ -553,6 +623,7 @@ async function generate(input, { onStage = async () => {}, shouldStop = async ()
         prompt = reply.prompt
         analysis = reply.analysis
         useImages = reply.useImages ?? []
+        fabricImage = reply.fabricImage
         promptEngine = name === 'claude' ? `claude:${reply.model || ENV.AI_BRIDGE_CLAUDE_MODEL || 'opus'}` : 'codex'
         if (name === 'claude') log('prompt model', reply.model || 'unknown')
         break
@@ -562,23 +633,31 @@ async function generate(input, { onStage = async () => {}, shouldStop = async ()
       }
     }
     if (!prompt) throw new Error(failures.join(' | ') || 'no prompt engine available')
-    if (promptOnly) return { prompt, analysis, promptEngine, imageEngine: null, imageFile: null }
+    // تصميم جديد: قواعد الرسم تتبع سطر «Train» في المواصفة (بلا ذيل / ذيل مطلوب)، وتُصحَّح داخل الوصف إن نسخ الكاتب النسخة الخطأ.
+    let strictRules = task.strictRules
+    let hasTrain = null
+    if (task.kind === 'design') {
+      const final = lib.finalizeDressPrompt(prompt)
+      prompt = final.prompt
+      strictRules = final.strictRules
+      hasTrain = final.hasTrain
+    }
+    // بلا صورة قماش: القماش في الصورة تقريبي (تُحمل العلامة في اسم ملف الصورة).
+    const approxFabric = lib.fabricIsApproximate(input, fabricImage)
+    if (promptOnly) return { prompt, analysis, promptEngine, imageEngine: null, imageFile: null, hasTrain, approxFabric }
     if (await shouldStop()) return null
     // الوصف والتحليل يُحفظان قبل الرسم، حتى يبقيا للتشخيص لو فشل الرسم.
     if (!imageEngines.length) throw new Error('no image engine available')
     // الصور التي طلبها الكاتب لمحرّك الرسم (مهم في «التوليد السريع»: صور القياسات والمكرر لا تُرسل ولا تُجمّع).
     // تحتفظ كل صورة برقمها الأصلي (Image N) لأن الوصف يشير إليها به. الرسمات تُرسل دائمًا.
-    const numbered = images.map((image, index) => ({ ...image, number: index + 1 }))
-    const keep = new Set(useImages)
-    const wanted = keep.size ? numbered.filter(image => keep.has(image.number) || /sketch/i.test(image.label)) : numbered
-    const chosen = wanted.length ? wanted : numbered
+    const chosen = lib.selectDrawImages(images, useImages)
     const chosenFiles = chosen.map(image => files[image.number - 1])
-    await onStage('image', imageEngines.join('+'), { prompt, analysis, promptEngine, useImages: chosen.map(image => image.number) })
+    await onStage('image', imageEngines.join('+'), { prompt, analysis, promptEngine, useImages: chosen.map(image => image.number), hasTrain, approxFabric })
     // الوصف نفسه لكل المحرّكات، والرسم كله في الوقت نفسه.
     const drawings = await Promise.all(imageEngines.map(async name => {
       const began = Date.now()
       try {
-        const image = await IMAGE_ENGINES[name](prompt, chosen, chosenFiles, dir, task.strictRules)
+        const image = await IMAGE_ENGINES[name](prompt, chosen, chosenFiles, dir, strictRules)
         return { engine: name, file: image.file, seconds: Math.round((Date.now() - began) / 1000) }
       } catch (error) {
         log('image engine failed', name, String(error?.message || error).slice(0, 300))
@@ -587,7 +666,7 @@ async function generate(input, { onStage = async () => {}, shouldStop = async ()
     }))
     const ok = drawings.filter(item => item.file)
     if (!ok.length) throw new Error(drawings.map(item => item.error).join(' | '))
-    return { prompt, analysis, promptEngine, imageEngine: ok[0].engine, imageFile: ok[0].file, drawings }
+    return { prompt, analysis, promptEngine, imageEngine: ok[0].engine, imageFile: ok[0].file, drawings, hasTrain, approxFabric }
   } finally {
     // الصور المرسومة تُحفظ في مجلدات كل أداة (~/.codex، ~/.grok، ~/.gemini)، لا في مجلد العمل.
     fs.rmSync(dir, { recursive: true, force: true })
@@ -603,6 +682,36 @@ function supabaseClient() {
   return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
 }
 
+/** مكتبة إشعارات الهاتف (من اعتماديات المشروع)؛ null إن لم تكن مثبتة. */
+function loadWebPush() {
+  try { return require('web-push') } catch { return null }
+}
+
+/** تجربة التقرير اليومي بلا كتابة في القاعدة ولا إشعار: يطبع الأرقام والملخص. */
+async function dailyReportRun() {
+  await detectEngines()
+  const reporter = await createDailyReporter({ root: ROOT, db: supabaseClient(), env: ENV, host: HOST, log, askOpus: textViaClaude, webpush: null })
+  const { facts, summary, model, note } = await reporter.build(reporter.lib.riyadhNow().date)
+  console.log(JSON.stringify(facts, null, 2))
+  console.log('\n— العنوان —\n' + reporter.lib.dailyReportHeadline(facts))
+  console.log('\n— الملخص —\n' + (summary ? `${summary}\n(${model})` : note))
+}
+
+/** تجربة محادثة المساعد بلا كتابة في القاعدة: يطبع الرد والأدوات المستعملة والاقتراحات. */
+async function assistantRun(question) {
+  await detectEngines()
+  const quiet = { from: () => ({ update: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }) }) }
+  const chat = await createAssistantChat({ root: ROOT, db: quiet, host: HOST, log, workDir: WORK_DIR, askAgent: async options => {
+    const reply = await agentViaClaude(options)
+    console.log('tools visible:', reply.tools.join(', ') || 'NONE')
+    for (const call of reply.calls) console.log('→', call.name, JSON.stringify(call.input).slice(0, 400))
+    return reply
+  } })
+  const reply = await chat.answer({ userName: 'تجربة', history: [], question })
+  console.log(`\n— الرد (${reply.model}) —\n${reply.text}`)
+  console.log('\n— الاقتراحات —\n' + (reply.proposals.length ? JSON.stringify(reply.proposals, null, 2) : 'لا شيء'))
+}
+
 async function heartbeat(db) {
   const { error } = await db.from('ai_bridge_status').upsert({
     id: 'main',
@@ -613,10 +722,11 @@ async function heartbeat(db) {
   if (error) log('heartbeat failed', error.message)
 }
 
-async function uploadImage(db, file) {
+/** suffix: معلومات الصورة داخل اسم ملفها (لحظة قراءة التصميم، وعلامة «بلا صورة قماش») — src/lib/dress-image-meta.ts. */
+async function uploadImage(db, file, suffix = '') {
   const jpeg = await sharp(file).flatten({ background: '#ffffff' }).jpeg({ quality: 90 }).toBuffer()
   const month = new Date().toISOString().slice(0, 7)
-  const { data, error } = await db.storage.from(BUCKET).upload(`ai-dress/${month}/${randomUUID()}.jpg`, jpeg, { contentType: 'image/jpeg', upsert: false })
+  const { data, error } = await db.storage.from(BUCKET).upload(`ai-dress/${month}/${randomUUID()}${suffix}.jpg`, jpeg, { contentType: 'image/jpeg', upsert: false })
   if (error || !data) throw new Error(`upload: ${error?.message}`)
   return db.storage.from(BUCKET).getPublicUrl(data.path).data.publicUrl
 }
@@ -640,6 +750,8 @@ async function processJob(db, job) {
         else if (extra?.prompt) {
           meta.analysis = extra.analysis || null
           meta.useImages = extra.useImages ?? null
+          meta.hasTrain = extra.hasTrain ?? null
+          meta.approxFabric = extra.approxFabric ?? false
           await update({ stage, prompt: extra.prompt, prompt_engine: extra.promptEngine, input_meta: meta })
         } else await update({ stage })
       },
@@ -652,9 +764,15 @@ async function processJob(db, job) {
     await update({ stage: 'upload' })
     // كل صورة ناجحة تُرفع وتُضاف إلى صور الطلب؛ الأولى هي الأساسية (تُقصّ إلى «التصميم النهائي»).
     meta.images = []
+    // اسم الملف يحمل لحظة قراءة التصميم (من جهاز الموظفة، وإلا وقت إنشاء المهمة) وعلامة «بلا صورة قماش».
+    // التعديل بالذكاء الاصطناعي: وقته هو وقت طلب التعديل، ويرث علامة القماش من صورته الأصلية.
+    const createdAt = Date.parse(job.created_at) || Date.now()
+    const suffix = lib.dressImageNameSuffix(lib.isDressEditInput(input)
+      ? { capturedAt: createdAt, approxFabric: lib.dressImageMeta(meta.sourceImage).approxFabric }
+      : { capturedAt: lib.validCapturedAt(input.capturedAt) ?? createdAt, approxFabric: result.approxFabric })
     for (const drawing of result.drawings) {
       if (!drawing.file) { meta.images.push({ engine: drawing.engine, error: drawing.error.slice(0, 300), seconds: drawing.seconds }); continue }
-      const url = await uploadImage(db, drawing.file)
+      const url = await uploadImage(db, drawing.file, suffix)
       meta.images.push({ engine: drawing.engine, url, seconds: drawing.seconds })
       if (job.order_id) {
         const { error } = await db.rpc('ai_dress_job_append_image', { p_order_id: job.order_id, p_url: url })
@@ -681,7 +799,7 @@ async function claimNext(db) {
   const { data: claimed } = await db.from('ai_dress_jobs')
     .update({ status: 'processing', started_at: new Date().toISOString(), bridge_host: HOST })
     .eq('id', next[0].id).eq('status', 'pending')
-    .select('id, order_id, input, input_meta')
+    .select('id, order_id, input, input_meta, created_at')
   return claimed?.[0] ?? null
 }
 
@@ -746,6 +864,36 @@ async function localRun(dir, { promptOnly = false, tag = '' } = {}) {
   log('local run done', `${Math.round((Date.now() - started) / 1000)}s`, result.promptEngine, dir)
 }
 
+/**
+ * تجربة الرسم وحده بوصف جاهز (بلا كاتب الوصف): <dir>/prompt.txt + الصور بأسماء «1-FRONT design sketch.jpg»، «2-…»
+ * (الرقم = Image N في الوصف) ⇒ <dir>/bridge-output-<engine>[-tag].jpg. يفيد في اختبار قواعد الرسم على وصف حقيقي سابق.
+ */
+async function drawRun(dir, { tag = '' } = {}) {
+  await detectEngines()
+  const { prompt, strictRules, hasTrain } = lib.finalizeDressPrompt(fs.readFileSync(path.join(dir, 'prompt.txt'), 'utf8').trim())
+  const names = fs.readdirSync(dir).filter(name => /^\d+-.+\.(jpe?g|png)$/i.test(name)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10))
+  const images = names.map(name => ({ number: parseInt(name, 10), label: name.replace(/^\d+-/, '').replace(/\.\w+$/, '') }))
+  const files = names.map(name => path.join(dir, name))
+  const work = path.join(WORK_DIR, randomUUID())
+  fs.mkdirSync(work, { recursive: true })
+  const suffix = tag ? `-${tag}` : ''
+  log('draw run', { hasTrain, images: images.map(image => `${image.number}:${image.label}`) })
+  try {
+    await Promise.all(imageEnginesFor(null).map(async name => {
+      const began = Date.now()
+      try {
+        const image = await IMAGE_ENGINES[name](prompt, images, files, work, strictRules)
+        await sharp(image.file).jpeg({ quality: 90 }).toFile(path.join(dir, `bridge-output-${name}${suffix}.jpg`))
+        log('draw run', name, 'ok', `${Math.round((Date.now() - began) / 1000)}s`)
+      } catch (error) {
+        log('draw run', name, 'failed:', String(error?.message || error).slice(0, 300))
+      }
+    }))
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true })
+  }
+}
+
 async function main() {
   if (!acquireLock()) {
     log('another bridge is already running; exiting')
@@ -765,6 +913,22 @@ async function main() {
   setInterval(() => { void heartbeat(db) }, HEARTBEAT_MS)
   setInterval(() => { void detectEngines() }, ENGINE_CHECK_MS)
 
+  // التقرير اليومي للمساعد: يبدأ من نفسه كل صباح (daily-report.mjs)، ولا يعتمد على محرّك الرسم.
+  let reporter = null
+  try {
+    reporter = await createDailyReporter({ root: ROOT, db, env: ENV, host: HOST, log, askOpus: textViaClaude, webpush: loadWebPush() })
+  } catch (error) {
+    log('daily report disabled', String(error?.message || error).slice(0, 300))
+  }
+
+  // محادثة المساعد (الزر العائم): رسائل المدير تُلتقط من assistant_messages (assistant-chat.mjs).
+  let assistant = null
+  try {
+    assistant = await createAssistantChat({ root: ROOT, db, host: HOST, log, workDir: WORK_DIR, askAgent: agentViaClaude })
+  } catch (error) {
+    log('assistant chat disabled', String(error?.message || error).slice(0, 300))
+  }
+
   // عدة مهام معًا (افتراضيًا 3): Opus وCodex ينتظران الشبكة أغلب الوقت، فالتوازي يختصر الانتظار.
   // لا يزيد حدود الاشتراكات؛ يصل إليها أسرع فقط. AI_BRIDGE_CONCURRENCY=1 يعيد الطابور التسلسلي.
   const concurrency = Math.max(1, Math.min(6, Number(ENV.AI_BRIDGE_CONCURRENCY) || 3))
@@ -782,7 +946,8 @@ async function main() {
       }
     }
     // التحديث ينتظر انتهاء المهام الجارية، ولا تُستلم مهام جديدة حتى يعيد run-bridge.cmd التشغيل.
-    if (restartPending && running.size === 0) process.exit(0)
+    if (restartPending && running.size === 0 && !reporter?.isBusy() && !assistant?.isBusy()) process.exit(0)
+    if (!restartPending) { void reporter?.tick(); void assistant?.tick() }
     try {
       if (!restartPending && engines.imageEngine && running.size < concurrency) {
         const job = await claimNext(db)
@@ -807,4 +972,10 @@ else if (args[0] === '--local') {
   const tagIndex = args.indexOf('--tag')
   await localRun(path.resolve(args[1] || '.'), { promptOnly: args.includes('--prompt-only'), tag: tagIndex > 0 ? args[tagIndex + 1] : '' })
 }
+else if (args[0] === '--draw') {
+  const tagIndex = args.indexOf('--tag')
+  await drawRun(path.resolve(args[1] || '.'), { tag: tagIndex > 0 ? args[tagIndex + 1] : '' })
+}
+else if (args[0] === '--daily-report') await dailyReportRun()
+else if (args[0] === '--assistant') await assistantRun(args.slice(1).join(' ') || 'كم طلبًا مفتوحًا الآن؟')
 else await main()

@@ -58,6 +58,7 @@ import DressImageGenerator from '@/components/DressImageGenerator'
 import FinalDesignEditor, { DesignLayer, DesignModeToggle, type FinalDesignEditorRef } from '@/components/FinalDesignEditor'
 import { hasFinalDesign, type DesignMode, type FinalDesignComment } from '@/lib/final-design'
 import { designImagesFromComments } from '@/lib/design-summary-images'
+import { latestDesignEdit } from '@/lib/dress-image-meta'
 import { Order } from '@/lib/services/order-service'
 import { generateAnnotationCompositeImage } from '@/lib/canvas-renderer'
 import { issueOrderPaymentReceipt } from '@/lib/services/order-payment-receipt'
@@ -67,6 +68,8 @@ import { computePaymentBreakdown } from '@/lib/payment-breakdown'
 const FORM_STORAGE_KEY = 'add-order-form-draft'
 const DESIGN_COMMENTS_STORAGE_KEY = 'add-order-design-comments-v1'
 const DESIGN_SUMMARY_STORAGE_KEY = 'add-order-design-summary-v1'
+/** ملخص التصميم يجب أن يتجاوز هذا العدد من الكلمات المنطوقة (لا يظهر للمستخدمة). */
+const MIN_DESIGN_SUMMARY_WORDS = 10
 const DESIGN_ACTIVE_VIEW_STORAGE_KEY = 'add-order-design-active-view'
 
 // نسبة ضريبة القيمة المضافة (15%)
@@ -595,13 +598,22 @@ function AddOrderContent() {
     formData.savedDesignComments
   ])
 
-  // ملخص التصميم إجباري فقط عند وجود تعليقات على التصميم (عدا الحجز المسبق).
+  // ملخص التصميم إجباري عند وجود تعليقات على التصميم أو تسجيل ملخص (عدا الحجز المسبق)،
+  // ويجب أن يتجاوز الكلام المنطوق فيه 10 كلمات حتى لا يكفي تسجيل فارغ.
+  // حد الكلمات سرّي: الرسالة لا تذكره (قرار المالك 2026-12-05).
   const requireDesignSummary = useCallback((): boolean => {
-    if (!hasDesignComments || formData.designSummaryNotes.length > 0) return true
-    setSaveError('يرجى إضافة ملخص للتصميم')
+    const notes = formData.designSummaryNotes
+    if (!hasDesignComments && notes.length === 0) return true
+    const words = notes.reduce((count, note) => {
+      if (note.transcription === '') return count // ملخص مُسح عمدًا
+      const text = (note.sourceTranscription || note.transcription || '').trim()
+      return count + text.split(/\s+/).filter(word => /[\p{L}\p{N}]/u.test(word)).length
+    }, 0)
+    if (words > MIN_DESIGN_SUMMARY_WORDS) return true
+    setSaveError('الرجاء تسجيل ملخص واضح للطلب حتى يتمكن الذكاء الاصطناعي من توليد صور واضحة وصحيحة للتصميم')
     summaryErrorPendingRef.current = true
     return false
-  }, [formData.designSummaryNotes.length, hasDesignComments])
+  }, [formData.designSummaryNotes, hasDesignComments])
 
   // منع الحفظ أثناء وجود تسجيل صوتي جارٍ أو تحويل صوت→نص لم يكتمل بعد.
   // الحفظ في هذه اللحظة يخزّن الملاحظة بدون نص (تظهر "جاري التحويل" للأبد في صفحة الطلب)
@@ -725,6 +737,13 @@ function AddOrderContent() {
   const [finalDesignVersion, setFinalDesignVersion] = useState(0)
   /** يزيد مع كل رفع لصور تصميم جديدة → «التوليد التلقائي» في DressImageGenerator. */
   const [designUploadSignal, setDesignUploadSignal] = useState(0)
+  // آخر خط أو تعليق على الرسمة أو تسجيل ملخص → تنبيه «تغيّر التصميم بعد توليد الصورة» في DressImageGenerator.
+  const designChangedAt = useMemo(() => latestDesignEdit({
+    comments: formData.savedDesignComments,
+    annotations: formData.imageAnnotations,
+    drawings: formData.imageDrawings,
+    notes: formData.designSummaryNotes,
+  }), [formData.savedDesignComments, formData.imageAnnotations, formData.imageDrawings, formData.designSummaryNotes])
   const showFinalDesign = designMode === 'final' && hasFinalDesign(formData.finalDesignComments)
 
   const handleDesignModeChange = useCallback(async (mode: DesignMode) => {
@@ -907,8 +926,9 @@ function AddOrderContent() {
 
     if (!requireBasicInformation()) return
 
-    if (!requireDesignSummary()) return
+    // التحويل إلى نص أولًا: عدّ كلمات الملخص يحتاج النص كاملًا.
     if (!requireTranscriptionDone()) return
+    if (!requireDesignSummary()) return
 
     isSubmittingRef.current = true
     setIsSubmitting(true)
@@ -1179,8 +1199,9 @@ function AddOrderContent() {
 
     if (!requireBasicInformation()) return
 
-    if (!requireDesignSummary()) return
+    // التحويل إلى نص أولًا: عدّ كلمات الملخص يحتاج النص كاملًا.
     if (!requireTranscriptionDone()) return
+    if (!requireDesignSummary()) return
 
     isSubmittingRef.current = true
     setIsSubmitting(true)
@@ -1490,8 +1511,9 @@ function AddOrderContent() {
 
     if (!requireBasicInformation()) return
 
-    if (!requireDesignSummary()) return
+    // التحويل إلى نص أولًا: عدّ كلمات الملخص يحتاج النص كاملًا.
     if (!requireTranscriptionDone()) return
+    if (!requireDesignSummary()) return
 
     isSubmittingRef.current = true
     setIsSubmitting(true)
@@ -1617,8 +1639,9 @@ function AddOrderContent() {
     e.preventDefault()
     if (isSubmittingRef.current) return
     if (!requireBasicInformation()) return
-    if (!requireDesignSummary()) return
+    // التحويل إلى نص أولًا: عدّ كلمات الملخص يحتاج النص كاملًا.
     if (!requireTranscriptionDone()) return
+    if (!requireDesignSummary()) return
     setTakenByAction('submit')
   }
 
@@ -2239,6 +2262,7 @@ function AddOrderContent() {
               className="bg-white/80 backdrop-blur-sm rounded-2xl p-8 border border-pink-100"
               photos={formData.images}
               autoGenerateSignal={designUploadSignal}
+              designChangedAt={designChangedAt}
               getDesignImages={getDesignImagesForSummary}
               summaryNotes={formData.designSummaryNotes}
               fabric={formData.fabric}

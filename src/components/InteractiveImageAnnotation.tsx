@@ -420,6 +420,9 @@ export interface SavedDesignComment {
   compositeImageHi?: string | null // نسخة هندية من الصورة المركّبة (النص بالهندية)
 }
 
+/** أقل مدة (بالثواني) لتسجيل ملخص التصميم قبل السماح بإيقافه. */
+const MIN_SUMMARY_RECORDING_SECONDS = 10
+
 export interface DesignSummaryNote {
   id: string
   data: string        // base64 audio
@@ -925,6 +928,8 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
   const designSummaryNotesRef = useRef<DesignSummaryNote[]>(designSummaryNotes)
   const summaryStartTimeRef = useRef<number>(0)
   const [isDesignSummaryRecording, setIsDesignSummaryRecording] = useState(false)
+  /** ضُغط «إيقاف» قبل الحد الأدنى لمدة تسجيل الملخص. */
+  const [summaryTooShortHint, setSummaryTooShortHint] = useState(false)
   // مرآة لحالة التسجيل النشط (تسجيل صوت جارٍ) لقراءتها عبر ref
   const recordingActiveRef = useRef(false)
   // الوقت الذي بدأ عنده تحويل الصوت→نص (null عند عدم وجود تحويل جارٍ).
@@ -3522,8 +3527,20 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
     }
   }
 
+  // إيقاف تسجيل ملخص التصميم: لا يُسمح قبل مرور MIN_SUMMARY_RECORDING_SECONDS من التسجيل الفعلي
+  // (قرار المالك 2026-12-05) حتى لا يكفي تسجيل وإيقاف بلا شرح.
+  const stopDesignSummaryRecording = () => {
+    if (isRecordingActive && recordingTime < MIN_SUMMARY_RECORDING_SECONDS) {
+      setSummaryTooShortHint(true)
+      return
+    }
+    setSummaryTooShortHint(false)
+    stopRecording()
+  }
+
   // بدء تسجيل ملخص التصميم
   const startDesignSummaryRecording = async () => {
+    setSummaryTooShortHint(false)
     summaryStartTimeRef.current = Date.now()
     setIsDesignSummaryRecording(true)
     await startRecording('__design_summary__')
@@ -4329,7 +4346,7 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
 
                 <motion.button
                   type="button"
-                  onClick={isDesignSummaryRecording ? stopRecording : startDesignSummaryRecording}
+                  onClick={isDesignSummaryRecording ? stopDesignSummaryRecording : startDesignSummaryRecording}
                   disabled={disabled || (isRecordingActive && !isDesignSummaryRecording)}
                   animate={highlightSummaryButton && !isDesignSummaryRecording
                     ? { scale: [1, 1.15, 1] }
@@ -4382,6 +4399,11 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
                         </p>
                       ) : (
                         <p className="text-xs text-gray-400 italic">جاري الاستماع...</p>
+                      )}
+                      {isRecordingActive && recordingTime < MIN_SUMMARY_RECORDING_SECONDS && (
+                        <p className={`mt-2 text-xs leading-relaxed text-right ${summaryTooShortHint ? 'font-bold text-red-600' : 'text-gray-500'}`}>
+                          {`تابعي شرح التصميم بوضوح… يمكن الإيقاف بعد ${MIN_SUMMARY_RECORDING_SECONDS - recordingTime} ث`}
+                        </p>
                       )}
                     </motion.div>
                   )}

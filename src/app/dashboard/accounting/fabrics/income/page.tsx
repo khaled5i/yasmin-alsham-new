@@ -46,7 +46,6 @@ import {
   getFabricCustomerSourceLabel,
   type FabricCustomerSourceKey,
 } from '@/lib/fabric-customer-source'
-import { FABRIC_SELLERS } from '@/lib/fabric-sellers'
 import { reserveWhatsAppWindow } from '@/utils/whatsapp'
 import toast from 'react-hot-toast'
 import AlostazInvoicePdfButton from '@/components/AlostazInvoicePdfButton'
@@ -324,8 +323,6 @@ function FabricsIncomeContent() {
   const [mixedCashAmount, setMixedCashAmount] = useState('')
   const [customerSource, setCustomerSource] = useState<FabricCustomerSourceKey | ''>('')
   const [otherSourceText, setOtherSourceText] = useState('')
-  // البائع (عدنان / مهيب) — إجباري
-  const [sellerName, setSellerName] = useState('')
   const [fabricImages, setFabricImages] = useState<string[]>([])
   // اسم العميل ورقم هاتفه (اختياريان — لا يمنعان حفظ المبيعة)
   const [buyerName, setBuyerName] = useState('')
@@ -556,7 +553,6 @@ function FabricsIncomeContent() {
     setMixedCashAmount('')
     setCustomerSource('')
     setOtherSourceText('')
-    setSellerName('')
     setFabricImages([])
     setBuyerName('')
     setBuyerPhone('')
@@ -844,10 +840,6 @@ function FabricsIncomeContent() {
         return
       }
     }
-    if (!sellerName) {
-      alert('يرجى اختيار اسم البائع')
-      return
-    }
     if (!customerSource) {
       alert('يرجى اختيار مصدر الزبونة')
       return
@@ -884,7 +876,6 @@ function FabricsIncomeContent() {
       network_amount: isMixedPayment ? mixedNetworkValue : null,
       cash_amount: isMixedPayment ? mixedCashValue : null,
       customer_source: resolvedSource,
-      seller_name: sellerName,
       fabric_images: showFabricImages ? fabricImages : [],
       buyer_name: buyerName.trim() || null,
       buyer_phone: buyerPhone.trim() || null,
@@ -1102,8 +1093,6 @@ function FabricsIncomeContent() {
     const savedSourceKey = classifyFabricCustomerSource(item.customer_source)
     setCustomerSource(savedSourceKey ?? '')
     setOtherSourceText(savedSourceKey === 'other' ? item.customer_source ?? '' : '')
-    // السجلات القديمة بلا بائع: يبقى فارغاً فيُطلب اختياره عند الحفظ
-    setSellerName(item.seller_name ?? '')
     setShowModal(true)
   }
 
@@ -1603,12 +1592,6 @@ function FabricsIncomeContent() {
                         {item.customer_source && (
                           <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 font-medium">
                             {item.customer_source}
-                          </span>
-                        )}
-                        {item.seller_name && (
-                          <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 font-medium">
-                            <UserRound className="w-3 h-3" />
-                            البائع: {item.seller_name}
                           </span>
                         )}
                         {item.buyer_phone && (
@@ -2222,33 +2205,6 @@ function FabricsIncomeContent() {
                             </p>
                           </div>
                         )}
-                      </div>
-
-                      {/* البائع — إجباري */}
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">البائع *</label>
-                        <div className="grid grid-cols-2 gap-2">
-                          {FABRIC_SELLERS.map((name) => (
-                            <label
-                              key={name}
-                              className={`flex items-center justify-center gap-2 px-3 py-2.5 text-sm border rounded-xl cursor-pointer transition-colors ${
-                                sellerName === name
-                                  ? 'border-emerald-500 bg-emerald-50 text-emerald-700 font-medium'
-                                  : 'border-gray-200 hover:bg-gray-50'
-                              }`}
-                            >
-                              <input
-                                type="radio"
-                                name="sellerName"
-                                value={name}
-                                checked={sellerName === name}
-                                onChange={() => setSellerName(name)}
-                                className="accent-emerald-600"
-                              />
-                              <span>{name}</span>
-                            </label>
-                          ))}
-                        </div>
                       </div>
 
                       {/* مصدر الزبونة */}

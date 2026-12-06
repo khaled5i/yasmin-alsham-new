@@ -110,7 +110,9 @@ export async function POST(request: NextRequest) {
         )
         const transcriptData = await transcriptRes.json() as { text?: string }
         const text = (transcriptData.text || '').trim()
-        const transcript = formData.get('purpose') === 'design-summary' ? text : formatWorkshopInstructions(text)
+        // ملخص التصميم وسؤال المساعد الذكي: النص كما قيل، بلا تنسيق تعليمات الورشة.
+        const purpose = formData.get('purpose')
+        const transcript = purpose === 'design-summary' || purpose === 'assistant' ? text : formatWorkshopInstructions(text)
         return NextResponse.json({ text: transcript, success: true })
       }
 
