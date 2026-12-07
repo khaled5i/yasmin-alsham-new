@@ -31,6 +31,9 @@ const isDev = process.env.NODE_ENV === 'development'
  */
 const ORDER_LIST_COLUMNS = [
   'id',
+  // سلة المحذوفات (migration 20261207091350)
+  'deleted_at',
+  'deleted_by_name',
   'order_number',
   'user_id',
   'worker_id',
@@ -207,6 +210,10 @@ const DEFAULT_PAGE_SIZE = 50
 
 export interface Order {
   id: string
+  /** وقت نقل الطلب لسلة المحذوفات؛ null = طلب ظاهر (migration 20261207091350) */
+  deleted_at?: string | null
+  deleted_by?: string | null
+  deleted_by_name?: string | null
   order_number: string
   user_id?: string | null
   worker_id?: string | null
@@ -905,6 +912,7 @@ export const orderService = {
     deliveryPending?: boolean  // إشعارات التسليم: طلب سُلِّم حديثاً ولم يُخفِه المدير (migration 71)
     orderBy?: string       // column to order by (default: 'created_at')
     orderAscending?: boolean  // sort direction (default: false = descending)
+    trash?: boolean  // true = طلبات سلة المحذوفات فقط؛ غير ذلك تُستبعد المحذوفة دائماً
   }): Promise<{ data: Order[]; error: string | null; total?: number }> {
     if (!isSupabaseConfigured()) {
       return { data: [], error: 'Supabase is not configured.' }
@@ -921,6 +929,11 @@ export const orderService = {
         .from('orders')
         .select(selectColumns, { count: 'exact' })
         .order(filters?.orderBy || 'created_at', { ascending: filters?.orderAscending ?? false, nullsFirst: false })
+
+      // سلة المحذوفات: الطلب المحذوف لا يظهر إلا في صفحة السلة
+      query = filters?.trash
+        ? query.not('deleted_at', 'is', null)
+        : query.is('deleted_at', null)
 
       // تطبيق الفلاتر
       if (filters?.status) {
@@ -1407,6 +1420,7 @@ export const orderService = {
         .from('orders')
         .select('*')
         .eq('order_number', orderNumber)
+        .is('deleted_at', null)
         .maybeSingle()
 
       if (error) {
@@ -1438,6 +1452,7 @@ export const orderService = {
         .from('orders')
         .select(ORDER_LIST_COLUMNS)
         .eq('client_phone', phoneNumber)
+        .is('deleted_at', null)
         .order('created_at', { ascending: false })
 
       if (error) {
@@ -1603,7 +1618,9 @@ export const orderService = {
   },
 
   /**
-   * حذف طلب (Admin فقط)
+   * حذف نهائي — فقط لطلب موجود في سلة المحذوفات (صفحة السلة).
+   * أي حذف آخر يمرّ عبر moveToTrash. القاعدة تفرض ذلك أيضاً
+   * (سياسة RESTRICTIVE في migration 20261207160100).
    */
   async delete(id: string): Promise<{ error: string | null }> {
     if (!isSupabaseConfigured()) {
@@ -1616,14 +1633,20 @@ export const orderService = {
 
       if (isDev) console.log('🗑️ Deleting order:', id)
 
-      const { error } = await supabase
+      const { data: deletedRows, error } = await supabase
         .from('orders')
         .delete()
         .eq('id', id)
+        .not('deleted_at', 'is', null)
+        .select('id')
 
       if (error) {
         if (isDev) console.error('❌ Supabase error deleting order:', error.message)
         throw error
+      }
+      // RLS/الشرط قد يمنع الحذف دون خطأ → 0 صفوف
+      if (!deletedRows || deletedRows.length === 0) {
+        return { error: 'ما انحذف الطلب: لازم يكون بسلة المحذوفات وعندك صلاحية الحذف' }
       }
 
       if (isDev) console.log('✅ Order deleted successfully')
@@ -1631,6 +1654,37 @@ export const orderService = {
     } catch (error: any) {
       console.error('❌ Error in delete order:', error.message)
       return { error: error.message || error.hint || 'خطأ في حذف الطلب' }
+    }
+  },
+
+  /**
+   * نقل طلب إلى سلة المحذوفات (لا يُمسح من القاعدة).
+   * الشروط تُفحص في القاعدة (trash_order): فات موعد التسليم، لا خياط ولا قصاص ولا تعديلات.
+   */
+  async moveToTrash(id: string): Promise<{ error: string | null }> {
+    if (!isSupabaseConfigured()) return { error: 'Supabase is not configured.' }
+    try {
+      await ensureValidSession()
+      const { error } = await supabase.rpc('trash_order', { p_order_id: id })
+      if (error) throw error
+      return { error: null }
+    } catch (error: any) {
+      console.error('❌ Error moving order to trash:', error?.message)
+      return { error: error?.message || 'خطأ في نقل الطلب لسلة المحذوفات' }
+    }
+  },
+
+  /** استرجاع طلب من سلة المحذوفات */
+  async restoreFromTrash(id: string): Promise<{ error: string | null }> {
+    if (!isSupabaseConfigured()) return { error: 'Supabase is not configured.' }
+    try {
+      await ensureValidSession()
+      const { error } = await supabase.rpc('restore_order', { p_order_id: id })
+      if (error) throw error
+      return { error: null }
+    } catch (error: any) {
+      console.error('❌ Error restoring order:', error?.message)
+      return { error: error?.message || 'خطأ في استرجاع الطلب' }
     }
   },
 
@@ -1664,6 +1718,7 @@ export const orderService = {
       let query = supabase
         .from('orders')
         .select(useCustomerDueDate ? 'due_date, customer_due_date' : 'due_date')
+        .is('deleted_at', null)
         .not('status', 'eq', 'cancelled')
         .not('status', 'eq', 'delivered')
 
@@ -1719,6 +1774,7 @@ export const orderService = {
         .select('order_received_date, created_at')
         .gte('order_received_date', startDate)
         .lte('order_received_date', endDate)
+        .is('deleted_at', null)
         .not('status', 'eq', 'cancelled')
         .not('status', 'eq', 'delivered')
 
@@ -1755,6 +1811,7 @@ export const orderService = {
         .select('proof_delivery_date')
         .gte('proof_delivery_date', startDate)
         .lte('proof_delivery_date', endDate)
+        .is('deleted_at', null)
         .not('status', 'eq', 'cancelled')
         .not('status', 'eq', 'delivered')
         .not('proof_delivery_date', 'is', null)
@@ -1791,6 +1848,7 @@ export const orderService = {
         .from('orders')
         .select(ORDER_LIST_COLUMNS)
         .not('measurements->cartoon_image', 'is', null)
+        .is('deleted_at', null)
         .order('updated_at', { ascending: false })
         .limit(100)
 

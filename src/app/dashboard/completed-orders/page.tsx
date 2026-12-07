@@ -51,11 +51,11 @@ import {
 import { useAppResume } from '@/hooks/useAppResume'
 import { orderService } from '@/lib/services/order-service'
 import OrderModal from '@/components/OrderModal'
-import DeleteOrderModal from '@/components/DeleteOrderModal'
 import VoiceNotes from '@/components/VoiceNotes'
 import { sendReadyForPickupWhatsApp, sendDeliveredWhatsApp } from '@/utils/whatsapp'
 import { formatGregorianDate, shiftDate } from '@/lib/date-utils'
 import toast from 'react-hot-toast'
+import { DeletedOrdersSearchHint, TrashOrderConfirmModal } from '@/components/OrderTrash'
 
 const PAGE_SIZE = 50
 
@@ -640,6 +640,9 @@ export default function CompletedOrdersPage() {
           </div>
 
           {/* زر إعادة تعيين الفلاتر */}
+          {/* طلبات في سلة المحذوفات تطابق البحث */}
+          {searchTerm.trim() && <DeletedOrdersSearchHint search={searchTerm} className="mt-3" />}
+
           {(searchTerm || dateFilter || reviewFilter !== 'all' || workerFilter) && (
             <div className="mt-3 flex justify-between items-center">
               <div className="text-xs sm:text-sm text-gray-600">
@@ -978,15 +981,11 @@ export default function CompletedOrdersPage() {
         }}
       />
 
-      <DeleteOrderModal
-        isOpen={deleteModalOpen}
+      {/* الحذف ينقل الطلب لسلة المحذوفات؛ الحذف النهائي من داخل السلة فقط */}
+      <TrashOrderConfirmModal
+        order={deleteModalOpen ? orderToDelete : null}
         onClose={closeDeleteModal}
         onConfirm={confirmDeleteOrder}
-        orderInfo={{
-          id: orderToDelete?.order_number || orderToDelete?.id || '',
-          clientName: orderToDelete?.client_name || '',
-          description: orderToDelete?.description || ''
-        }}
       />
 
       {/* رسالة نجاح التسليم */}

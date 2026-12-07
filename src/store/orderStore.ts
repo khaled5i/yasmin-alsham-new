@@ -78,6 +78,8 @@ interface OrderState {
   createOrder: (orderData: CreateOrderData) => Promise<{ success: boolean; data?: Order; error?: string }>
   updateOrder: (id: string, updates: UpdateOrderData) => Promise<{ success: boolean; data?: Order; error?: string }>
   deleteOrder: (id: string) => Promise<{ success: boolean; error?: string }>
+  /** نقل الطلب لسلة المحذوفات (يبقى في القاعدة ويُسترجع) */
+  trashOrder: (id: string) => Promise<{ success: boolean; error?: string }>
 
   // عمليات خاصة بالعمال
   startOrderWork: (orderId: string) => Promise<{ success: boolean; error?: string }>
@@ -404,7 +406,8 @@ export const useOrderStore = create<OrderState>((set, get) => ({
   },
 
   // ============================================================================
-  // حذف طلب
+  // حذف طلب = نقله لسلة المحذوفات (migration 20261207091350)
+  // الحذف النهائي يتم فقط من صفحة سلة المحذوفات عبر orderService.delete
   // ============================================================================
   deleteOrder: async (id) => {
     set({ isLoading: true, error: null })
@@ -412,7 +415,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     try {
       if (isDev) console.log('🗑️ Deleting order:', id)
 
-      const result = await orderService.delete(id)
+      const result = await orderService.moveToTrash(id)
 
       if (result.error) {
         set({ error: result.error, isLoading: false })
@@ -437,6 +440,11 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       return { success: false, error: errorMessage }
     }
   },
+
+  // ============================================================================
+  // نقل طلب إلى سلة المحذوفات
+  // ============================================================================
+  trashOrder: async (id) => get().deleteOrder(id),
 
   // ============================================================================
   // بدء العمل في الطلب (للعمال)

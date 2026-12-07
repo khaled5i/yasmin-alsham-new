@@ -50,7 +50,7 @@ import {
   RotateCcw,
 } from 'lucide-react'
 import OrderModal from '@/components/OrderModal'
-import DeleteOrderModal from '@/components/DeleteOrderModal'
+import { TrashOrderConfirmModal } from '@/components/OrderTrash'
 import VoiceNotes from '@/components/VoiceNotes'
 import { sendReadyForPickupWhatsApp, sendDeliveredWhatsApp } from '@/utils/whatsapp'
 import { formatGregorianDate } from '@/lib/date-utils'
@@ -889,15 +889,11 @@ export default function WorkerCompletedOrdersPage() {
         layout="modern"
       />
 
-      <DeleteOrderModal
-        isOpen={deleteModalOpen}
+      {/* الحذف ينقل الطلب لسلة المحذوفات؛ الحذف النهائي من داخل السلة فقط */}
+      <TrashOrderConfirmModal
+        order={deleteModalOpen ? orderToDelete : null}
         onClose={closeDeleteModal}
         onConfirm={confirmDeleteOrder}
-        orderInfo={{
-          id: orderToDelete?.order_number || orderToDelete?.id || '',
-          clientName: orderToDelete?.client_name || '',
-          description: orderToDelete?.description || ''
-        }}
       />
 
       {/* رسالة نجاح التسليم */}

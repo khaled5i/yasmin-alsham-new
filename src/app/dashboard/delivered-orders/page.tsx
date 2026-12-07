@@ -30,7 +30,6 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { formatGregorianDate } from '@/lib/date-utils'
 import { useAppResume } from '@/hooks/useAppResume'
 import OrderModal from '@/components/OrderModal'
-import DeleteOrderModal from '@/components/DeleteOrderModal'
 import DirectPrinterSetup from '@/components/DirectPrinterSetup'
 import {
   fetchAlostazPrintableInvoice,
@@ -47,6 +46,7 @@ import { dispatchTailoringReceiptPrint } from '@/lib/services/tailoring-receipt-
 import type { Order } from '@/lib/services/order-service'
 import { isAlostazDeliverySyncEligible } from '@/lib/alostaz-delivery-eligibility'
 import { sendDeliveredWhatsApp } from '@/utils/whatsapp'
+import { DeletedOrdersSearchHint, TrashOrderConfirmModal } from '@/components/OrderTrash'
 
 const PAGE_SIZE = 50
 
@@ -381,7 +381,9 @@ export default function DeliveredOrdersPage() {
     if (orderToDelete) {
       const result = await deleteOrder(orderToDelete.id)
       if (result.success) {
-        // simple success handling, maybe toast later if added
+        toast.success('انحذف الطلب وصار بسلة المحذوفات', { icon: '🗑️' })
+      } else {
+        toast.error(result.error || 'ما قدرنا نحذف الطلب', { icon: '✗' })
       }
       setDeleteModalOpen(false)
       setOrderToDelete(null)
@@ -475,6 +477,9 @@ export default function DeliveredOrdersPage() {
               <Calendar className="absolute left-2 sm:left-3 top-1/2 transform -translate-y-1/2 w-3 h-3 sm:w-4 sm:h-4 text-gray-400 pointer-events-none" />
             </div>
           </div>
+
+          {/* طلبات في سلة المحذوفات تطابق البحث */}
+          {searchTerm.trim() && <DeletedOrdersSearchHint search={searchTerm} className="mt-3" />}
 
           {/* زر إعادة تعيين الفلاتر */}
           {(searchTerm || dateFilter) && (
@@ -805,15 +810,11 @@ export default function DeliveredOrdersPage() {
       />
 
       {/* مودال الحذف الموحد */}
-      <DeleteOrderModal
-        isOpen={deleteModalOpen}
+      {/* الحذف ينقل الطلب لسلة المحذوفات؛ الحذف النهائي من داخل السلة فقط */}
+      <TrashOrderConfirmModal
+        order={deleteModalOpen ? orderToDelete : null}
         onClose={closeDeleteModal}
         onConfirm={confirmDeleteOrder}
-        orderInfo={{
-          id: orderToDelete?.order_number || orderToDelete?.id || '',
-          clientName: orderToDelete?.client_name || '',
-          description: orderToDelete?.description || ''
-        }}
       />
 
       {/* Lightbox لعرض الصور بالحجم الكامل */}

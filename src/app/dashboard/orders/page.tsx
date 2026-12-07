@@ -18,7 +18,7 @@ import { openWhatsApp, sendReadyForPickupWhatsApp, sendDeliveredWhatsApp } from 
 import OrderModal from '@/components/OrderModal'
 import EditOrderModal from '@/components/EditOrderModal'
 import CompletedWorkUpload from '@/components/CompletedWorkUpload'
-import DeleteOrderModal from '@/components/DeleteOrderModal'
+import { TrashOrderConfirmModal, DeletedOrdersSearchHint } from '@/components/OrderTrash'
 import MeasurementsModal from '@/components/MeasurementsModal'
 import NumericInput from '@/components/NumericInput'
 import OrderDateFilterPicker from '@/components/OrderDateFilterPicker'
@@ -78,6 +78,7 @@ function OrdersPageInner() {
     loadMoreOrders,
     updateOrder,
     deleteOrder,
+    trashOrder,
     startOrderWork,
     completeOrder,
     isLoading: ordersLoading,
@@ -257,6 +258,8 @@ function OrdersPageInner() {
   // حالات modal حذف الطلب
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
   const [orderToDelete, setOrderToDelete] = useState<any>(null)
+  // سلة المحذوفات: الحذف ينقل الطلب للسلة
+  const [orderToTrash, setOrderToTrash] = useState<any>(null)
 
   // حالات modal المقاسات
   const [showMeasurementsModal, setShowMeasurementsModal] = useState(false)
@@ -646,9 +649,12 @@ function OrdersPageInner() {
   const confirmDeleteOrder = async () => {
     if (orderToDelete) {
       console.log('🗑️ Deleting order:', orderToDelete.id)
-      const result = await deleteOrder(orderToDelete.id)
+      const deletedId = orderToDelete.id
+      const result = await deleteOrder(deletedId)
 
       if (result.success) {
+        setSearchResults(prev => prev ? prev.filter((o: any) => o.id !== deletedId) : prev)
+        setDateFilterResults(prev => prev ? prev.filter((o: any) => o.id !== deletedId) : prev)
         toast.success(t('order_deleted_success') || 'تم حذف الطلب بنجاح', {
           icon: '✓',
         })
@@ -660,6 +666,21 @@ function OrdersPageInner() {
 
       setDeleteModalOpen(false)
       setOrderToDelete(null)
+    }
+  }
+
+  // تأكيد نقل الطلب لسلة المحذوفات
+  const confirmTrashOrder = async () => {
+    if (!orderToTrash) return
+    const id = orderToTrash.id
+    const result = await trashOrder(id)
+    if (result.success) {
+      setSearchResults(prev => prev ? prev.filter((o: any) => o.id !== id) : prev)
+      setDateFilterResults(prev => prev ? prev.filter((o: any) => o.id !== id) : prev)
+      toast.success('انحذف الطلب وصار بسلة المحذوفات', { icon: '🗑️' })
+      setOrderToTrash(null)
+    } else {
+      toast.error(result.error || 'ما قدرنا نحذف الطلب', { icon: '✗' })
     }
   }
 
@@ -1251,6 +1272,15 @@ function OrdersPageInner() {
           </div>
 
           <div className="flex items-center gap-3">
+            {isManagerView && can('orders.delete') && (
+              <Link
+                href="/dashboard/orders/trash"
+                className="inline-flex items-center justify-center gap-2 px-4 py-3 bg-red-50 hover:bg-red-100 text-red-700 rounded-xl font-medium transition-colors"
+              >
+                <Trash2 className="w-5 h-5" />
+                <span>سلة المحذوفات</span>
+              </Link>
+            )}
             {isManagerView && can('orders.create') && (
               <>
                 <Link
@@ -1341,6 +1371,9 @@ function OrdersPageInner() {
             </div>
           </div>
         </motion.div>
+
+        {/* طلبات محذوفة تطابق البحث — تظهر فقط هنا بشارة «محذوف» */}
+        {searchTerm.trim() && <DeletedOrdersSearchHint search={searchTerm} className="mb-6" />}
 
         {/* قائمة الطلبات */}
         <motion.div
@@ -1896,9 +1929,9 @@ function OrdersPageInner() {
                                     <Truck className="w-5 h-5" />
                                   </button>}
                                   {can('orders.delete') && <button
-                                    onClick={(e) => { e.stopPropagation(); handleDeleteOrder(order) }}
+                                    onClick={(e) => { e.stopPropagation(); setOrderToTrash(order) }}
                                     className="flex items-center justify-center p-2.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors border border-gray-200 hover:border-red-200"
-                                    title={t('delete') || 'حذف'}
+                                    title="حذف (لسلة المحذوفات)"
                                   >
                                     <Trash2 className="w-5 h-5" />
                                   </button>}
@@ -2118,11 +2151,17 @@ function OrdersPageInner() {
           </div>
         )}
 
-        <DeleteOrderModal
-          isOpen={deleteModalOpen}
+        <TrashOrderConfirmModal
+          order={orderToTrash}
+          onClose={() => setOrderToTrash(null)}
+          onConfirm={confirmTrashOrder}
+        />
+
+        {/* حذف الطلبات المكتملة/المسلَّمة من نتائج البحث → سلة المحذوفات أيضاً */}
+        <TrashOrderConfirmModal
+          order={deleteModalOpen ? orderToDelete : null}
           onClose={closeDeleteModal}
           onConfirm={confirmDeleteOrder}
-          orderInfo={orderToDelete}
         />
 
         {/* تحذير الدفعة المتبقية عند تسليم الطلبات المكتملة من نتائج البحث */}

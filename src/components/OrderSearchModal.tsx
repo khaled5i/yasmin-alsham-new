@@ -13,6 +13,7 @@ import {
   todayDateKey,
 } from '@/components/alterations/alteration-ui'
 import { extractDateKey } from '@/lib/date-utils'
+import { DeletedOrdersSearchHint } from '@/components/OrderTrash'
 
 interface OrderSearchModalProps {
   isOpen: boolean
@@ -131,6 +132,8 @@ export default function OrderSearchModal({
             </button>
           ) : null}
         </div>
+        {/* طلبات في سلة المحذوفات تطابق البحث */}
+        {searchTerm.trim() && <DeletedOrdersSearchHint search={searchTerm} className="mt-2" />}
         {!isSearching && searchResults.length > 0 ? (
           <p className="mt-2 text-xs text-slate-500">
             {searchResults.length > MAX_VISIBLE_RESULTS

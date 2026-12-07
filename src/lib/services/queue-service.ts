@@ -179,6 +179,7 @@ export const queueService = {
       .from('orders')
       .select('id, order_number, client_name, client_phone, status, due_date')
       .eq('client_phone', phone)
+      .is('deleted_at', null)
       .in('status', ['pending', 'in_progress', 'completed'])
       .order('created_at', { ascending: false })
       .limit(5)
@@ -212,6 +213,7 @@ export const queueService = {
       .select('due_date')
       .gte('due_date', fromStr)
       .lte('due_date', untilStr)
+      .is('deleted_at', null)
       .in('status', ['pending', 'in_progress'])
 
     // Count orders per due_date
