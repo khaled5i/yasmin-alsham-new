@@ -253,6 +253,17 @@ export interface CreateCashBoxWorkerAdvanceInput {
   /** معرّف ثابت للطلب يجعل إعادة المحاولة آمنة */
   requestId: string
   note?: string
+  /** الشهر الذي تنحسب عليه السلفة: 'current' (افتراضي) أو 'previous' (يُختار عندما يكون راتب الشهر الماضي غير مسدد) */
+  payrollMonth?: 'current' | 'previous'
+}
+
+/** متبقي راتب الشهر الماضي لعامل — للتحذير قبل تسجيل سلفة على الشهر الحالي */
+export interface PreviousMonthPayrollBalance {
+  year: number
+  month: number
+  exists: boolean
+  remainingDue: number
+  isLocked: boolean
 }
 
 export interface CreateCashBoxWorkerAdvanceResult extends CreateCashBoxWithdrawalResult {

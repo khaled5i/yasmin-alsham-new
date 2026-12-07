@@ -4,8 +4,9 @@ import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent,
 import dynamic from 'next/dynamic'
 import { usePathname, useRouter } from 'next/navigation'
 import {
-  AlertCircle, AlertTriangle, CalendarClock, Check, CheckCircle2, ClipboardCheck, ExternalLink, Info, Loader2, MessageCircle, Mic, NotebookPen,
-  Plus, Ruler, Scissors, Send, Sparkles, Square, TrendingUp, Trash2, UserRound, Wallet, Wand2, X, XCircle, Zap,
+  AlertCircle, AlertTriangle, BarChart3, CalendarClock, Check, CheckCircle2, ClipboardCheck, ExternalLink, History, Info, Loader2, MessageCircle, Mic,
+  MoreHorizontal, NotebookPen, Pencil, Phone, Pin, PinOff, Plus, Ruler, Scissors, Search, Send, Sparkles, Square, TrendingUp, Trash2, Undo2, UserRound,
+  Wallet, Wand2, X, XCircle, Zap,
   type LucideIcon,
 } from 'lucide-react'
 import { useAuthStore } from '@/store/authStore'
@@ -18,9 +19,11 @@ import type { AssistantBriefingItem } from '@/lib/assistant/tools'
 import { screenLabel, type AssistantScreenCommand } from '@/lib/assistant/screen'
 import { pageSuggestions, type AssistantSuggestion, type SuggestionIcon, type SuggestionsFocus } from '@/lib/assistant/suggestions'
 import {
+  ASSISTANT_CONVERSATION_TITLE_MAX,
   ASSISTANT_MAX_MESSAGE_LENGTH,
   ASSISTANT_NOTE_MAX_LENGTH,
   canUseAssistant,
+  type AssistantConversationView,
   type AssistantActionView,
   type AssistantMessageView,
   type AssistantOrderLink,
@@ -47,6 +50,8 @@ const OrderModal = dynamic(() => import('@/components/OrderModal'), { ssr: false
  * النافذة تملأ الشاشة وتُفتح فورًا، ?order=<id> يفتح طلبًا (زر «افتح طلبها» عند رنين الزبونة)، ?conversation=<id>
  * يفتح محادثة مكالمة، «إغلاق» يرجع للفقاعة، والتطبيق يُربط بالحساب مرة (/api/assistant/device-link/).
  * أرقام الطلبات في الرد روابط تفتح نافذة الطلب؛ «ملاحظاتي» تعرض ملاحظات المدير الدائمة (/api/assistant/notes/).
+ * «المحادثات» (زر الساعة): سجل المحادثات السابقة مع بحث وتسمية وتثبيت وحذف (/api/assistant/conversations/)؛
+ * فتح محادثة قديمة يكمّلها، والحذف يخفيها من السجل فقط.
  */
 
 interface LiveVoice {
@@ -78,7 +83,28 @@ interface ChatPayload {
   error?: string
 }
 
-const POLL_MS = 2500
+const POLL_MS = 1500
+/**
+ * آخر محادثة محفوظة على الجهاز لتظهر فورًا عند فتح المساعد، ثم تُحدَّث من الخادم بصمت.
+ * لصاحب الحساب فقط (userId داخلها)، وتُمسح عند تسجيل الخروج (authStore.signOut).
+ */
+const ASSISTANT_CACHE_KEY = 'yasmin-assistant-last-v1'
+const CACHE_MESSAGES = 40
+interface CachedChat { userId: string; conversationId: string; messages: AssistantMessageView[] }
+function readCachedChat(userId: string): CachedChat | null {
+  try {
+    const value = JSON.parse(localStorage.getItem(ASSISTANT_CACHE_KEY) ?? 'null') as CachedChat | null
+    return value?.userId === userId && typeof value.conversationId === 'string' && Array.isArray(value.messages) ? value : null
+  } catch { return null }
+}
+function writeCachedChat(userId: string, conversationId: string | null, messages: AssistantMessageView[]) {
+  try {
+    if (!conversationId || !messages.length) { localStorage.removeItem(ASSISTANT_CACHE_KEY); return }
+    // ما زال قيد الرد ⇒ لا يُخزَّن نص جارٍ أو حالة مؤقتة كأنها نهائية؛ يكفي ما قبله.
+    const settled = messages.filter(message => message.status !== 'pending' && message.status !== 'processing')
+    localStorage.setItem(ASSISTANT_CACHE_KEY, JSON.stringify({ userId, conversationId, messages: settled.slice(-CACHE_MESSAGES) }))
+  } catch { /* التخزين ممتلئ أو ممنوع: يبقى التحميل العادي */ }
+}
 /** أقصى مدة للتسجيل الواحد؛ يتوقف بعدها ويُحوَّل ما سُجّل. */
 const MAX_RECORDING_SECONDS = 120
 const TRANSCRIBE_TIMEOUT_MS = 150_000
@@ -191,7 +217,7 @@ function CallTranscript({ text }: { text: string | null }) {
   )
 }
 
-async function api<T>(path: string, init?: { method: 'POST' | 'DELETE'; body?: unknown }): Promise<T> {
+async function api<T>(path: string, init?: { method: 'POST' | 'PATCH' | 'DELETE'; body?: unknown }): Promise<T> {
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) throw new Error('انتهت الجلسة؛ سجل الدخول من جديد.')
   const response = await fetch(path, {
@@ -359,6 +385,244 @@ function NotesPanel() {
   )
 }
 
+const DAY_MS = 86_400_000
+const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+
+/** عنوان مجموعة المحادثة في السجل حسب آخر نشاط فيها. */
+function historyGroup(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return 'أقدم'
+  const days = Math.round((startOfDay(new Date()) - startOfDay(date)) / DAY_MS)
+  if (days <= 0) return 'اليوم'
+  if (days === 1) return 'أمس'
+  if (days < 7) return 'آخر ٧ أيام'
+  if (days < 30) return 'آخر ٣٠ يوم'
+  return date.toLocaleDateString('ar-SA-u-nu-latn-ca-gregory', { month: 'long', year: 'numeric' })
+}
+
+function historyTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  if (startOfDay(date) === startOfDay(new Date())) return timeOf(iso)
+  return date.toLocaleDateString('ar-SA-u-nu-latn-ca-gregory', { day: 'numeric', month: 'short' })
+}
+
+/**
+ * «المحادثات»: سجل المحادثات السابقة مثل تطبيقات الذكاء الاصطناعي (/api/assistant/conversations/).
+ * فتح محادثة يكمّلها من حيث توقفت (المساعد يقرأ رسائلها السابقة). الحذف يخفيها من السجل فقط.
+ */
+function HistoryPanel({ currentId, onOpen, onNew, onCurrentHidden }: {
+  currentId: string | null
+  onOpen: (id: string) => void
+  onNew: () => void
+  onCurrentHidden: () => void
+}) {
+  const [kind, setKind] = useState<'chats' | 'calls'>('chats')
+  const [search, setSearch] = useState('')
+  const [query, setQuery] = useState('')
+  const [list, setList] = useState<AssistantConversationView[] | null>(null)
+  const [manageable, setManageable] = useState(true)
+  const [error, setError] = useState('')
+  const [menu, setMenu] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const [editing, setEditing] = useState<{ id: string; title: string } | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [undo, setUndo] = useState<{ id: string; title: string } | null>(null)
+  const loadId = useRef(0)
+
+  // البحث بعد توقف الكتابة.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuery(search.trim()), 300)
+    return () => window.clearTimeout(timer)
+  }, [search])
+
+  const load = useCallback(async () => {
+    const current = ++loadId.current
+    setError('')
+    try {
+      const params = new URLSearchParams({ kind })
+      if (query) params.set('q', query)
+      const payload = await api<{ conversations: AssistantConversationView[]; manageable: boolean }>(`/api/assistant/conversations/?${params}`)
+      if (current !== loadId.current) return
+      setList(payload.conversations)
+      setManageable(payload.manageable)
+    } catch (e) {
+      if (current === loadId.current) { setList(previous => previous ?? []); setError(e instanceof Error ? e.message : 'تعذر تحميل المحادثات.') }
+    }
+  }, [kind, query])
+
+  useEffect(() => { setList(null); void load() }, [load])
+
+  const change = async (id: string, request: () => Promise<unknown>) => {
+    setBusy(id)
+    setError('')
+    try { await request(); await load(); return true } catch (e) { setError(e instanceof Error ? e.message : 'تعذر حفظ التغيير.'); return false } finally { setBusy(null) }
+  }
+
+  const rename = async () => {
+    if (!editing) return
+    const { id, title } = editing
+    if (await change(id, () => api('/api/assistant/conversations/', { method: 'PATCH', body: { id, title: title.trim() || null } }))) setEditing(null)
+  }
+
+  const hide = async (conversation: AssistantConversationView) => {
+    setConfirming(null)
+    setMenu(null)
+    if (await change(conversation.id, () => api(`/api/assistant/conversations/?id=${conversation.id}`, { method: 'DELETE' }))) {
+      setUndo({ id: conversation.id, title: conversation.title })
+      if (conversation.id === currentId) onCurrentHidden()
+    }
+  }
+
+  const restore = async () => {
+    if (!undo) return
+    const { id } = undo
+    setUndo(null)
+    await change(id, () => api('/api/assistant/conversations/', { method: 'PATCH', body: { id, hidden: false } }))
+  }
+
+  useEffect(() => {
+    if (!undo) return
+    const timer = window.setTimeout(() => setUndo(null), 6000)
+    return () => window.clearTimeout(timer)
+  }, [undo])
+
+  const groups: { label: string; items: AssistantConversationView[] }[] = []
+  for (const conversation of list ?? []) {
+    const label = conversation.pinned ? 'المثبّتة' : historyGroup(conversation.lastAt)
+    const group = groups[groups.length - 1]
+    if (group?.label === label) group.items.push(conversation)
+    else groups.push({ label, items: [conversation] })
+  }
+
+  return (
+    <div className="ya-msg flex min-h-0 flex-1 flex-col">
+      <div className="space-y-2.5 border-b border-[#e1e6dc] bg-white/70 px-4 pb-3 pt-4">
+        <button
+          type="button" onClick={onNew}
+          className="flex w-full items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-br from-[#245345] to-[#183d32] px-3 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:brightness-110 active:scale-[.99]"
+        ><Plus size={16} />محادثة جديدة</button>
+        <label className="flex items-center gap-2 rounded-xl border border-[#d6dccf] bg-white px-3 focus-within:border-[#2f7a55] focus-within:shadow-[0_0_0_4px_rgba(47,122,85,.12)]">
+          <Search size={15} className="shrink-0 text-[#7c8f86]" aria-hidden="true" />
+          <input
+            type="search" value={search} onChange={event => setSearch(event.target.value)} maxLength={100}
+            placeholder="دوّر بالمحادثات…" aria-label="بحث في المحادثات"
+            className="h-10 min-w-0 flex-1 bg-transparent text-base placeholder:text-[#9aa79e] focus:outline-none"
+          />
+          {search && <button type="button" onClick={() => setSearch('')} aria-label="مسح البحث" className="rounded p-1 text-[#7c8f86] hover:bg-[#f1f3ec]"><X size={14} /></button>}
+        </label>
+        <div className="flex gap-1.5" role="tablist">
+          {([['chats', 'محادثاتي', MessageCircle], ['calls', 'المكالمات', Phone]] as const).map(([value, label, Icon]) => (
+            <button
+              key={value} type="button" role="tab" aria-selected={kind === value} onClick={() => { setKind(value); setMenu(null); setEditing(null) }}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${kind === value ? 'bg-[#183d32] text-[#f1dcb2]' : 'bg-[#edf3ee] text-[#2f5b48] hover:bg-[#dfe9e1]'}`}
+            ><Icon size={13} aria-hidden="true" />{label}</button>
+          ))}
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 [scrollbar-width:thin]">
+        {error && <p role="alert" className="mb-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{error}</p>}
+        {list === null ? (
+          <div className="flex justify-center py-10"><Loader2 className="animate-spin text-[#2f7a55]" size={22} /></div>
+        ) : list.length === 0 ? (
+          <p className="mt-10 text-center text-sm text-[#8a9a8f]">
+            {query ? `ما لقيت شي فيه «${query}».` : kind === 'calls' ? 'ما في مكالمات محفوظة.' : 'ما في محادثات لسا.'}
+          </p>
+        ) : groups.map(group => (
+          <div key={group.label} className="mb-3">
+            <p className="flex items-center gap-1 px-2 pb-1 text-[11px] font-semibold text-[#8a9a8f]">
+              {group.label === 'المثبّتة' && <Pin size={11} aria-hidden="true" />}{group.label}
+            </p>
+            <ul className="space-y-0.5">
+              {group.items.map(conversation => {
+                const active = conversation.id === currentId
+                const KindIcon = conversation.kind === 'call' ? Phone : conversation.kind === 'digest' ? BarChart3 : null
+                if (editing?.id === conversation.id) {
+                  return (
+                    <li key={conversation.id} className="flex items-center gap-1.5 rounded-xl border border-[#2f7a55] bg-white p-1.5">
+                      <input
+                        autoFocus value={editing.title} maxLength={ASSISTANT_CONVERSATION_TITLE_MAX} aria-label="اسم المحادثة"
+                        onChange={event => setEditing({ id: conversation.id, title: event.target.value })}
+                        onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void rename() } if (event.key === 'Escape') { event.stopPropagation(); setEditing(null) } }}
+                        className="h-9 min-w-0 flex-1 bg-transparent px-2 text-base focus:outline-none"
+                      />
+                      <button type="button" onClick={() => void rename()} disabled={busy !== null} aria-label="احفظ الاسم" className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#183d32] text-white disabled:opacity-50">
+                        {busy === conversation.id ? <Loader2 size={14} className="animate-spin" /> : <Check size={15} />}
+                      </button>
+                      <button type="button" onClick={() => setEditing(null)} aria-label="إلغاء" className="flex h-8 w-8 items-center justify-center rounded-lg text-[#527367] hover:bg-[#f1f3ec]"><X size={15} /></button>
+                    </li>
+                  )
+                }
+                return (
+                  <li key={conversation.id} className={`rounded-xl transition ${active ? 'bg-[#e3ede5]' : menu === conversation.id ? 'bg-white shadow-sm' : 'hover:bg-white'}`}>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button" onClick={() => onOpen(conversation.id)} title={conversation.title}
+                        className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2.5 text-right"
+                      >
+                        {KindIcon && <KindIcon size={14} className="shrink-0 text-[#2f7a55]" aria-hidden="true" />}
+                        <span className={`min-w-0 flex-1 truncate text-sm ${active ? 'font-semibold text-[#183d32]' : 'text-[#24443a]'}`}>{conversation.title.replace(/^📞\s*|^📊\s*/u, '')}</span>
+                        <span className="shrink-0 text-[10px] text-[#97a59b]">{historyTime(conversation.lastAt)}</span>
+                      </button>
+                      {manageable && (
+                        <button
+                          type="button" onClick={() => { setMenu(current => (current === conversation.id ? null : conversation.id)); setConfirming(null) }}
+                          aria-label="خيارات المحادثة" aria-expanded={menu === conversation.id}
+                          className="me-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7c8f86] transition hover:bg-[#edf3ee] hover:text-[#183d32]"
+                        ><MoreHorizontal size={16} /></button>
+                      )}
+                    </div>
+                    {menu === conversation.id && (
+                      <div className="flex flex-wrap gap-1.5 px-2 pb-2">
+                        <button
+                          type="button" onClick={() => { setEditing({ id: conversation.id, title: conversation.renamed ? conversation.title : '' }); setMenu(null) }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#d6dccf] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#2f5b48] hover:bg-[#f1f3ec]"
+                        ><Pencil size={13} />إعادة تسمية</button>
+                        <button
+                          type="button" disabled={busy !== null}
+                          onClick={() => void change(conversation.id, () => api('/api/assistant/conversations/', { method: 'PATCH', body: { id: conversation.id, pinned: !conversation.pinned } })).then(() => setMenu(null))}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#d6dccf] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#2f5b48] hover:bg-[#f1f3ec] disabled:opacity-50"
+                        >
+                          {busy === conversation.id ? <Loader2 size={13} className="animate-spin" /> : conversation.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                          {conversation.pinned ? 'إلغاء التثبيت' : 'تثبيت'}
+                        </button>
+                        {confirming === conversation.id ? (
+                          <button
+                            type="button" disabled={busy !== null} onClick={() => void hide(conversation)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#b3261e] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#9a1f18] disabled:opacity-50"
+                          ><Trash2 size={13} />متأكد؟ احذفها</button>
+                        ) : (
+                          <button
+                            type="button" onClick={() => setConfirming(conversation.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#b3261e] hover:bg-red-50"
+                          ><Trash2 size={13} />حذف</button>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        ))}
+        {!manageable && list !== null && list.length > 0 && (
+          <p className="mt-2 px-2 text-center text-[11px] text-[#9aa79e]">التسمية والتثبيت والحذف بيشتغلوا بعد تفعيل سجل المحادثات.</p>
+        )}
+      </div>
+
+      {undo && (
+        <div role="status" className="mx-3 mb-3 flex items-center gap-2 rounded-xl bg-[#183d32] px-3 py-2 text-xs text-white shadow-lg">
+          <span className="min-w-0 flex-1 truncate">انحذفت «{undo.title}»</span>
+          <button type="button" onClick={() => void restore()} className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/15 px-2 py-1 font-semibold text-[#f1dcb2] hover:bg-white/25">
+            <Undo2 size={13} />تراجع
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function AssistantAvatar({ size = 'sm' }: { size?: 'sm' | 'lg' }) {
   return (
     <span
@@ -374,7 +638,7 @@ export default function AssistantWidget() {
   const { user } = useAuthStore()
   const allowed = canUseAssistant(user?.role)
   const [open, setOpen] = useState(false)
-  const [view, setView] = useState<'chat' | 'notes'>('chat')
+  const [view, setView] = useState<'chat' | 'notes' | 'history'>('chat')
   const pathname = usePathname()
   const router = useRouter()
   const contextOrder = useAssistantPageContext(state => state.orderNumber)
@@ -389,6 +653,8 @@ export default function AssistantWidget() {
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [loaded, setLoaded] = useState(false)
+  // فتح محادثة من «المحادثات» أثناء تحميلها
+  const [switching, setSwitching] = useState(false)
   const [error, setError] = useState('')
   // فقاعة الجوال: تُعرف بعد التحميل فقط (window.YasminBubble) حتى لا يختلف عرض الخادم عن المتصفح.
   const [bubble, setBubble] = useState(false)
@@ -422,7 +688,14 @@ export default function AssistantWidget() {
     setOnline(payload.assistantOnline)
   }, [])
 
-  const refresh = useCallback(async (conversation: string | null) => {
+  // طلب واحد في كل مرة (الانتظار يعيد القراءة كل POLL_MS؛ لا تتراكم الطلبات إن تأخر الخادم).
+  const fetching = useRef(false)
+  const lastFetch = useRef(0)
+  // force: فتح محادثة من السجل لا يُتخطّى بسبب قراءة جارية (generation يتجاهل نتيجتها القديمة).
+  const refresh = useCallback(async (conversation: string | null, force = false) => {
+    if (fetching.current && !force) return
+    fetching.current = true
+    lastFetch.current = Date.now()
     const current = generation.current
     try {
       const payload = await api<ChatPayload>(`/api/assistant/chat/${conversation ? `?conversation=${conversation}` : ''}`)
@@ -430,15 +703,42 @@ export default function AssistantWidget() {
     } catch (e) {
       if (current === generation.current) setError(e instanceof Error ? e.message : 'تعذر تحميل المحادثة.')
     } finally {
+      fetching.current = false
       setLoaded(true)
     }
   }, [apply])
 
+  // فتح فوري: آخر محادثة من الجهاز تظهر مباشرة، ويُجلب الجديد مسبقًا بعد تحميل الصفحة بقليل (أو فورًا عند الفتح).
+  const userId = user?.id ?? null
+  const initialLoad = useRef(false)
+  const cacheShown = useRef(false)
   useEffect(() => {
-    if (!open || !allowed || loaded) return
-    const conversation = bubbleStart.current?.conversation ?? null
-    void refresh(conversation && /^[0-9a-f-]{36}$/i.test(conversation) ? conversation : null)
-  }, [open, allowed, loaded, refresh])
+    if (!allowed || !userId || initialLoad.current) return
+    const requested = bubbleStart.current?.conversation ?? null
+    const chosen = requested && /^[0-9a-f-]{36}$/i.test(requested) ? requested : null
+    if (!chosen && !cacheShown.current) {
+      cacheShown.current = true
+      const cached = readCachedChat(userId)
+      if (cached) { setMessages(cached.messages); setConversationId(cached.conversationId); setLoaded(true) }
+    }
+    const start = () => { if (initialLoad.current) return; initialLoad.current = true; void refresh(chosen) }
+    if (open) { start(); return }
+    const timer = window.setTimeout(start, 1500)
+    return () => window.clearTimeout(timer)
+  }, [allowed, userId, open, refresh])
+
+  // كل فتح لاحق للنافذة: تحديث صامت للمحادثة المعروضة (قد تكون تغيّرت من جهاز آخر).
+  useEffect(() => {
+    if (!open || !initialLoad.current || !conversationId || Date.now() - lastFetch.current < 5000) return
+    void refresh(conversationId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- عند الفتح فقط
+  }, [open])
+
+  // حفظ المحادثة المعروضة على الجهاز (للفتح الفوري التالي).
+  useEffect(() => {
+    if (!userId || !loaded) return
+    if (!switching) writeCachedChat(userId, conversationId, messages)
+  }, [userId, loaded, switching, conversationId, messages])
 
   // فقاعة الجوال: ربط التطبيق بالحساب مرة واحدة (جلسة مستقلة للتطبيق، لا كلمة سر ثانية).
   useEffect(() => {
@@ -451,7 +751,7 @@ export default function AssistantWidget() {
   }, [bubble, allowed])
 
   // «المهم هلق»: مرة عند كل فتح لمحادثة فارغة.
-  const emptyChat = loaded && messages.length === 0
+  const emptyChat = loaded && !switching && messages.length === 0
   useEffect(() => {
     if (!open || !emptyChat) return
     let cancelled = false
@@ -836,6 +1136,8 @@ export default function AssistantWidget() {
     try {
       const context = { path: pathname ?? undefined, orderNumber: contextOrder ?? undefined, alterationNumber: contextAlteration ?? undefined }
       const payload = await api<ChatPayload>('/api/assistant/chat/', { method: 'POST', body: { text: content, conversationId, context } })
+      // قراءة سابقة ما زالت في الطريق لا تكتب فوق المحادثة بعد هذه الرسالة.
+      generation.current++
       // ردود موجودة مسبقًا لا تُفتح؛ أول رد جديد بعد هذه الرسالة فقط.
       for (const message of payload.messages) if (message.role === 'assistant') seenReplies.current.add(message.id)
       screenArmed.current = true
@@ -863,13 +1165,34 @@ export default function AssistantWidget() {
     }
   }
 
-  const startNew = () => {
+  /** يفرّغ النافذة لمحادثة جديدة (أول رسالة تنشئها). */
+  const clearConversation = () => {
     generation.current++
-    setView('chat')
+    screenArmed.current = false
+    setSwitching(false)
     setMessages([])
     setConversationId(null)
     setError('')
+  }
+  const startNew = () => {
+    clearConversation()
+    setView('chat')
     setDraft('')
+    inputRef.current?.focus()
+  }
+
+  // فتح محادثة من «المحادثات»: تُكمَل من حيث توقفت (الجسر يقرأ رسائلها السابقة). ردودها القديمة لا تفتح شاشات.
+  const openConversation = async (id: string) => {
+    setView('chat')
+    if (id === conversationId) return
+    generation.current++
+    screenArmed.current = false
+    setSwitching(true)
+    setMessages([])
+    setConversationId(id)
+    setError('')
+    await refresh(id, true)
+    setSwitching(false)
     inputRef.current?.focus()
   }
 
@@ -977,6 +1300,11 @@ export default function AssistantWidget() {
                   </p>
                 </div>
                 <button
+                  type="button" onClick={() => setView(current => (current === 'history' ? 'chat' : 'history'))}
+                  title="المحادثات" aria-label="المحادثات" aria-pressed={view === 'history'}
+                  className={`flex h-9 w-9 items-center justify-center rounded-xl ring-1 ring-white/10 transition hover:bg-white/20 ${view === 'history' ? 'bg-white/25' : 'bg-white/10'}`}
+                ><History size={16} /></button>
+                <button
                   type="button" onClick={() => setView(current => (current === 'notes' ? 'chat' : 'notes'))}
                   title="ملاحظاتي للمساعد" aria-label="ملاحظاتي للمساعد" aria-pressed={view === 'notes'}
                   className={`flex h-9 w-9 items-center justify-center rounded-xl ring-1 ring-white/10 transition hover:bg-white/20 ${view === 'notes' ? 'bg-white/25' : 'bg-white/10'}`}
@@ -988,9 +1316,11 @@ export default function AssistantWidget() {
               </div>
             </header>
 
-            {view === 'notes' ? <NotesPanel /> : (<>
+            {view === 'notes' ? <NotesPanel /> : view === 'history' ? (
+              <HistoryPanel currentId={conversationId} onOpen={id => void openConversation(id)} onNew={startNew} onCurrentHidden={clearConversation} />
+            ) : (<>
             <div ref={listRef} className="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-5 [scrollbar-width:thin]">
-              {!loaded ? (
+              {!loaded || switching ? (
                 <div className="flex flex-col items-center gap-3 py-16 text-sm text-[#527367]">
                   <Loader2 className="animate-spin text-[#2f7a55]" size={26} />
                   يحمّل المحادثة…
@@ -1073,13 +1403,17 @@ export default function AssistantWidget() {
               {waiting && (
                 <div className="ya-msg flex flex-row-reverse items-end justify-start gap-2" role="status">
                   <AssistantAvatar />
-                  <div className="rounded-2xl rounded-bl-md border border-[#e1e6dc] bg-white px-3.5 py-2.5 shadow-sm">
+                  <div className={`rounded-2xl rounded-bl-md border border-[#e1e6dc] bg-white px-3.5 py-2.5 shadow-sm ${pending?.partial ? 'min-w-0 max-w-[92%] flex-1' : ''}`}>
+                    {/* نص الرد وهو يُكتب (يتحدث كل ثانية ونص تقريبًا) */}
+                    {online && pending?.partial && (
+                      <div className="mb-2 whitespace-pre-wrap break-words text-sm leading-7 text-[#1d3a30]"><MessageText content={pending.partial} /></div>
+                    )}
                     {online ? (
                       <div className="flex items-center gap-2.5 text-xs text-[#527367]">
                         <span className="flex gap-1" aria-hidden="true">
                           {[0, 1, 2].map(i => <span key={i} className="ya-dot h-1.5 w-1.5 rounded-full bg-[#2f7a55]" style={{ animationDelay: `${i * 0.16}s` }} />)}
                         </span>
-                        <span className="flex-1">{pending?.progress ?? (pending?.status === 'processing' ? 'المساعد يفكّر…' : 'وصلت رسالتك للمساعد…')}</span>
+                        <span className="flex-1">{pending?.partial ? 'يكتب…' : pending?.progress ?? (pending?.status === 'processing' ? 'المساعد يفكّر…' : 'وصلت رسالتك للمساعد…')}</span>
                         <button
                           type="button" onClick={() => void stopReply()} disabled={stopping}
                           className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-200 px-2 py-1 font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50"

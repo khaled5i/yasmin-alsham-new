@@ -54,6 +54,35 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- النافذة الصغيرة (كبسة على الفقاعة): بطاقة أصلية تطلع من تحت، بلا موقع -->
+        <activity
+            android:name=".MiniPanelActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.yasminalsham.assistantbubble.mini"
+            android:theme="@style/MiniTheme"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+
+        <!-- زر «✓ …» في إشعار رد المساعد: ينفّذ الاقتراح بلا واجهة (ويفتح واتساب لرسالة جاهزة) -->
+        <activity
+            android:name=".ActionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.yasminalsham.assistantbubble.action"
+            android:theme="@style/ActionTheme" />
+
+        <!-- ضغطة مطوّلة على الفقاعة: «عم اسمعك…» أمر صوتي للمساعد -->
+        <activity
+            android:name=".VoiceActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.yasminalsham.assistantbubble.voice"
+            android:theme="@style/VoiceTheme" />
+
         <service
             android:name=".BubbleService"
             android:exported="false"

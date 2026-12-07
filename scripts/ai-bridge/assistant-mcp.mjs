@@ -32,6 +32,7 @@ const actions = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'assist
 const tools = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'assistant', 'tools.ts')).href)
 const whatsappTools = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'assistant', 'whatsapp-tools.ts')).href)
 const screen = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'assistant', 'screen.ts')).href)
+const calls = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'assistant', 'calls.ts')).href)
 
 const RESULT_LIMIT = 24_000
 const QUERY_TIMEOUT_MS = 20_000
@@ -56,6 +57,7 @@ const PROGRESS_TEXT = {
   open_on_screen: 'يجهّز الفتح على الشاشة…',
   whatsapp_inbox: 'يقرأ رسائل واتساب…',
   whatsapp_conversation: 'يقرأ محادثة العميلة…',
+  call_history: 'يراجع المكالمات…',
 }
 function progress(name) {
   if (!PROGRESS_FILE || !PROGRESS_TEXT[name]) return
@@ -113,6 +115,11 @@ const TOOLS = [
     name: 'whatsapp_conversation',
     description: 'رسائل واتساب عميلة واحدة برقم جوالها بالترتيب (آخر 60 افتراضيًا، حتى 200): من أرسل كل رسالة ومتى ونصها، وهل نافذة الرد الحر مفتوحة ومتى تُغلق. اقرأها قبل تلخيص محادثة أو كتابة رد.',
     inputSchema: { type: 'object', properties: { phone: { type: 'string' }, limit: { type: 'number' } }, required: ['phone'] },
+  },
+  {
+    name: 'call_history',
+    description: 'مكالمات الزبونات المسجّلة من فقاعة جوال المدير وملخّص المساعد لكل منها (الأحدث أولًا): برقم زبونة واحدة (phone) أو كل المكالمات خلال days يومًا (الافتراضي 7، حتى 60). include_transcripts=true يضيف نص كل مكالمة (مقصوصًا). للتحليل الأسبوعي وسؤال «شو حكت فلانة آخر مرة».',
+    inputSchema: { type: 'object', properties: { phone: { type: 'string' }, days: { type: 'number' }, include_transcripts: { type: 'boolean' }, limit: { type: 'number' } } },
   },
   {
     name: 'query_database',
@@ -176,6 +183,25 @@ const FIXED_TOOLS = {
   workload_forecast: () => tools.workloadForecast(db),
   whatsapp_inbox: args => whatsappTools.whatsappInbox(db, args ?? {}),
   whatsapp_conversation: args => whatsappTools.whatsappConversation(db, args ?? {}),
+  call_history: callHistoryTool,
+}
+
+const CALL_TRANSCRIPT_LIMIT = 2500
+async function callHistoryTool(args) {
+  try {
+    const phone = typeof args?.phone === 'string' && args.phone.trim() ? args.phone : undefined
+    const days = Math.max(1, Math.min(60, Number(args?.days) || 7))
+    const list = await calls.callHistory(db, {
+      phone, days: phone ? undefined : days, limit: Math.max(1, Math.min(80, Number(args?.limit) || (phone ? 10 : 60))),
+      withTranscripts: args?.include_transcripts === true,
+    })
+    return { ok: true, value: list.map(({ conversationId: _id, summary: _summary, transcript, ...call }) => ({
+      ...call,
+      ...(transcript ? { transcript: transcript.length > CALL_TRANSCRIPT_LIMIT ? `${transcript.slice(0, CALL_TRANSCRIPT_LIMIT)}…` : transcript } : {}),
+    })) }
+  } catch (error) {
+    return { ok: false, error: `تعذر قراءة المكالمات: ${String(error?.message || error).slice(0, 200)}` }
+  }
 }
 
 async function fixedTool(name, args) {

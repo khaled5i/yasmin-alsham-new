@@ -230,7 +230,7 @@ export async function orderDetails(client: SupabaseClient, input: { order_number
   if (!number) return fail('رقم الطلب مطلوب.')
   const columns = 'id, order_number, client_name, client_phone, description, fabric, status, price, paid_amount, remaining_amount, payment_status, '
     + 'due_date, customer_due_date, proof_delivery_date, has_second_proof, second_proof_date, second_proof_completed, delivery_date, order_received_date, created_at, '
-    + 'worker_id, cutter_id, cut_at, worker_completed_at, admin_completed_at, is_urgent, is_pre_booking, is_printed, alteration_count, taken_by, notes, admin_notes, has_shak_work, shak_completed'
+    + 'worker_id, cutter_id, cut_at, worker_completed_at, admin_completed_at, is_urgent, is_pre_booking, is_printed, alteration_count, taken_by, notes, admin_notes, has_shak_work, shak_completed, deleted_at'
   const { data: order, error } = await client.from('orders').select(columns).eq('order_number', number).maybeSingle()
   if (error) return fail(error.message)
   if (!order) return fail(`لا يوجد طلب برقم ${number}.`)
@@ -242,7 +242,7 @@ export async function orderDetails(client: SupabaseClient, input: { order_number
   ])
   return { ok: true, value: {
     ...row,
-    status_ar: STATUS_AR[String(row.status)] ?? row.status,
+    status_ar: row.deleted_at ? 'محذوف — في سلة المحذوفات' : STATUS_AR[String(row.status)] ?? row.status,
     tailor: row.worker_id ? names.get(row.worker_id as string) ?? 'عامل' : null,
     cutter: row.cutter_id ? names.get(row.cutter_id as string) ?? 'عامل' : null,
     alterations: alterations.data ?? [],
@@ -257,7 +257,7 @@ export async function customerProfile(client: SupabaseClient, input: { phone?: u
   const phone = phoneTail(String(input.phone ?? ''))
   const name = text(input.name, 60).replace(/[%,()]/g, ' ').trim()
   if (phone.length < 7 && name.length < 2) return fail('أعطني رقم الجوال أو اسم العميلة.')
-  const orderColumns = 'order_number, client_name, client_phone, status, price, paid_amount, remaining_amount, due_date, customer_due_date, delivery_date, created_at'
+  const orderColumns = 'order_number, client_name, client_phone, status, price, paid_amount, remaining_amount, due_date, customer_due_date, delivery_date, created_at, deleted_at'
   const ordersQuery = client.from('orders').select(orderColumns).order('created_at', { ascending: false }).limit(60)
   const altQuery = client.from('alterations').select('alteration_number, client_name, client_phone, alteration_type, error_type, price, created_at').order('created_at', { ascending: false }).limit(60)
   const fabricQuery = client.from('income').select('date, amount, buyer_name, buyer_phone, customer_name, fabric_items, quantity_meters').eq('branch', 'fabrics').order('date', { ascending: false }).limit(60)
@@ -270,7 +270,7 @@ export async function customerProfile(client: SupabaseClient, input: { phone?: u
   return { ok: true, value: {
     matchedBy: phone.length >= 7 ? 'phone' : 'name',
     warning: distinctPeople.size > 1 ? `البحث بالاسم طابق ${distinctPeople.size} عميلات مختلفات (أرقام مختلفة)؛ لا تجمعهن كعميلة واحدة.` : undefined,
-    orders: orderRows.map(row => ({ ...row, status_ar: STATUS_AR[String(row.status)] ?? row.status })),
+    orders: orderRows.map(row => ({ ...row, status_ar: (row as { deleted_at?: string | null }).deleted_at ? 'محذوف — في سلة المحذوفات' : STATUS_AR[String(row.status)] ?? row.status })),
     ordersCount: orderRows.length,
     openRemaining: money(orderRows.filter(row => row.status !== 'cancelled' && row.status !== 'delivered').reduce((sum, row) => sum + Math.max(0, Number(row.remaining_amount) || 0), 0)),
     alterations: alterations.data ?? [],
@@ -307,7 +307,7 @@ export async function workloadForecast(client: SupabaseClient): Promise<ToolResu
   const [names, open, done] = await Promise.all([
     workerNames(client),
     fetchAll<{ worker_id: string | null; due_date: string | null }>((from, to) =>
-      client.from('orders').select('worker_id, due_date').in('status', ['pending', 'in_progress']).range(from, to)),
+      client.from('orders').select('worker_id, due_date').in('status', ['pending', 'in_progress']).is('deleted_at', null).range(from, to)),
     fetchAll<{ worker_id: string | null; cut_at: string | null; worker_completed_at: string }>((from, to) =>
       client.from('orders').select('worker_id, cut_at, worker_completed_at').not('worker_id', 'is', null)
         .gte('worker_completed_at', speedSince).order('worker_completed_at').range(from, to)),

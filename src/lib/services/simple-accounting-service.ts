@@ -22,7 +22,8 @@ import type {
   CreateCashBoxWithdrawalResult,
   CashBoxAdvanceWorker,
   CreateCashBoxWorkerAdvanceInput,
-  CreateCashBoxWorkerAdvanceResult
+  CreateCashBoxWorkerAdvanceResult,
+  PreviousMonthPayrollBalance
 } from '@/types/simple-accounting'
 
 const ONE_TIME_RECURRENCE: ExpenseRecurrenceType = 'one_time'
@@ -1446,6 +1447,31 @@ export async function getCashBoxAdvanceWorkers(): Promise<CashBoxAdvanceWorker[]
 }
 
 /**
+ * متبقي راتب الشهر الماضي (بتوقيت الرياض) لعامل.
+ * يُرجع null إذا لم تكن الميزة مفعّلة في قاعدة البيانات بعد، فلا يمنع السحب.
+ */
+export async function getPreviousMonthPayrollBalance(
+  workerId: string
+): Promise<PreviousMonthPayrollBalance | null> {
+  if (!isSupabaseConfigured() || !workerId) return null
+  const { data, error } = await supabase.rpc('get_tailoring_previous_month_balance', {
+    p_worker_id: workerId
+  })
+  if (error) {
+    if (error.code === '42883' || error.code === 'PGRST202') return null
+    throw new Error(error.message || 'تعذّر قراءة راتب الشهر الماضي.')
+  }
+  const row = (data || {}) as Record<string, unknown>
+  return {
+    year: Number(row.year),
+    month: Number(row.month),
+    exists: row.exists === true,
+    remainingDue: Number(row.remaining_due) || 0,
+    isLocked: row.is_locked === true
+  }
+}
+
+/**
  * سحب سلفة لعامل من صندوق التفصيل.
  * السحب ودفعة الراتب («سحب من الصندوق بتاريخ ...») يُحفظان معًا في معاملة واحدة.
  */
@@ -1464,11 +1490,19 @@ export async function withdrawWorkerAdvanceFromCashBox(
     throw new Error('اختر العامل.')
   }
 
+  // الشهر الماضي فقط يُرسل صراحةً؛ الحالي يبقى بلا معامل فيعمل حتى على قاعدة بيانات أقدم
+  const previousMonthStart = (() => {
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Riyadh' })
+    const [y, m] = today.split('-').map(Number)
+    const prev = new Date(Date.UTC(y, m - 2, 1))
+    return prev.toISOString().slice(0, 10)
+  })()
   const { data, error } = await supabase.rpc('withdraw_cash_box_worker_advance', {
     p_worker_id: input.workerId,
     p_amount: amount,
     p_request_id: input.requestId,
-    p_note: input.note?.trim() || null
+    p_note: input.note?.trim() || null,
+    ...(input.payrollMonth === 'previous' ? { p_payroll_month: previousMonthStart } : {})
   })
 
   if (error) {

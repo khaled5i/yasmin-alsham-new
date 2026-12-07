@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { getStaffServiceClient, requireActiveStaff } from '@/lib/server/api-auth'
 import {
   ASSISTANT_ACTIONS_TABLE,
+  ASSISTANT_CONVERSATIONS_TABLE,
   ASSISTANT_MAX_MESSAGE_LENGTH,
   ASSISTANT_MESSAGES_TABLE,
   canUseAssistant,
@@ -30,7 +31,13 @@ export const dynamic = 'force-dynamic'
 
 const reply = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const MESSAGE_COLUMNS = 'id, role, content, status, error, created_at, meta'
+// من meta فقط ما يُعرض (لا مسار العمل meta.trace ولا ما أُرسل من سياق)، والاقتراحات بنفس الطلب (طلب واحد للقاعدة).
+const MESSAGE_COLUMNS = [
+  'id, role, content, status, error, created_at',
+  'progress:meta->>progress, partial:meta->>partial, orderLinks:meta->orderLinks, lessons:meta->lessons, screen:meta->screen',
+  'callPath:meta->call->>path, callTranscript:meta->call->>transcript',
+  `actions:${ASSISTANT_ACTIONS_TABLE}(id, kind, params, summary, status, result, created_at)`,
+].join(', ')
 const MESSAGES_LIMIT = 80
 const BRIDGE_ONLINE_MS = 90_000
 
@@ -53,32 +60,44 @@ async function assistantOnline(db: SupabaseClient): Promise<boolean> {
   return Date.now() - new Date(data.last_seen).getTime() < BRIDGE_ONLINE_MS && Array.isArray(engines) && engines.includes('claude')
 }
 
+interface MessageRow {
+  id: string
+  role: AssistantMessageView['role']
+  content: string
+  status: AssistantMessageView['status']
+  error: string | null
+  created_at: string
+  progress: string | null
+  partial: string | null
+  orderLinks: unknown
+  lessons: unknown
+  screen: unknown
+  callPath: string | null
+  callTranscript: string | null
+  actions: { id: string; kind: string; params: unknown; summary: string; status: AssistantActionView['status']; result: string | null; created_at: string }[] | null
+}
+
 async function loadConversation(db: SupabaseClient, userId: string, conversationId: string): Promise<AssistantMessageView[]> {
-  const { data: rows, error } = await db.from(ASSISTANT_MESSAGES_TABLE)
+  const { data, error } = await db.from(ASSISTANT_MESSAGES_TABLE)
     .select(MESSAGE_COLUMNS).eq('user_id', userId).eq('conversation_id', conversationId)
     .order('created_at', { ascending: false }).limit(MESSAGES_LIMIT)
   if (error) throw new Error(error.message)
-  const messages = (rows ?? []).reverse()
-  const assistantIds = messages.filter(row => row.role === 'assistant').map(row => row.id)
-  const { data: actions, error: actionsError } = assistantIds.length
-    ? await db.from(ASSISTANT_ACTIONS_TABLE).select('id, message_id, kind, params, summary, status, result').in('message_id', assistantIds).order('created_at')
-    : { data: [], error: null }
-  if (actionsError) throw new Error(actionsError.message)
-  return messages.map(({ meta, ...row }) => {
-    const info = (meta && typeof meta === 'object' ? meta : {}) as { progress?: unknown; orderLinks?: unknown; lessons?: unknown; screen?: unknown; call?: { transcript?: unknown } }
+  const rows = ((data ?? []) as unknown as MessageRow[]).reverse()
+  return rows.map(row => {
+    const working = row.role === 'user' && row.status === 'processing'
     return {
-      ...(row as Omit<AssistantMessageView, 'actions'>),
-      progress: row.role === 'user' && row.status === 'processing' && typeof info.progress === 'string' ? info.progress : null,
-      orderLinks: row.role === 'assistant' && Array.isArray(info.orderLinks) ? info.orderLinks as AssistantOrderLink[] : undefined,
-      lessons: row.role === 'assistant' && Array.isArray(info.lessons) ? info.lessons.filter((item): item is string => typeof item === 'string') : undefined,
-      screen: row.role === 'assistant' ? sanitizeScreen(info.screen) : undefined,
-      callTranscript: row.role === 'user' && info.call && typeof info.call === 'object'
-        ? (typeof info.call.transcript === 'string' ? info.call.transcript : null) : undefined,
-      actions: (actions ?? []).filter(action => action.message_id === row.id)
+      id: row.id, role: row.role, content: row.content, status: row.status, error: row.error, created_at: row.created_at,
+      progress: working ? row.progress || null : null,
+      partial: working ? row.partial || null : null,
+      orderLinks: row.role === 'assistant' && Array.isArray(row.orderLinks) ? row.orderLinks as AssistantOrderLink[] : undefined,
+      lessons: row.role === 'assistant' && Array.isArray(row.lessons) ? row.lessons.filter((item): item is string => typeof item === 'string') : undefined,
+      screen: row.role === 'assistant' ? sanitizeScreen(row.screen) : undefined,
+      callTranscript: row.role === 'user' && row.callPath ? row.callTranscript ?? null : undefined,
+      actions: [...(row.actions ?? [])].sort((a, b) => a.created_at.localeCompare(b.created_at))
         .map(({ id, kind, params, summary, status, result }) => ({
           id, kind, summary, status, result,
           link: kind === 'whatsapp_message' ? whatsappLink((params ?? {}) as Record<string, unknown>) : undefined,
-        }) as AssistantActionView),
+        })),
     }
   })
 }
@@ -92,10 +111,15 @@ export async function GET(request: NextRequest) {
   if (conversationId && !UUID.test(conversationId)) return reply({ error: 'محادثة غير صحيحة.' }, 400)
   try {
     if (!conversationId) {
-      const { data, error } = await db.from(ASSISTANT_MESSAGES_TABLE)
-        .select('conversation_id').eq('user_id', userId).order('created_at', { ascending: false }).limit(1).maybeSingle()
+      // آخر محادثة، والمحذوفة من السجل معًا (طلبان متوازيان): آخر محادثة محذوفة ⇒ نافذة فارغة (محادثة جديدة).
+      const [{ data, error }, { data: hidden }] = await Promise.all([
+        db.from(ASSISTANT_MESSAGES_TABLE)
+          .select('conversation_id').eq('user_id', userId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+        db.from(ASSISTANT_CONVERSATIONS_TABLE).select('conversation_id').eq('user_id', userId).not('hidden_at', 'is', null),
+      ])
       if (error) throw new Error(error.message)
       conversationId = data?.conversation_id ?? ''
+      if (conversationId && (hidden ?? []).some(row => row.conversation_id === conversationId)) conversationId = ''
     }
     const [messages, online] = await Promise.all([
       conversationId ? loadConversation(db, userId, conversationId) : Promise.resolve([]),
@@ -126,8 +150,8 @@ export async function POST(request: NextRequest) {
     // رسالة واحدة في كل مرة: السؤال التالي يعتمد على رد السابق.
     const { count, error: busyError } = await db.from(ASSISTANT_MESSAGES_TABLE)
       .select('id', { count: 'exact', head: true }).eq('user_id', userId).in('status', ['pending', 'processing'])
-      // مكالمات الفقاعة تُعالج بمحادثاتها الخاصة، فلا تمنع المدير من السؤال أثناءها.
-      .is('meta->call', null)
+      // مكالمات الفقاعة وتحليل المكالمات الأسبوعي تُعالج بمحادثاتها الخاصة، فلا تمنع المدير من السؤال أثناءها.
+      .is('meta->call', null).is('meta->digest', null)
     if (busyError) throw new Error(busyError.message)
     if (count) return reply({ error: 'المساعد ما زال يرد على رسالتك السابقة.' }, 409)
 

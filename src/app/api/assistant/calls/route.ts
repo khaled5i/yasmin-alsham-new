@@ -6,6 +6,7 @@ import {
   ASSISTANT_CALL_MAX_BYTES,
   ASSISTANT_CALL_MAX_SECONDS,
   ASSISTANT_CALL_MIN_SECONDS,
+  callHistory,
   callLabel,
   lookupCaller,
   phoneKey,
@@ -21,6 +22,7 @@ import {
  * POST { step: 'complete', path, phone, direction, startedAt, durationSec }
  *      ⇒ { conversationId, messageId }: رسالة pending في محادثة جديدة، فيها meta.call. الجسر يفرّغها ويرد.
  *        إعادة الإرسال لنفس الملف ترجع نفس الرسالة (لا تكرار).
+ * GET ?order=<id> ⇒ { calls }: مكالمات زبونة الطلب الملخّصة (قسم «المكالمات» في نافذة الطلب)، مع نص كل مكالمة.
  * الحاوية خاصة (هجرة 20261207120000)؛ لا يقرأ منها إلا مفتاح الخدمة، والجسر يحذف الصوت بعد التفريغ.
  */
 
@@ -90,6 +92,7 @@ export async function POST(request: NextRequest) {
       const call: AssistantCallMeta = {
         ...fields.value,
         path,
+        phoneKey: phoneKey(fields.value.phone) || undefined,
         customerName: caller?.name ?? null,
         orderNumbers: caller?.orders.map(order => order.number) ?? [],
       }
@@ -105,5 +108,27 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('assistant calls:', (error as Error).message)
     return reply({ error: /bucket/i.test((error as Error).message) ? 'حاوية المكالمات غير مفعّلة بعد (هجرة 20261207120000).' : 'تعذر استلام المكالمة.' }, 500)
+  }
+}
+
+export async function GET(request: NextRequest) {
+  const auth = await requireActiveStaff(request)
+  if (!auth.ok) return auth.response
+  if (!canUseAssistant(auth.staff.role)) return reply({ error: 'المساعد متاح للمدير الأكبر فقط.' }, 403)
+  const db = getStaffServiceClient()
+  if (!db) return reply({ error: 'خطأ في إعدادات الخادم' }, 500)
+
+  const orderId = request.nextUrl.searchParams.get('order') ?? ''
+  if (!/^[0-9a-f-]{36}$/i.test(orderId)) return reply({ error: 'طلب غير صحيح.' }, 400)
+  try {
+    const { data: order, error } = await db.from('orders').select('client_phone').eq('id', orderId).maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!order?.client_phone || !phoneKey(order.client_phone)) return reply({ calls: [] })
+    const calls = await callHistory(db, { phone: order.client_phone, limit: 30, withTranscripts: true })
+    // رد المساعد الكامل لا يلزم القسم: الملخص يكفي
+    return reply({ calls: calls.map(call => ({ ...call, reply: undefined })) })
+  } catch (error) {
+    console.error('assistant calls list:', (error as Error).message)
+    return reply({ error: 'تعذر تحميل المكالمات.' }, 500)
   }
 }

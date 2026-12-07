@@ -86,29 +86,63 @@ function log(...parts) {
 
 // ---------------------------------------------------------------- تشغيل البرامج
 
-/** يشغّل برنامجًا بلا shell، ويقتل شجرته كلها عند انتهاء المهلة أو عند الإيقاف (signal: زر «إيقاف» في المساعد). */
-function run(command, args, { input, cwd, timeoutMs, env, signal } = {}) {
+/** يقتل برنامجًا وكل ما شغّله (على ويندوز لا يموت الأبناء مع الأب). */
+function killTree(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
+  else child.kill('SIGKILL')
+}
+
+/**
+ * يبدأ برنامجًا بلا shell ولا يرسل له شيئًا بعد: يجمع مخرجاته حتى يُكمَل بـ finishProcess.
+ * يُستعمل مباشرة لتسخين Opus مسبقًا (prewarmAgent): البرنامج يحمّل نفسه وخادم الأدوات وينتظر السؤال.
+ */
+function startProcess(command, args, { cwd, env } = {}) {
+  const child = spawn(command, args, { cwd, env: env ?? process.env, windowsHide: true })
+  const proc = { child, stdout: '', stderr: '', listeners: new Set(), startedAt: Date.now() }
+  child.stdout.on('data', chunk => {
+    proc.stdout += chunk
+    for (const listener of proc.listeners) { try { listener(String(chunk)) } catch { /* */ } }
+  })
+  child.stderr.on('data', chunk => { proc.stderr += chunk })
+  child.on('error', error => { proc.stderr += String(error) })
+  proc.closed = new Promise(resolve => child.on('close', code => resolve(code)))
+  return proc
+}
+
+const processAlive = proc => proc.child.exitCode === null && proc.child.signalCode === null && !proc.child.killed
+
+/**
+ * يرسل المدخلات لبرنامج بدأ، وينتظر انتهاءه؛ يقتل شجرته عند انتهاء المهلة أو عند الإيقاف (signal: زر «إيقاف»).
+ * onStdout: يُستدعى مع كل دفعة مخرجات أثناء العمل (لعرض الرد وهو يُكتب).
+ */
+function finishProcess(proc, { input, timeoutMs, signal, onStdout } = {}) {
   return new Promise(resolve => {
-    const child = spawn(command, args, { cwd, env: env ?? process.env, windowsHide: true })
-    let stdout = ''
-    let stderr = ''
     let timedOut = false
     let aborted = false
-    const killTree = () => {
-      if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
-      else child.kill('SIGKILL')
-    }
-    const timer = setTimeout(() => { timedOut = true; killTree() }, timeoutMs ?? 120_000)
-    const onAbort = () => { aborted = true; killTree() }
+    const timer = setTimeout(() => { timedOut = true; killTree(proc.child) }, timeoutMs ?? 120_000)
+    const onAbort = () => { aborted = true; killTree(proc.child) }
     if (signal?.aborted) onAbort()
     else signal?.addEventListener('abort', onAbort, { once: true })
-    child.stdout.on('data', chunk => { stdout += chunk })
-    child.stderr.on('data', chunk => { stderr += chunk })
-    child.on('error', error => { stderr += String(error) })
-    child.on('close', code => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolve({ code, stdout, stderr, timedOut, aborted }) })
-    if (input !== undefined) child.stdin.end(input)
-    else child.stdin.end()
+    if (onStdout) proc.listeners.add(onStdout)
+    proc.closed.then(code => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      if (onStdout) proc.listeners.delete(onStdout)
+      resolve({ code, stdout: proc.stdout, stderr: proc.stderr, timedOut, aborted })
+    })
+    try {
+      if (input !== undefined) proc.child.stdin.end(input)
+      else proc.child.stdin.end()
+    } catch (error) {
+      proc.stderr += String(error)
+    }
   })
+}
+
+/** يشغّل برنامجًا بلا shell حتى ينتهي (startProcess + finishProcess). */
+function run(command, args, options = {}) {
+  return finishProcess(startProcess(command, args, options), options)
 }
 
 const jsonLines = text => text.split(/\r?\n/).map(line => { try { return JSON.parse(line) } catch { return null } }).filter(Boolean)
@@ -158,6 +192,7 @@ function findClaudeCli() {
 
 /** تشغيل Claude Code سواء كان برنامجًا مستقلًا أو cli.js. */
 const runClaude = (cli, args, options) => /\.[cm]?js$/i.test(cli) ? run(process.execPath, [cli, ...args], options) : run(cli, args, options)
+const startClaude = (cli, args, options) => /\.[cm]?js$/i.test(cli) ? startProcess(process.execPath, [cli, ...args], options) : startProcess(cli, args, options)
 
 // ---------------------------------------------------------------- المحرّكات
 
@@ -308,24 +343,67 @@ function agentTrace(events) {
   return trace
 }
 
-async function agentViaClaude({ system, text, mcpConfigFile, allowedTools, cwd, timeoutMs = PROMPT_TIMEOUT_MS, signal }) {
-  if (!engines.claude) throw new Error('Opus غير متاح على هذا الكمبيوتر الآن')
+const agentArgs = ({ system, mcpConfigFile, allowedTools }) => [
+  '-p',
+  '--model', ENV.AI_BRIDGE_CLAUDE_MODEL || 'opus',
+  '--system-prompt', system,
+  '--tools', '',
+  '--mcp-config', mcpConfigFile,
+  '--strict-mcp-config',
+  '--allowedTools', allowedTools.join(','),
+  '--input-format', 'stream-json',
+  '--output-format', 'stream-json',
+  // نص الرد كلمة بكلمة (stream_event) ليظهر للمدير وهو يُكتب؛ لا يغيّر ما يراه Opus.
+  '--include-partial-messages',
+  '--verbose',
+  '--max-turns', '30',
+  '--no-session-persistence',
+]
+
+/**
+ * تسخين مسبق: يشغّل Claude Code بنفس إعدادات الرد التالي (نفس التعليمات والأدوات وملف MCP) ليحمّل نفسه ويصل
+ * خادم الأدوات، وينتظر السؤال على stdin. لا يُرسل شيء لـ Opus قبل وصول السؤال. يوفّر 3–4 ثوانٍ من كل رد.
+ */
+function prewarmAgent({ system, mcpConfigFile, allowedTools, cwd }) {
+  if (!engines.claude) return null
+  const proc = startClaude(engines.claude, agentArgs({ system, mcpConfigFile, allowedTools }), { cwd: cwd ?? WORK_DIR })
+  proc.warmKey = JSON.stringify([engines.claude, system, mcpConfigFile, allowedTools])
+  return proc
+}
+const discardAgent = proc => { if (proc) killTree(proc.child) }
+
+/** stream_event من --include-partial-messages ⇒ النص الجاري: يبدأ من جديد مع كل كتلة نص، ويُفرَّغ عند استدعاء أداة. */
+function partialTextReader(onText) {
+  let pending = ''
+  let current = ''
+  return chunk => {
+    pending += chunk
+    const lines = pending.split(/\r?\n/)
+    pending = lines.pop() ?? ''
+    for (const line of lines) {
+      if (!line.includes('"stream_event"')) continue
+      let event
+      try { event = JSON.parse(line)?.event } catch { continue }
+      if (event?.type === 'content_block_start') {
+        current = ''
+        if (event.content_block?.type === 'tool_use') onText('')
+      } else if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
+        current += event.delta.text
+        onText(current)
+      }
+    }
+  }
+}
+
+async function agentViaClaude({ system, text, mcpConfigFile, allowedTools, cwd, timeoutMs = PROMPT_TIMEOUT_MS, signal, warm, onText }) {
+  if (!engines.claude) { discardAgent(warm); throw new Error('Opus غير متاح على هذا الكمبيوتر الآن') }
   const message = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })
-  const args = [
-    '-p',
-    '--model', ENV.AI_BRIDGE_CLAUDE_MODEL || 'opus',
-    '--system-prompt', system,
-    '--tools', '',
-    '--mcp-config', mcpConfigFile,
-    '--strict-mcp-config',
-    '--allowedTools', allowedTools.join(','),
-    '--input-format', 'stream-json',
-    '--output-format', 'stream-json',
-    '--verbose',
-    '--max-turns', '30',
-    '--no-session-persistence',
-  ]
-  const result = await runClaude(engines.claude, args, { input: `${message}\n`, cwd: cwd ?? WORK_DIR, timeoutMs, signal })
+  const key = JSON.stringify([engines.claude, system, mcpConfigFile, allowedTools])
+  // النسخة المسخّنة تُستعمل فقط إن كانت حيّة وبنفس الإعدادات بالضبط؛ وإلا تشغيل عادي.
+  const ready = warm && warm.warmKey === key && processAlive(warm) ? warm : null
+  if (warm && !ready) discardAgent(warm)
+  const proc = ready ?? startClaude(engines.claude, agentArgs({ system, mcpConfigFile, allowedTools }), { cwd: cwd ?? WORK_DIR })
+  const result = await finishProcess(proc, { input: `${message}\n`, timeoutMs, signal, onStdout: onText ? partialTextReader(onText) : undefined })
   if (result.aborted) throw new Error('claude: stopped')
   if (result.timedOut) throw new Error('claude: timed out')
   const events = jsonLines(result.stdout)
@@ -744,18 +822,34 @@ async function dailyReportRun() {
 async function assistantRun(question) {
   await detectEngines()
   const quiet = { from: () => ({ update: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }) }) }
-  const chat = await createAssistantChat({ root: ROOT, db: quiet, host: HOST, log, workDir: WORK_DIR, askAgent: async options => {
+  const chat = await createAssistantChat({ root: ROOT, db: quiet, host: HOST, log, workDir: WORK_DIR, prewarmAgent, discardAgent, askAgent: async options => {
+    console.log(options.warm ? 'warm: using the prewarmed Opus' : 'warm: none (cold start)')
     const reply = await agentViaClaude(options)
     console.log('tools visible:', reply.tools.join(', ') || 'NONE')
     for (const call of reply.calls) console.log('→', call.name, JSON.stringify(call.input).slice(0, 400))
     return reply
   } })
-  const reply = await chat.answer({ userName: 'تجربة', history: [], question })
+  // مثل الجسر الحقيقي: النسخة المسخّنة تُحضَّر قبل السؤال.
+  chat.warmUp()
+  await new Promise(resolve => setTimeout(resolve, 6000))
+  const asked = Date.now()
+  let firstText = 0
+  let lastLength = 0
+  const reply = await chat.answer({
+    userName: 'تجربة', history: [], question,
+    onText: text => {
+      if (!firstText && text) { firstText = Date.now() - asked; console.log(`first words after ${firstText}ms`) }
+      if (text.length - lastLength >= 80 || !text) { lastLength = text.length; console.log(`  …writing (${text.length} chars)`) }
+    },
+  })
+  console.log(`reply after ${Date.now() - asked}ms`)
   console.log(`\n— الرد (${reply.model}) —\n${reply.text}`)
   console.log('\n— الاقتراحات —\n' + (reply.proposals.length ? JSON.stringify(reply.proposals, null, 2) : 'لا شيء'))
   console.log('\n— الفتح على الشاشة —\n' + (reply.screen ? JSON.stringify(reply.screen) : 'لا شيء'))
   console.log('\n— مسار العمل (يُحفظ في meta.trace) —\n' + JSON.stringify(reply.trace, null, 2).slice(0, 4000))
   console.log('\n— الدروس (لا تُحفظ في التجربة) —\n' + (reply.lessons.length ? JSON.stringify(reply.lessons, null, 2) : 'لا شيء'))
+  // النسخة المسخّنة التالية تُبقي البرنامج حيًّا؛ الخروج يقتلها (process.on('exit') في assistant-chat.mjs).
+  process.exit(0)
 }
 
 async function heartbeat(db) {
@@ -970,7 +1064,9 @@ async function main() {
   // محادثة المساعد (الزر العائم): رسائل المدير تُلتقط من assistant_messages (assistant-chat.mjs).
   let assistant = null
   try {
-    assistant = await createAssistantChat({ root: ROOT, db, host: HOST, log, workDir: WORK_DIR, askAgent: agentViaClaude, sonioxKey: ENV.SONIOX_API_KEY })
+    assistant = await createAssistantChat({
+      root: ROOT, db, host: HOST, log, workDir: WORK_DIR, askAgent: agentViaClaude, prewarmAgent, discardAgent, sonioxKey: ENV.SONIOX_API_KEY,
+    })
   } catch (error) {
     log('assistant chat disabled', String(error?.message || error).slice(0, 300))
   }
@@ -983,6 +1079,8 @@ async function main() {
   const startStamp = codeStamp()
   let lastCodeCheck = Date.now()
   let restartPending = false
+  // رسائل المساعد تُلتقط كل ثانية (لا تنتظر دورة الرسم كل 3 ثوانٍ): استعلام صغير على فهرس الرسائل المنتظرة.
+  setInterval(() => { if (!restartPending) void assistant?.tick() }, 1000)
   for (;;) {
     if (!restartPending && Date.now() - lastCodeCheck > CODE_CHECK_MS) {
       lastCodeCheck = Date.now()

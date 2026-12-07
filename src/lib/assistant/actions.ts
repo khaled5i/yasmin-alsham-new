@@ -41,7 +41,7 @@ export const ASSISTANT_ACTIONS_HELP = `الأنواع المتاحة (الخمس
 - save_note: حفظ ملاحظة دائمة يتذكرها المساعد في كل المحادثات (عندما يقول المدير «تذكر» أو «دايمًا» أو «انتبه»). params: { note } — جملة واحدة واضحة كما قصدها المدير.
 
 رواتب عمال التفصيل (نفس أزرار صفحة «الرواتب» ← العامل). worker_name كما في النظام (كثير منها بالإنجليزية: «عمران» = omran)؛ إن لم يطابق تأتيك قائمة الأسماء فاختر منها. month بصيغة YYYY-MM (افتراضيًا الشهر الحالي)، date بصيغة YYYY-MM-DD داخل نفس الشهر (افتراضيًا اليوم، أو آخر يوم إن كان الشهر ماضيًا). المبالغ بالريال.
-- payroll_payment: «دفعة» أو «سلفة» نقدية للعامل من راتب الشهر (في النظام هما نفس الشيء: لا تسأل «سلفة ولا دفعة؟»). params: { worker_name, amount, month?, date?, note?, deduction?, deduction_note? } — مسموح أن تتجاوز المستحق (يصير الباقي بالسالب ويظهر على البطاقة). deduction خصم من الراتب (غياب، غلطة…) ويلزمه deduction_note، ولا يتجاوز المستحق.
+- payroll_payment: «دفعة» أو «سلفة» نقدية للعامل من راتب الشهر (في النظام هما نفس الشيء: لا تسأل «سلفة ولا دفعة؟»). params: { worker_name, amount, month?, date?, note?, deduction?, deduction_note? } — مسموح أن تتجاوز المستحق (يصير الباقي بالسالب ويظهر على البطاقة). deduction خصم من الراتب (غياب، غلطة…) ويلزمه deduction_note، ولا يتجاوز المستحق. إذا راتب الشهر الماضي مو مسدد كامل يرجعلك سؤال: اسأل المدير «على أي شهر؟» ولا تفترض، ثم أرسل month صريح حسب جوابه.
 - payroll_debt: «إضافة دين» مستقل على العامل لا علاقة له براتب الشهر (قرض، مبلغ أخذه ليسدّده لاحقًا). params: { worker_name, amount, month?, date?, note? }
 - payroll_settle: «تسوية دين من الراتب»: يُخصم من مستحق الشهر لسداد دينه المستقل، بلا دفع نقدي. params: { worker_name, amount, month?, date?, note? } — لا يتجاوز المستحق المتاح ولا الدين.
 إن لم يذكر المدير المبلغ أو العامل فاسأله؛ غير ذلك اقترح مباشرة (الشهر والتاريخ لهما افتراض).`
@@ -318,8 +318,28 @@ async function resolvePayroll(client: SupabaseClient, kind: AssistantActionKind,
   if (deduction > remaining + 0.009) return fail(`الخصم ${riyal(deduction)} أكبر من مستحق العامل المتبقي (${riyal(remaining)}).`)
   if (kind === 'payroll_settle' && amount > remaining + 0.009) return fail(`التسوية ${riyal(amount)} أكبر من مستحق العامل المتبقي (${riyal(remaining)}).`)
 
-  const note = str(input.note, 300)
+  // حماية: دفعة على الشهر الحالي وراتب الشهر الماضي مو مسدد كامل ⇒ لازم المدير يحدد الشهر
+  let previousWarning = ''
+  if (kind === 'payroll_payment' && monthText === today.slice(0, 7)) {
+    const prevYear = month === 1 ? year - 1 : year
+    const prevMonth = month === 1 ? 12 : month - 1
+    const prevRow = await readPayrollMonth(client, worker.value.id, prevYear, prevMonth)
+    const prevRemaining = prevRow.ok ? prevRow.value?.remaining_due ?? 0 : 0
+    if (prevRemaining > 0.009) {
+      const prevKey = `${prevYear}-${String(prevMonth).padStart(2, '0')}`
+      if (!str(input.month, 7)) {
+        return fail(`راتب ${monthLabel(prevYear, prevMonth)} لـ ${worker.value.name} مو مسدد كامل (باقي له ${riyal(prevRemaining)}). اسأل المدير قبل الاقتراح: هالدفعة تنحسب على ${monthLabel(prevYear, prevMonth)} ولا على ${monthLabel(year, month)}؟ بعد جوابه أعد الاقتراح مع month صريح (${prevKey} أو ${monthText}).`)
+      }
+      previousWarning = `⚠ راتب ${monthLabel(prevYear, prevMonth)} مو مسدد كامل (باقي له ${riyal(prevRemaining)}) — هالدفعة رح تنحسب على ${monthLabel(year, month)}.`
+    }
+  }
+
+  // دفعة على شهر ماضٍ بلا تاريخ صريح: تُسجَّل بآخر يوم فيه، فنحفظ تاريخ الدفع الحقيقي بالملاحظة
+  const note = kind === 'payroll_payment' && !input.date && monthText !== today.slice(0, 7)
+    ? [str(input.note, 300) || 'دفعة عبر المساعد', `دُفعت بتاريخ ${today}`].join(' — ')
+    : str(input.note, 300)
   const lines = [`${PAYROLL_KIND_LABEL[kind]} لـ ${worker.value.name} عن ${monthLabel(year, month)} بتاريخ ${date}`]
+  if (previousWarning) lines.push(previousWarning)
   if (kind === 'payroll_payment') {
     if (amount > 0) lines.push(`دفعة نقدية: ${riyal(amount)}`)
     if (deduction > 0) lines.push(`خصم من الراتب: ${riyal(deduction)} (${deductionNote})`)

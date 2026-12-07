@@ -33,6 +33,31 @@ final class Prefs {
     boolean askUnknown() { return prefs.getBoolean("ask_unknown", true); }
     void setAskUnknown(boolean value) { prefs.edit().putBoolean("ask_unknown", value).apply(); }
 
+    /** حجم الفقاعة بالـ dp (36–84) وشفافيتها وهي ساكنة (20–100٪). */
+    static final int SIZE_MIN = 36, SIZE_MAX = 84, OPACITY_MIN = 20;
+    int bubbleSizeDp() { return Math.max(SIZE_MIN, Math.min(SIZE_MAX, prefs.getInt("bubble_size", 54))); }
+    void setBubbleSizeDp(int value) { prefs.edit().putInt("bubble_size", value).apply(); }
+    int bubbleOpacity() { return Math.max(OPACITY_MIN, Math.min(100, prefs.getInt("bubble_opacity", 55))); }
+    void setBubbleOpacity(int value) { prefs.edit().putInt("bubble_opacity", value).apply(); }
+
+    /** مكالمة فائتة من زبونة: إشعار فيه حالة طلبها و«اتصل/واتساب/افتح طلبها». */
+    boolean missedCalls() { return prefs.getBoolean("missed_calls", true); }
+    void setMissedCalls(boolean value) { prefs.edit().putBoolean("missed_calls", value).apply(); }
+
+    /** أول فتح للقفل بعد 6 الصبح: إشعار «المهم اليوم». */
+    boolean morningBrief() { return prefs.getBoolean("morning_brief", true); }
+    void setMorningBrief(boolean value) { prefs.edit().putBoolean("morning_brief", value).apply(); }
+    String lastBriefDate() { return prefs.getString("last_brief_date", ""); }
+    void setLastBriefDate(String value) { prefs.edit().putString("last_brief_date", value).apply(); }
+
+    /** آخر «تحليل مكالمات الأسبوع» نبّهنا عليه (createdAt). */
+    String lastDigestSeen() { return prefs.getString("last_digest_seen", ""); }
+    void setLastDigestSeen(String value) { prefs.edit().putString("last_digest_seen", value).apply(); }
+
+    /** الرقم اللي رنّ آخر مرة (لمعرفة المكالمة الفائتة عند الرجوع للخمول). */
+    String ringingNumber() { return prefs.getString("ringing_number", ""); }
+    void setRingingNumber(String value) { prefs.edit().putString("ringing_number", value).apply(); }
+
     int bubbleX(int fallback) { return prefs.getInt("bubble_x", fallback); }
     int bubbleY(int fallback) { return prefs.getInt("bubble_y", fallback); }
     void setBubblePosition(int x, int y) { prefs.edit().putInt("bubble_x", x).putInt("bubble_y", y).apply(); }

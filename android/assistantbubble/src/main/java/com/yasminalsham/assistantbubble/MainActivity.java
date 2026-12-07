@@ -19,6 +19,7 @@ import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
@@ -120,6 +121,30 @@ public final class MainActivity extends Activity {
         return view;
     }
 
+    interface Label { String of(int value); }
+    interface Save { void to(int value); }
+
+    /** شريط سحب؛ يحفظ ويعيد رسم الفقاعة عند رفع الإصبع. */
+    private void slider(LinearLayout box, String title, int min, int max, int value, Label label, Save save) {
+        TextView caption = text(title + ": " + label.of(value), 14, DARK, false);
+        caption.setPadding(0, dp(12), 0, 0);
+        box.addView(caption);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(max - min);
+        bar.setProgress(value - min);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                caption.setText(title + ": " + label.of(progress + min));
+                if (fromUser) save.to(progress + min);
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                if (prefs.serviceEnabled()) BubbleService.start(MainActivity.this, BubbleService.ACTION_REFRESH_BUBBLE);
+            }
+        });
+        box.addView(bar);
+    }
+
     private boolean granted(String permission) { return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED; }
 
     private String[] wantedPermissions() {
@@ -180,6 +205,18 @@ public final class MainActivity extends Activity {
         });
         toggle(five, "إظهار الزر العائم", prefs.bubbleVisible(), (b, on) -> { prefs.setBubbleVisible(on); BubbleService.start(this, BubbleService.ACTION_START); });
         toggle(five, "بطاقة الزبونة لما ترن", prefs.callerCard(), (b, on) -> prefs.setCallerCard(on));
+        slider(five, "الحجم", Prefs.SIZE_MIN, Prefs.SIZE_MAX, prefs.bubbleSizeDp(), value -> {
+            int percent = Math.round(100f * value / 54);
+            return percent + "٪";
+        }, value -> prefs.setBubbleSizeDp(value));
+        slider(five, "الوضوح وهي ساكنة", Prefs.OPACITY_MIN, 100, prefs.bubbleOpacity(), value -> value + "٪",
+                value -> prefs.setBubbleOpacity(value));
+        toggle(five, "ملخص الصبح أول ما تفتح الجوال", prefs.morningBrief(), (b, on) -> prefs.setMorningBrief(on));
+        TextView remove = text("كبسة = يفتح المساعد. ضغطة مطوّلة = احكي أمرك بالصوت (فلّت بعد ما تخلص أو اضغط «إرسال»).\n"
+                + "الشارة الذهبية = اقتراحات بتنطر قرارك، والخضرا = بروفات اليوم.\n"
+                + "لتحذفها عن الشاشة: اسحبها لعلامة ✕ تحت. بترجعها من هون أو من الإشعار.", 12, MUTED, false);
+        remove.setPadding(0, dp(8), 0, 0);
+        five.addView(remove);
 
         // 6) المكالمات
         LinearLayout six = card("٦. تسجيلات المكالمات للمساعد", prefs.sendCalls(), null);
@@ -188,6 +225,7 @@ public final class MainActivity extends Activity {
             if (on) prefs.setLastRecordingSeen(System.currentTimeMillis() / 1000); // من هلق وطالع، مو القديم
         });
         toggle(six, "أرقام مو بالنظام ومو بجهاتي: اسألني بإشعار", prefs.askUnknown(), (b, on) -> prefs.setAskUnknown(on));
+        toggle(six, "زبونة اتصلت وما رديت: إشعار بحالة طلبها وزر واتساب", prefs.missedCalls(), (b, on) -> prefs.setMissedCalls(on));
         TextView how = text("فعّل التسجيل التلقائي بسامسونج: تطبيق الهاتف ← ⋮ ← الإعدادات ← تسجيل المكالمات ← «تسجيل المكالمات تلقائيًا» ← كل المكالمات.\n"
                 + "الأرقام المحفوظة بجهات اتصالك ما بتنبعت أبدًا. الصوت بينحذف من الخادم بعد ما يتفرّغ، والنص بيضل بمحادثة المساعد.\n"
                 + "منيح تخبّر الزبونات إنه المكالمات بتتسجّل لخدمة أفضل.", 12, MUTED, false);

@@ -180,6 +180,8 @@ export const useAuthStore = create<AuthState>()(
           if (typeof window !== 'undefined') {
             localStorage.removeItem('yasmin-auth-user')
             localStorage.removeItem('yasmin-staff-permissions-cache-v2')
+            // آخر محادثة للمساعد الذكي (تُعرض فورًا عند فتحه؛ AssistantWidget.tsx ASSISTANT_CACHE_KEY)
+            localStorage.removeItem('yasmin-assistant-last-v1')
           }
 
           set({ user: null, isLoading: false, error: null })

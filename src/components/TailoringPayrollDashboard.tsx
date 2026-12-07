@@ -60,6 +60,7 @@ export default function TailoringPayrollDashboard({
   const [data, setData] = useState<PayrollWorkspace | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
+  const [prepFailed, setPrepFailed] = useState<string[]>([])
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<WorkerFilter>('all')
   const [salaryFilter, setSalaryFilter] = useState('all')
@@ -79,6 +80,7 @@ export default function TailoringPayrollDashboard({
   const load = useCallback(async () => {
     const id = ++request.current
     setLoading(true)
+    let failedNames: string[] = []
     try {
       const workspace = await getPayrollWorkspace(month, embeddedWorkerId)
       // Preserve automatic fixed salaries for the current month only, never while browsing other months.
@@ -117,12 +119,15 @@ export default function TailoringPayrollDashboard({
             }
           })
         )
-        if (results.some((result) => result.status === 'rejected'))
-          throw new Error('Payroll preparation failed')
+        // فشل تجهيز عامل واحد لا يجب أن يُخفي رواتب الجميع: نعرض البيانات وننبّه باسمه فقط
+        failedNames = missing
+          .filter((_, i) => results[i].status === 'rejected')
+          .map((worker) => worker.user?.full_name || worker.id)
       }
       if (id !== request.current) return
       setData(workspace)
       setError(false)
+      setPrepFailed(failedNames)
       setRevision((v) => v + 1)
     } catch {
       if (id === request.current) setError(true)
@@ -408,6 +413,17 @@ export default function TailoringPayrollDashboard({
             <button className="ms-3 underline" onClick={() => load()}>
               {t('إعادة المحاولة', 'Retry')}
             </button>
+          </div>
+        )}
+        {!error && prepFailed.length > 0 && (
+          <div
+            role="status"
+            className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900"
+          >
+            {t(
+              `تعذر تجهيز الراتب الثابت لهذا الشهر تلقائياً لـ: ${prepFailed.join('، ')}. بقية الرواتب سليمة.`,
+              `Could not auto-prepare this month's fixed salary for: ${prepFailed.join(', ')}. Other payroll data is fine.`
+            )}
           </div>
         )}
         {!data && loading && (

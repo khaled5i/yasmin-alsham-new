@@ -53,6 +53,8 @@ export interface AssistantMessageView {
   actions: AssistantActionView[]
   /** رسالة المستخدم قيد الرد: ماذا يفعل المساعد الآن */
   progress?: string | null
+  /** رسالة المستخدم قيد الرد: نص الرد وهو يُكتب (يكتبه الجسر كل ~0.7 ثانية) */
+  partial?: string | null
   /** رد المساعد: أرقام الطلبات التي تفتح بالضغط */
   orderLinks?: AssistantOrderLink[]
   /** رد المساعد: دروس حفظها من خطئه في هذا الرد (تظهر تحته) */
@@ -61,6 +63,24 @@ export interface AssistantMessageView {
   screen?: AssistantScreenCommand
   /** رسالة مكالمة من فقاعة الجوال: نص المكالمة بعد التفريغ (يظهر تحت «📞 مكالمة…» عند الضغط) */
   callTranscript?: string | null
+}
+
+/** سجل المحادثات (/api/assistant/conversations/، جدول assistant_conversations هجرة 20261207081616). */
+export const ASSISTANT_CONVERSATIONS_TABLE = 'assistant_conversations'
+export const ASSISTANT_CONVERSATION_TITLE_MAX = 120
+/** chat = محادثة عادية؛ call = مكالمة من فقاعة الجوال؛ digest = تحليل مكالمات الأسبوع */
+export type AssistantConversationKind = 'chat' | 'call' | 'digest'
+
+export interface AssistantConversationView {
+  id: string
+  title: string
+  /** اسم كتبه المدير بنفسه (لا أول رسالة) */
+  renamed: boolean
+  kind: AssistantConversationKind
+  /** آخر رسالة من المدير في المحادثة */
+  lastAt: string
+  messageCount: number
+  pinned: boolean
 }
 
 /** أسماء الصفحات كما يعرفها المدير، لسياق السؤال. */
@@ -137,6 +157,7 @@ export const ASSISTANT_SYSTEM = `أنت «مساعد ياسمين الشام»،
 - workload_forecast: ضغط كل خياط هذا الأسبوع مقابل معدله، ومتوسط أيامه من القص للإكمال، للتنبيه قبل التأخير ولاختيار خياط.
 - whatsapp_inbox: محادثات واتساب المحل الأخيرة: من راسلت، من تنتظر ردًا ومن متى، وطلباتها المفتوحة.
 - whatsapp_conversation: رسائل عميلة واحدة على واتساب المحل بالترتيب.
+- call_history: مكالمات الزبونات من جوال المدير وملخّص كل منها (لرقم واحد أو لأيام)، ومع النص عند الحاجة.
 - query_database: استعلام SELECT حر، فقط لما لا تغطيه الأدوات السابقة. إن حسبت به مبلغًا ماليًا فقل إنه حساب تقريبي قد يختلف عن صفحة التقارير.
 - propose_action: اقتراح إجراء. لا يُنفَّذ إلا بعد أن يضغط المدير «تنفيذ» على البطاقة التي تظهر له تحت ردك.
 - open_on_screen: فتح طلب أو تعديل أو صفحة على شاشة المدير فورًا (عرض فقط، بلا «تنفيذ»).

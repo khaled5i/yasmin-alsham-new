@@ -132,7 +132,7 @@ export async function collectDailyFacts(client: SupabaseClient, date: string, op
   const [open, ready, workers, appointments, store, altYesterday, altWeek, newOrders, delivered] = await Promise.all([
     client.from('orders')
       .select('order_number, client_name, due_date, customer_due_date, proof_delivery_date, second_proof_date, has_second_proof, second_proof_completed, worker_id, cut_at, is_pre_booking, is_urgent, is_printed')
-      .in('status', ['pending', 'in_progress']).limit(2000),
+      .in('status', ['pending', 'in_progress']).is('deleted_at', null).limit(2000),
     client.from('orders')
       .select('order_number, client_name, remaining_amount, admin_completed_at, worker_completed_at, updated_at')
       .eq('status', 'completed').limit(2000),

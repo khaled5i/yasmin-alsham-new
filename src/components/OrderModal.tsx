@@ -3,6 +3,7 @@
 import OrderTakerLabel from '@/components/OrderTakerLabel'
 import { getAuthHeader } from '@/lib/client-auth'
 import { useAssistantContextRegistration } from '@/lib/assistant/page-context'
+import OrderCallsSection from '@/components/assistant/OrderCallsSection'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { createPortal } from 'react-dom'
@@ -2514,6 +2515,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
                 {!isWideLayout ? detailsSection : null}
                 {!isWideLayout ? paymentSection : null}
                 {notesSection}
+                {user?.role === 'admin' /* canUseAssistant: chat.ts يجرّ كود الخادم للمتصفح */ ? <OrderCallsSection orderId={order.id} /> : null}
                 {alterationsBlock}
                 {designBlock}
                 {finalDesignSection}
@@ -2974,6 +2976,8 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
                   </div>
                 </div>
               )}
+
+              {user?.role === 'admin' /* canUseAssistant: chat.ts يجرّ كود الخادم للمتصفح */ ? <OrderCallsSection orderId={order.id} variant="classic" /> : null}
 
               <OrderAlterationsSection
                 orderId={order.id}

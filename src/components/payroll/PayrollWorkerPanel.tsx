@@ -34,6 +34,8 @@ import {
   payrollAmounts,
   payrollDate,
   payrollMoney,
+  payrollMonth,
+  shiftPayrollMonth,
   notifyPayrollChanged,
   isDebtSettlement
 } from '@/lib/payroll-display'
@@ -91,6 +93,7 @@ export default function PayrollWorkerPanel({
   const [note, setNote] = useState('')
   const [deduction, setDeduction] = useState('')
   const [deductionNote, setDeductionNote] = useState('')
+  const [monthChoice, setMonthChoice] = useState<'' | 'current' | 'previous'>('')
   const [absentDays, setAbsentDays] = useState<number | null>(null)
   const [absenceError, setAbsenceError] = useState(false)
   const [ongoingSuspension, setOngoingSuspension] = useState(false)
@@ -139,10 +142,22 @@ export default function PayrollWorkerPanel({
   }, [settingsDirty, row?.salary_type, previous?.salary_type, initialFixed, row?.overtime_total])
   const values = payrollAmounts(row, operations)
   const workerName = worker.user?.full_name || worker.id
+  // حماية: دفعة على الشهر الحالي وراتب الشهر الماضي مو مسدد كامل ⇒ لازم يختار المدير على أي شهر تنحسب
+  const previousKey = shiftPayrollMonth(month, -1)
+  const previousMonthRow =
+    previous &&
+    `${previous.payroll_year}-${String(previous.payroll_month).padStart(2, '0')}` === previousKey
+      ? previous
+      : undefined
+  const previousRemaining = Number(previousMonthRow?.remaining_due || 0)
+  const askPayrollMonth =
+    form === 'payment' && month === payrollMonth() && previousRemaining > 0.009
+  const onPrevious = askPayrollMonth && monthChoice === 'previous'
+  const targetRemaining = onPrevious ? previousRemaining : values.remaining
   const available =
     form === 'settlement'
       ? Math.max(0, Math.min(debt, values.remaining))
-      : Math.max(0, values.remaining)
+      : Math.max(0, targetRemaining)
   const deductionAmount = form === 'payment' ? Number(deduction || 0) : 0
   const availablePayment = Math.max(0, available - deductionAmount)
   const paymentAmount = full ? availablePayment : Number(amount || 0)
@@ -221,6 +236,15 @@ export default function PayrollWorkerPanel({
       setError(t('أدخل سبب الخصم ليظهر في السجل.', 'Enter a deduction reason for the ledger.'))
       return
     }
+    if (askPayrollMonth && !monthChoice) {
+      setError(
+        t(
+          'راتب الشهر الماضي مو مسدد كامل. اختر على أي شهر تنحسب هالدفعة.',
+          "Last month's salary isn't fully paid. Choose which month this payment counts toward."
+        )
+      )
+      return
+    }
     if (!date.startsWith(`${month}-`) || date > periodEnd) {
       setError(t('اختر تاريخًا ضمن الشهر المعروض.', 'Choose a date within the displayed month.'))
       return
@@ -258,8 +282,17 @@ export default function PayrollWorkerPanel({
       async () => {
         if (form === 'payment') {
           requestId.current ||= crypto.randomUUID()
+          // على الشهر الماضي: بتاريخ آخر يوم فيه، والتاريخ الحقيقي يبقى في الملاحظة
+          const target = onPrevious
+            ? {
+                monthValue: previousKey,
+                operationDate: payrollDate(previousKey),
+                note: [note.trim(), `دُفعت بتاريخ ${date}`].filter(Boolean).join(' — ')
+              }
+            : {}
           return recordTailoringDisbursement({
             ...base,
+            ...target,
             requestId: requestId.current,
             deduction: deductionAmount,
             deductionNote
@@ -280,6 +313,7 @@ export default function PayrollWorkerPanel({
     setNote('')
     setDeduction('')
     setDeductionNote('')
+    setMonthChoice('')
     requestId.current = null
     setError('')
     setDate(maxDate)
@@ -567,6 +601,62 @@ export default function PayrollWorkerPanel({
                     ? t('تسجيل دين جديد', 'Record new debt')
                     : t('تسوية الدين من مستحق الشهر', 'Settle debt from monthly salary')}
               </legend>
+              {askPayrollMonth && (
+                <div
+                  role="alert"
+                  className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+                >
+                  <p className="font-semibold leading-6">
+                    {t(
+                      `راتب ${previousKey} مو مسدد كامل (باقي له ${money(previousRemaining)}). هالدفعة على أي شهر تنحسب؟`,
+                      `${previousKey} salary isn't fully paid (${money(previousRemaining)} still owed). Which month does this payment count toward?`
+                    )}
+                  </p>
+                  <div role="radiogroup" className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        {
+                          value: 'previous',
+                          label: t(`على ${previousKey}`, `Toward ${previousKey}`),
+                          hint: previousMonthRow?.is_locked
+                            ? t('رواتب الشهر مقفلة', 'Month is locked')
+                            : t('تسدّد من الباقي', 'Pays off what is owed'),
+                          disabled: !!previousMonthRow?.is_locked
+                        },
+                        {
+                          value: 'current',
+                          label: t(`على ${month}`, `Toward ${month}`),
+                          hint: t('سلفة من راتب هالشهر', "Advance on this month's salary"),
+                          disabled: false
+                        }
+                      ] as const
+                    ).map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={monthChoice === option.value}
+                        disabled={option.disabled}
+                        onClick={() => {
+                          setMonthChoice(option.value)
+                          setFull(false)
+                          requestId.current = null
+                          setError('')
+                          setFormDirty(true)
+                        }}
+                        className={`min-h-11 rounded-lg border px-3 py-2 text-start disabled:cursor-not-allowed disabled:opacity-50 ${
+                          monthChoice === option.value
+                            ? 'border-amber-500 bg-white ring-2 ring-amber-300'
+                            : 'border-amber-200 bg-amber-100/60'
+                        }`}
+                      >
+                        <span className="block font-semibold">{option.label}</span>
+                        <span className="block text-xs text-amber-800">{option.hint}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <label className="block text-sm font-medium text-stone-700">
                 {t('المبلغ بالريال', 'Amount in SAR')}
                 <input
@@ -716,8 +806,8 @@ export default function PayrollWorkerPanel({
                         `Debt after this entry: ${money(debt + paymentAmount)}. Salary entitlement is unchanged.`
                       )
                     : t(
-                        `المتبقي من الراتب بعد العملية: ${money(values.remaining - paymentAmount - deductionAmount)}${form === 'settlement' ? `، والدين: ${money(debt - paymentAmount)}` : ''}.`,
-                        `Salary remaining after this entry: ${money(values.remaining - paymentAmount - deductionAmount)}${form === 'settlement' ? `; debt: ${money(debt - paymentAmount)}` : ''}.`
+                        `المتبقي من راتب ${onPrevious ? previousKey : month} بعد العملية: ${money((form === 'payment' ? targetRemaining : values.remaining) - paymentAmount - deductionAmount)}${form === 'settlement' ? `، والدين: ${money(debt - paymentAmount)}` : ''}.`,
+                        `${onPrevious ? previousKey : month} salary remaining after this entry: ${money((form === 'payment' ? targetRemaining : values.remaining) - paymentAmount - deductionAmount)}${form === 'settlement' ? `; debt: ${money(debt - paymentAmount)}` : ''}.`
                       )}
                 </p>
               )}
@@ -733,6 +823,7 @@ export default function PayrollWorkerPanel({
                     setAmount('')
                     setNote('')
                     setFull(false)
+                    setMonthChoice('')
                     setError('')
                     setFormDirty(false)
                   }}

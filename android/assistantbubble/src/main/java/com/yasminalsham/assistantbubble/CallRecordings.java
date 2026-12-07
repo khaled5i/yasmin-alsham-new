@@ -41,7 +41,8 @@ final class CallRecordings {
     interface Notifier {
         void askToSend(JSONObject job);
         void listening(JSONObject job);
-        void replied(String conversationId, String title, String text);
+        /** actions: اقتراحات المساعد في الرد (id, kind, summary, status, link) لأزرار التنفيذ من الإشعار. */
+        void replied(String conversationId, String title, String text, JSONArray actions);
         void failed(String conversationId, String title, String text);
         void cancelAsk(JSONObject job);
     }
@@ -164,6 +165,17 @@ final class CallRecordings {
         }
     }
 
+    /** اسم الرقم بجهات اتصال الجوال، أو "" */
+    static String contactName(Context context, String phone) {
+        if (phone == null || phone.isEmpty() || !has(context, Manifest.permission.READ_CONTACTS)) return "";
+        Uri uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(phone));
+        try (Cursor cursor = context.getContentResolver().query(uri, new String[] {ContactsContract.PhoneLookup.DISPLAY_NAME}, null, null, null)) {
+            return cursor != null && cursor.moveToFirst() && cursor.getString(0) != null ? cursor.getString(0) : "";
+        } catch (Exception error) {
+            return "";
+        }
+    }
+
     // ------------------------------------------------------------------ process
 
     static synchronized void process(Context context, Notifier notifier) throws Exception {
@@ -267,6 +279,14 @@ final class CallRecordings {
     // ------------------------------------------------------------------ poll
 
     /** هل بقي ما ننتظره؟ (لتسريع المتابعة) */
+    /** محادثة جديدة (أمر صوتي من الفقاعة) ننتظر ردها ونرسله إشعارًا. */
+    static synchronized void follow(Context context, String conversationId, String title) throws Exception {
+        Prefs prefs = new Prefs(context);
+        JSONArray polls = new JSONArray(prefs.json(POLLS));
+        polls.put(new JSONObject().put("conversationId", conversationId).put("title", title).put("since", System.currentTimeMillis()));
+        prefs.setJson(POLLS, polls.toString());
+    }
+
     static boolean polling(Context context) {
         try { return new JSONArray(new Prefs(context).json(POLLS)).length() > 0; } catch (Exception error) { return false; }
     }
@@ -283,13 +303,14 @@ final class CallRecordings {
             try {
                 JSONArray messages = Api.get(context, "/api/assistant/chat/?conversation=" + Uri.encode(conversationId)).optJSONArray("messages");
                 String reply = null;
+                JSONArray actions = null;
                 String failure = null;
                 for (int m = 0; messages != null && m < messages.length(); m++) {
                     JSONObject message = messages.getJSONObject(m);
-                    if ("assistant".equals(message.optString("role"))) reply = message.optString("content");
+                    if ("assistant".equals(message.optString("role"))) { reply = message.optString("content"); actions = message.optJSONArray("actions"); }
                     else if ("failed".equals(message.optString("status"))) failure = message.optString("error", "تعذر الرد.");
                 }
-                if (reply != null) { notifier.replied(conversationId, poll.optString("title"), reply); continue; }
+                if (reply != null) { notifier.replied(conversationId, poll.optString("title"), reply, actions == null ? new JSONArray() : actions); continue; }
                 if (failure != null) { notifier.failed(conversationId, poll.optString("title"), failure); continue; }
             } catch (Exception error) {
                 // شبكة: نعيد المحاولة في الدورة التالية

@@ -1,10 +1,11 @@
 // محادثة المساعد الذكي (الزر العائم) — تعمل داخل الجسر (bridge.mjs).
 //
-// الموقع يحفظ رسالة المدير في assistant_messages بحالة pending. الجسر يلتقطها (tick كل ثانيتين)، ثم:
+// الموقع يحفظ رسالة المدير في assistant_messages بحالة pending. الجسر يلتقطها (tick كل ثانية)، ثم:
 //   1. يتحقق أن صاحب الرسالة ما زال مسموحًا له (src/lib/assistant/chat.ts: canUseAssistant).
 //   2. يشغّل Opus عبر Claude Code بأدوات assistant-mcp.mjs فقط (أرقام ثابتة، قراءة القاعدة، اقتراح إجراء)،
 //      مع ملاحظات المدير الدائمة (assistant_notes) وسياق الصفحة التي سأل منها (meta.context).
-//      أثناء الرد يكتب في meta.progress ماذا يفعل الآن، فيظهر للمدير.
+//      أثناء الرد يكتب في meta.progress ماذا يفعل الآن، وفي meta.partial نص الرد وهو يُكتب، فيظهران للمدير.
+//      السرعة: نسخة Opus «مسخّنة» جاهزة دائمًا (prewarmAgent) بنفس التعليمات والأدوات؛ توفّر 3–4 ثوانٍ من كل رد.
 //   3. يحفظ رد المساعد واقتراحاته، وأرقام الطلبات المذكورة فيه (meta.orderLinks) لتصير روابط.
 //      الاقتراح لا يُنفَّذ هنا أبدًا؛ ينفّذه الخادم بعد ضغطة «تنفيذ».
 //   4. الدروس التي سجّلها المساعد من أخطائه (save_lesson) تُحفظ فورًا في assistant_notes بلا created_by
@@ -26,7 +27,13 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const CHECK_MS = 2000
+const CHECK_MS = 1000
+/** تنظيف الرسائل القديمة وفحص تحليل الأسبوع: لا داعي لهما كل ثانية. */
+const MAINTENANCE_MS = 30_000
+/** النسخة المسخّنة من Opus تُجدَّد بعد هذه المدة بلا استعمال (لا تبقى ساعات معلّقة). */
+const WARM_MAX_AGE_MS = 20 * 60_000
+/** أقصى تكرار لكتابة النص الجاري في القاعدة أثناء الرد. */
+const PARTIAL_WRITE_MS = 700
 const RETRY_AFTER_ERROR_MS = 60_000
 /** رسالة انتظرت أطول من هذا (الكمبيوتر كان مطفأ) لا يُرد عليها؛ يعيد المدير سؤاله. */
 const STALE_MS = 30 * 60_000
@@ -43,9 +50,14 @@ const STOP_CHECK_MS = 1500
 const MAX_NOTES = 40
 /** دروس المساعد من أخطائه: يبقى أحدثها فقط، والأقدم يُحذف حذفًا ناعمًا. */
 const MAX_LESSONS = 20
+/** تحليل مكالمات الأسبوع: صباح السبت (الرياض) من هذه الساعة، مرة كل 6 أيام على الأكثر. */
+const DIGEST_WEEKDAY = 6
+const DIGEST_HOUR = 9
+const DIGEST_GAP_MS = 6 * 24 * 60 * 60_000
+const DIGEST_CHECK_MS = 30 * 60_000
 export const ASSISTANT_TOOLS = [
   'sales_summary', 'orders_overview', 'order_details', 'customer_profile', 'workload_forecast', 'query_database', 'propose_action', 'save_lesson',
-  'whatsapp_inbox', 'whatsapp_conversation', 'open_on_screen',
+  'whatsapp_inbox', 'whatsapp_conversation', 'open_on_screen', 'call_history',
 ].map(name => `mcp__yasmin__${name}`)
 
 export async function loadAssistantLib(root) {
@@ -84,8 +96,34 @@ function prepareRun(workDir) {
  * db: عميل الخدمة · host: اسم الكمبيوتر · log: سجل الجسر · workDir: مجلد مؤقت
  * askAgent({ system, text, mcpConfigFile, allowedTools, cwd, timeoutMs }) ⇒ { text, model, toolCalls } (يرمي عند الفشل)
  */
-export async function createAssistantChat({ root, db, host, log, workDir, askAgent, sonioxKey = '' }) {
+export async function createAssistantChat({ root, db, host, log, workDir, askAgent, prewarmAgent = null, discardAgent = null, sonioxKey = '' }) {
   const lib = await loadAssistantLib(root)
+
+  // نسخة Opus جاهزة للرد التالي (prewarmAgent في bridge.mjs): نفس التعليمات والأدوات، وملف MCP خاص بها.
+  // تُستعمل مرة واحدة ثم تُحضَّر غيرها؛ وإن ماتت أو طال انتظارها تُرمى ويُرجع للتشغيل العادي.
+  let spare = null
+  const dropSpare = () => {
+    if (!spare) return
+    try { discardAgent?.(spare.proc) } catch { /* */ }
+    spare.run.cleanup()
+    spare = null
+  }
+  // Opus غير متاح (أو فشل التسخين): لا نعيد المحاولة كل ثانية.
+  let nextWarmTry = 0
+  const refillSpare = () => {
+    if (!prewarmAgent || spare || Date.now() < nextWarmTry) return
+    const run = prepareRun(workDir)
+    let proc = null
+    try { proc = prewarmAgent({ system: lib.ASSISTANT_SYSTEM, mcpConfigFile: run.mcpConfigFile, allowedTools: ASSISTANT_TOOLS, cwd: run.dir }) } catch { proc = null }
+    if (!proc) { run.cleanup(); nextWarmTry = Date.now() + 60_000; return }
+    spare = { run, proc, at: Date.now() }
+  }
+  const takeSpare = () => {
+    const taken = spare
+    spare = null
+    return taken
+  }
+  process.on('exit', dropSpare)
 
   /** تسجيل مكالمة من الفقاعة ⇒ نص بأسطر «المتحدث 1: …». */
   async function transcribeCall(call, signal) {
@@ -126,8 +164,9 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
   let checking = false
 
   /** سؤال واحد ⇒ رد واقتراحات. لا يكتب في القاعدة (onProgress يُستدعى عند تغيّر ما يفعله المساعد). */
-  async function answer({ userName, history, question, context = null, notes = [], lessons = [], onProgress, signal }) {
-    const run = prepareRun(workDir)
+  async function answer({ userName, history, question, context = null, notes = [], lessons = [], onProgress, onText, signal }) {
+    const warm = takeSpare()
+    const run = warm?.run ?? prepareRun(workDir)
     let shown = ''
     const watcher = onProgress ? setInterval(() => {
       const current = run.readProgress()
@@ -142,11 +181,14 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
         cwd: run.dir,
         timeoutMs: REPLY_TIMEOUT_MS,
         signal,
+        warm: warm?.proc,
+        onText,
       })
       return { text: lib.cleanAssistantReply(reply.text), model: reply.model, toolCalls: reply.toolCalls, trace: reply.trace ?? [], proposals: run.readProposals(), lessons: run.readLessons(), screen: run.readScreen() }
     } finally {
       if (watcher) clearInterval(watcher)
       run.cleanup()
+      refillSpare()
     }
   }
 
@@ -254,12 +296,30 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
           return
         }
         question = lib.calls.buildCallQuestion(meta.call, transcript)
+      } else if (meta.digest && typeof meta.digest === 'object') {
+        question = lib.calls.buildDigestQuestion(String(meta.digest.from ?? ''), String(meta.digest.to ?? ''))
+      }
+      // ما يفعله المساعد الآن (progress) ونص الرد وهو يُكتب (partial): يقرؤهما الزر العائم أثناء الانتظار.
+      const live = { progress: '', partial: '' }
+      const writeLive = () => db.from(messages).update({ meta: { ...meta, ...live } }).eq('id', message.id).eq('status', 'processing')
+      let partialTimer = null
+      let lastPartialWrite = 0
+      const flushPartial = () => {
+        partialTimer = null
+        lastPartialWrite = Date.now()
+        Promise.resolve(writeLive()).catch(() => {})
       }
       const reply = await answer({
         userName: String(user.full_name ?? '').trim(), history, question, context: meta.context ?? null, notes, lessons,
-        onProgress: progress => db.from(messages).update({ meta: { ...meta, progress } }).eq('id', message.id).eq('status', 'processing'),
+        onProgress: progress => { live.progress = progress; return writeLive() },
+        onText: text => {
+          live.partial = lib.cleanAssistantReply(text).slice(0, lib.ASSISTANT_MAX_MESSAGE_LENGTH * 4)
+          if (partialTimer) return
+          partialTimer = setTimeout(flushPartial, Math.max(0, PARTIAL_WRITE_MS - (Date.now() - lastPartialWrite)))
+        },
         signal: stop.signal,
       })
+      if (partialTimer) { clearTimeout(partialTimer); partialTimer = null }
       // أُوقف بعد أن أنهى Opus وقبل الحفظ: لا رد ولا اقتراحات ولا دروس.
       if (stop.signal.aborted || !(await stillWanted())) return
       const links = await orderLinks(reply.text)
@@ -279,7 +339,8 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
         })))
         if (actionsError) log('assistant: saving proposals failed', actionsError.message)
       }
-      await finish({ status: 'done' })
+      // النص الجاري وما كان يفعله لا حاجة لهما بعد الرد (الرد محفوظ كاملًا في رسالته).
+      await finish({ status: 'done', meta })
       log('assistant reply', message.id, `${Math.round((Date.now() - started) / 1000)}s`, `${reply.toolCalls} tool call(s)`, `${reply.proposals.length} proposal(s)`, `${learned.length} lesson(s)`, reply.screen ? `screen ${reply.screen.kind}` : '')
     } catch (error) {
       if (stop.signal.aborted) return
@@ -294,13 +355,44 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
     }
   }
 
+  // تحليل مكالمات الأسبوع: رسالة pending باسم صاحب آخر مكالمة، فيظهر بمحادثاته ويُنبَّه عليه بالفقاعة.
+  let nextDigestCheck = 0
+  async function maybeQueueDigest() {
+    if (Date.now() < nextDigestCheck) return
+    nextDigestCheck = Date.now() + DIGEST_CHECK_MS
+    const now = lib.riyadhNow()
+    if (new Date(`${now.date}T12:00:00Z`).getUTCDay() !== DIGEST_WEEKDAY || now.hour < DIGEST_HOUR) return
+    const { data: last, error } = await db.from(messages).select('id').eq('role', 'user').not('meta->digest', 'is', null)
+      .gte('created_at', new Date(Date.now() - DIGEST_GAP_MS).toISOString()).limit(1)
+    if (error || last?.length) return
+    const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60_000)
+    const { data: calls } = await db.from(messages).select('user_id').eq('role', 'user').eq('status', 'done').not('meta->call', 'is', null)
+      .gte('created_at', weekAgo.toISOString()).order('created_at', { ascending: false }).limit(1)
+    if (!calls?.length) return
+    const from = weekAgo.toLocaleDateString('en-CA', { timeZone: 'Asia/Riyadh' })
+    const { error: insertError } = await db.from(messages).insert({
+      conversation_id: randomUUID(), user_id: calls[0].user_id, role: 'user', status: 'pending',
+      content: lib.calls.CALLS_DIGEST_LABEL, meta: { digest: { from, to: now.date } },
+    })
+    if (insertError) log('assistant: weekly calls digest not queued', insertError.message)
+    else log('assistant: weekly calls digest queued', from, now.date)
+  }
+
+  let nextMaintenance = 0
   async function check() {
-    // رسائل قديمة انتظرت والكمبيوتر مطفأ: تُعلَّم فاشلة بدل الرد بعد ساعات.
-    const stale = new Date(Date.now() - STALE_MS).toISOString()
-    await db.from(messages).update({ status: 'failed', error: 'لم يكن كمبيوتر المساعد شغالًا وقت السؤال. أعد إرساله.', finished_at: new Date().toISOString() })
-      .eq('status', 'pending').eq('role', 'user').lt('created_at', stale).is('meta->call', null)
-    await db.from(messages).update({ status: 'failed', error: 'كمبيوتر المساعد كان مطفأ يومين؛ المكالمة ما انفرّغت.', finished_at: new Date().toISOString() })
-      .eq('status', 'pending').eq('role', 'user').lt('created_at', new Date(Date.now() - CALL_STALE_MS).toISOString()).not('meta->call', 'is', null)
+    if (Date.now() >= nextMaintenance) {
+      nextMaintenance = Date.now() + MAINTENANCE_MS
+      await maybeQueueDigest().catch(error => log('assistant: digest check failed', String(error?.message || error).slice(0, 200)))
+      // رسائل قديمة انتظرت والكمبيوتر مطفأ: تُعلَّم فاشلة بدل الرد بعد ساعات.
+      const stale = new Date(Date.now() - STALE_MS).toISOString()
+      await db.from(messages).update({ status: 'failed', error: 'لم يكن كمبيوتر المساعد شغالًا وقت السؤال. أعد إرساله.', finished_at: new Date().toISOString() })
+        .eq('status', 'pending').eq('role', 'user').lt('created_at', stale).is('meta->call', null).is('meta->digest', null)
+      await db.from(messages).update({ status: 'failed', error: 'كمبيوتر المساعد كان مطفأ يومين؛ المكالمة ما انفرّغت.', finished_at: new Date().toISOString() })
+        .eq('status', 'pending').eq('role', 'user').lt('created_at', new Date(Date.now() - CALL_STALE_MS).toISOString()).not('meta->call', 'is', null)
+    }
+    // النسخة المسخّنة: تُجدَّد إن ماتت أو طال انتظارها، وتُحضَّر إن لم توجد (مثلًا بعد تشغيل الجسر أو ظهور Opus).
+    if (spare && (spare.proc.child.exitCode !== null || Date.now() - spare.at > WARM_MAX_AGE_MS)) dropSpare()
+    refillSpare()
 
     while (running.size < MAX_PARALLEL) {
       const { data: next, error } = await db.from(messages).select('id').eq('status', 'pending').eq('role', 'user').order('created_at').limit(1)
@@ -323,6 +415,8 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
   return {
     isBusy: () => running.size > 0,
     answer,
+    /** للتجربة (bridge.mjs --assistant): يحضّر النسخة المسخّنة الآن. */
+    warmUp: refillSpare,
     async tick() {
       if (checking || Date.now() < nextCheck) return
       nextCheck = Date.now() + CHECK_MS

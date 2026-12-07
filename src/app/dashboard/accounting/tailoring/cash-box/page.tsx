@@ -43,6 +43,7 @@ import { useWorkerPermissions } from '@/hooks/useWorkerPermissions'
 import {
   getCashBoxBalance,
   getCashBoxAdvanceWorkers,
+  getPreviousMonthPayrollBalance,
   getCashBoxTransactions,
   withdrawFromCashBox,
   withdrawWorkerAdvanceFromCashBox,
@@ -56,6 +57,7 @@ import type {
   CashBoxTransaction,
   CashBoxTransactionType,
   CreateCashBoxWithdrawalResult,
+  PreviousMonthPayrollBalance,
 } from '@/types/simple-accounting'
 
 type MovementFilter = 'all' | 'in' | 'out'
@@ -152,7 +154,17 @@ type WithdrawalKind = 'regular' | 'advance'
 
 type WithdrawalSubmission =
   | { kind: 'regular'; amount: number; reason: string }
-  | { kind: 'advance'; amount: number; workerId: string; requestId: string; note: string }
+  | {
+      kind: 'advance'
+      amount: number
+      workerId: string
+      requestId: string
+      note: string
+      payrollMonth: 'current' | 'previous'
+      payrollMonthLabel: string
+    }
+
+const AR_MONTH_NAMES = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر']
 
 interface WithdrawalModalProps {
   balance: number
@@ -174,11 +186,18 @@ function WithdrawalModal({
   const [workers, setWorkers] = useState<CashBoxAdvanceWorker[] | null>(null)
   const [workersError, setWorkersError] = useState('')
   const [error, setError] = useState('')
-  // معرّف ثابت لكل محاولة سلفة؛ يتجدد عند تغيير العامل أو المبلغ
+  // راتب الشهر الماضي للعامل المختار: إن لم يُسدَّد كامل يجب اختيار الشهر الذي تنحسب عليه السلفة
+  const [previousBalance, setPreviousBalance] = useState<PreviousMonthPayrollBalance | null>(null)
+  const [previousLoading, setPreviousLoading] = useState(false)
+  const [monthChoice, setMonthChoice] = useState<'' | 'current' | 'previous'>('')
+  // معرّف ثابت لكل محاولة سلفة؛ يتجدد عند تغيير العامل أو المبلغ أو الشهر
   const advanceRequestId = useRef<string | null>(null)
   const isAdvance = kind === 'advance'
   const numericAmount = Number(amount)
   const todayLabel = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Riyadh' })
+  const currentMonthName = AR_MONTH_NAMES[Number(todayLabel.slice(5, 7)) - 1]
+  const previousMonthName = previousBalance ? AR_MONTH_NAMES[previousBalance.month - 1] : ''
+  const previousUnpaid = Boolean(previousBalance && previousBalance.remainingDue > 0.009)
   const balanceAfter =
     Number.isFinite(numericAmount) && numericAmount > 0
       ? Math.max(0, balance - numericAmount)
@@ -211,7 +230,28 @@ function WithdrawalModal({
 
   useEffect(() => {
     advanceRequestId.current = null
-  }, [amount, workerId])
+  }, [amount, workerId, monthChoice])
+
+  useEffect(() => {
+    setPreviousBalance(null)
+    setMonthChoice('')
+    if (!isAdvance || !workerId) return
+    let cancelled = false
+    setPreviousLoading(true)
+    getPreviousMonthPayrollBalance(workerId)
+      .then((value) => {
+        if (!cancelled) setPreviousBalance(value)
+      })
+      .catch((loadError) => {
+        if (!cancelled) setError(getErrorMessage(loadError))
+      })
+      .finally(() => {
+        if (!cancelled) setPreviousLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isAdvance, workerId])
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
@@ -229,6 +269,14 @@ function WithdrawalModal({
       setError('اختر العامل الذي استلم السلفة.')
       return
     }
+    if (isAdvance && previousLoading) {
+      setError('لحظة، عم نتحقق من راتب الشهر الماضي.')
+      return
+    }
+    if (isAdvance && previousUnpaid && !monthChoice) {
+      setError(`راتب ${previousMonthName} مو مسدد كامل. اختر على أي شهر تنحسب السلفة.`)
+      return
+    }
     if (!isAdvance && reason.trim().length < 3) {
       setError('اكتب سببًا واضحًا للسحب من 3 أحرف على الأقل.')
       return
@@ -237,12 +285,15 @@ function WithdrawalModal({
     try {
       if (isAdvance) {
         advanceRequestId.current ||= crypto.randomUUID()
+        const payrollMonth = monthChoice === 'previous' ? 'previous' : 'current'
         await onSubmit({
           kind: 'advance',
           amount: numericAmount,
           workerId,
           requestId: advanceRequestId.current,
           note: reason.trim(),
+          payrollMonth,
+          payrollMonthLabel: payrollMonth === 'previous' ? previousMonthName : currentMonthName,
         })
       } else {
         await onSubmit({ kind: 'regular', amount: numericAmount, reason: reason.trim() })
@@ -360,6 +411,57 @@ function WithdrawalModal({
               {workersError ? (
                 <p className="mt-2 text-xs font-bold text-rose-600">{workersError}</p>
               ) : null}
+              {previousLoading ? (
+                <p className="mt-2 text-xs font-bold text-stone-500">جارٍ التحقق من راتب الشهر الماضي...</p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {isAdvance && previousUnpaid && previousBalance ? (
+            <div
+              role="alert"
+              className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+            >
+              <p className="flex items-start gap-2 font-bold leading-6">
+                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                <span>
+                  راتب {previousMonthName} لهالعامل مو مسدد كامل (باقي له{' '}
+                  {formatCurrency(previousBalance.remainingDue)}). هالسلفة على أي شهر تنحسب؟
+                </span>
+              </p>
+              <div role="radiogroup" aria-label="شهر السلفة" className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    { value: 'previous', label: `على ${previousMonthName}`, hint: 'تسدّد من الباقي', disabled: previousBalance.isLocked },
+                    { value: 'current', label: `على ${currentMonthName}`, hint: 'سلفة من راتب هالشهر', disabled: false },
+                  ] as const
+                ).map((option) => {
+                  const active = monthChoice === option.value
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={submitting || option.disabled}
+                      onClick={() => {
+                        setMonthChoice(option.value)
+                        setError('')
+                      }}
+                      className={`rounded-xl border px-3 py-2.5 text-start transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                        active
+                          ? 'border-amber-500 bg-white shadow-sm ring-2 ring-amber-300'
+                          : 'border-amber-200 bg-amber-100/60 hover:bg-white'
+                      }`}
+                    >
+                      <span className="block font-black">{option.label}</span>
+                      <span className="block text-xs text-amber-800">
+                        {option.disabled ? 'رواتب الشهر مقفلة' : option.hint}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
             </div>
           ) : null}
 
@@ -430,7 +532,7 @@ function WithdrawalModal({
             <CalendarClock className="h-5 w-5 shrink-0 text-stone-500" />
             <p>
               {isAdvance
-                ? `ستُسجَّل السلفة دفعةً على راتب العامل في قسم الرواتب بملاحظة «سحب من الصندوق بتاريخ ${todayLabel}»، ثم يُرسل أمر فتح الدرج.`
+                ? `ستُسجَّل السلفة دفعةً على راتب ${monthChoice === 'previous' ? previousMonthName : currentMonthName} للعامل في قسم الرواتب بملاحظة «سحب من الصندوق بتاريخ ${todayLabel}»، ثم يُرسل أمر فتح الدرج.`
                 : 'سيُسجّل التاريخ والوقت تلقائيًا، ثم يُرسل أمر فتح الدرج بعد نجاح الحفظ.'}
             </p>
           </div>
@@ -574,9 +676,10 @@ function CashBoxContent() {
           amount: submission.amount,
           requestId: submission.requestId,
           note: submission.note,
+          payrollMonth: submission.payrollMonth,
         })
         result = advance
-        successMessage = `تم تسجيل سلفة ${formatCurrency(advance.withdrawal.amount)} للعامل ${advance.workerName} وإضافتها في الرواتب`
+        successMessage = `تم تسجيل سلفة ${formatCurrency(advance.withdrawal.amount)} للعامل ${advance.workerName} على راتب ${submission.payrollMonthLabel}`
       } else {
         result = await withdrawFromCashBox({
           branch: 'tailoring',

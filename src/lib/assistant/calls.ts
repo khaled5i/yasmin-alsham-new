@@ -21,6 +21,8 @@ export interface AssistantCallMeta {
   /** مسار الملف في ASSISTANT_CALLS_BUCKET: <user_id>/<uuid>.<ext> */
   path: string
   phone: string
+  /** phoneKey(phone): للبحث عن مكالمات نفس الزبونة (ذاكرة البطاقة، سجل المكالمات بالطلب) */
+  phoneKey?: string
   direction: CallDirection
   startedAt: string
   durationSec: number
@@ -47,11 +49,32 @@ export interface CallerAlteration {
   remaining: number | null
 }
 
+/** مكالمة سابقة لُخّصت: للبطاقة عند الرنين، ولسجل المكالمات في نافذة الطلب، ولأداة call_history. */
+export interface PastCall {
+  conversationId: string
+  at: string
+  direction: CallDirection
+  durationSec: number
+  phone: string
+  customerName: string | null
+  /** أول فقرة من رد المساعد (شو بدها وشو اتفقنا) */
+  summary: string | null
+  /** رد المساعد كاملًا */
+  reply: string | null
+  transcript: string | null
+  status: string
+}
+
 export interface CallerInfo {
   phone: string
   name: string | null
   orders: CallerOrder[]
   alterations: CallerAlteration[]
+  /** آخر مكالمتين ملخّصتين مع نفس الرقم */
+  lastCalls?: Pick<PastCall, 'at' | 'direction' | 'summary'>[]
+  /** للمكالمة الفائتة: رقم واتساب دولي ورسالة جاهزة حسب حالة طلبها */
+  whatsappPhone?: string
+  missedMessage?: string
 }
 
 const ORDER_STATUS_LABELS: Record<string, string> = {
@@ -85,7 +108,7 @@ export async function lookupCaller(db: SupabaseClient, rawPhone: unknown): Promi
   const [orders, alterations] = await Promise.all([
     db.from('orders')
       .select('id, order_number, client_name, status, due_date, proof_delivery_date, second_proof_date, remaining_amount, created_at')
-      .ilike('client_phone', `%${key}`).order('created_at', { ascending: false }).limit(12),
+      .ilike('client_phone', `%${key}`).is('deleted_at', null).order('created_at', { ascending: false }).limit(12),
     db.from('alterations')
       .select('id, alteration_number, client_name, alteration_due_date, remaining_amount, order_received_date, created_at')
       .ilike('client_phone', `%${key}`).gte('order_received_date', since).order('created_at', { ascending: false }).limit(3),
@@ -102,9 +125,13 @@ export async function lookupCaller(db: SupabaseClient, rawPhone: unknown): Promi
 
   const name = [...orderRows, ...(alterations.data ?? [])]
     .map(row => String((row as { client_name?: unknown }).client_name ?? '').trim()).find(Boolean) ?? null
-  if (!orderRows.length && !(alterations.data ?? []).length) return { phone: displayPhone(key), name: null, orders: [], alterations: [] }
+  const lastCalls = (await callHistory(db, { phone: key, limit: 4 }).catch(() => []))
+    .filter(call => call.summary).slice(0, 2).map(call => ({ at: call.at, direction: call.direction, summary: call.summary }))
+  if (!orderRows.length && !(alterations.data ?? []).length) {
+    return { phone: displayPhone(key), name: null, orders: [], alterations: [], lastCalls, whatsappPhone: whatsappPhone(key), missedMessage: missedCallMessage({ name: null, orders: [] }) }
+  }
 
-  return {
+  const info: CallerInfo = {
     phone: displayPhone(key),
     name,
     orders: [...open, ...recent].slice(0, 5).map(row => ({
@@ -122,7 +149,84 @@ export async function lookupCaller(db: SupabaseClient, rawPhone: unknown): Promi
       dueDate: row.alteration_due_date ?? null,
       remaining: num(row.remaining_amount),
     })),
+    lastCalls,
+    whatsappPhone: whatsappPhone(key),
   }
+  info.missedMessage = missedCallMessage(info)
+  return info
+}
+
+const ASSISTANT_MESSAGES = 'assistant_messages'
+
+/** أول فقرة مفيدة من رد المساعد (بلا عناوين ونقاط تنسيق) مقصوصة على max حرف. */
+export function replySummary(reply: string | null | undefined, max = 220): string | null {
+  const text = String(reply ?? '').trim()
+  if (!text) return null
+  const first = text.split(/\n\s*\n/).filter(part => !/^\s*#/.test(part))
+    .map(part => part.replace(/^[>*\-\s]+/gm, '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim()).find(Boolean) ?? ''
+  return first.length > max ? `${first.slice(0, max - 1).trimEnd()}…` : first || null
+}
+
+/**
+ * مكالمات الفقاعة المحفوظة (الأحدث أولًا): لرقم واحد أو لكل الأرقام خلال days يومًا.
+ * withTranscripts=false يُرجع transcript فارغًا (أخف للبطاقة والقوائم).
+ */
+export async function callHistory(
+  db: SupabaseClient,
+  options: { phone?: unknown; days?: number; limit?: number; withTranscripts?: boolean; userId?: string },
+): Promise<PastCall[]> {
+  const key = options.phone === undefined || options.phone === null || options.phone === '' ? '' : phoneKey(options.phone)
+  if (options.phone && !key) return []
+  let query = db.from(ASSISTANT_MESSAGES)
+    .select('conversation_id, created_at, status, meta')
+    .eq('role', 'user').not('meta->call', 'is', null)
+    .order('created_at', { ascending: false }).limit(Math.max(1, Math.min(200, options.limit ?? 20)))
+  if (key) query = query.eq('meta->call->>phoneKey', key)
+  if (options.userId) query = query.eq('user_id', options.userId)
+  if (options.days) query = query.gte('created_at', new Date(Date.now() - options.days * 86_400_000).toISOString())
+  const { data: rows, error } = await query
+  if (error) throw new Error(error.message)
+  if (!rows?.length) return []
+  const conversations = rows.map(row => row.conversation_id)
+  const { data: replies, error: replyError } = await db.from(ASSISTANT_MESSAGES)
+    .select('conversation_id, content').eq('role', 'assistant').in('conversation_id', conversations)
+  if (replyError) throw new Error(replyError.message)
+  const replyOf = new Map((replies ?? []).map(row => [row.conversation_id, String(row.content ?? '')]))
+  return rows.map(row => {
+    const call = ((row.meta as { call?: AssistantCallMeta } | null)?.call ?? {}) as AssistantCallMeta
+    const reply = replyOf.get(row.conversation_id) ?? null
+    return {
+      conversationId: String(row.conversation_id),
+      at: call.startedAt || String(row.created_at),
+      direction: call.direction === 'out' ? 'out' : 'in',
+      durationSec: Number(call.durationSec) || 0,
+      phone: displayPhone(call.phone),
+      customerName: call.customerName ?? null,
+      summary: replySummary(reply),
+      reply,
+      transcript: options.withTranscripts ? (call.transcript ?? null) : null,
+      status: String(row.status),
+    }
+  })
+}
+
+/** رقم واتساب دولي بلا + (9665xxxxxxxx) أو '' */
+export function whatsappPhone(raw: unknown): string {
+  const key = phoneKey(raw)
+  return /^5\d{8}$/.test(key) ? `966${key}` : key.length >= 10 ? key : ''
+}
+
+/** رسالة واتساب جاهزة لمكالمة فائتة، من حالة طلبها الحقيقية (بلا ذكاء اصطناعي: فورية ومجانية). */
+export function missedCallMessage(caller: Pick<CallerInfo, 'name' | 'orders'>): string {
+  const first = String(caller.name ?? '').trim().split(/\s+/)[0]
+  const hello = first ? `أهلين ${first} 🌸` : 'أهلين 🌸'
+  const open = caller.orders.filter(order => order.status !== 'delivered' && order.status !== 'cancelled')
+  const ready = open.find(order => order.status === 'completed')
+  const sign = '\nياسمين الشام'
+  if (ready) return `${hello}\nشفت اتصالك وما قدرت رد. فستانك (طلب ${ready.number}) جاهز للاستلام، ومنتشرف فيكِ بأي وقت يناسبك.${sign}`
+  const proof = open.find(order => order.proofDate)
+  if (proof) return `${hello}\nشفت اتصالك وما قدرت رد. موعد البروفا لطلبك ${proof.number} بتاريخ ${proof.proofDate}. إذا بدك شي أو تغيير بالموعد ابعتيلي هون.${sign}`
+  return `${hello}\nشفت اتصالك وما قدرت رد، رح ارجعلك بأقرب وقت. إذا في شي مستعجل ابعتيلي هون.${sign}`
 }
 
 const duration = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`
@@ -144,11 +248,28 @@ export function buildCallQuestion(call: AssistantCallMeta, transcript: string): 
 1. بسطرين أو ثلاثة: شو بدها بالضبط، وشو اتفقنا عليه (مواعيد، مبالغ، تعديلات، قماش).
 2. اربطها بطلبها أو تعديلها من النظام إن وُجد (تحقق بالأدوات لا بالتخمين)، واذكر أي تعارض مع المسجّل (موعد مختلف، مبلغ مختلف).
 3. إن كان في شي لازم ينعمل بالنظام (تغيير موعد بروفا أو تسليم، تسجيل دفعة، ملاحظة على الطلب، رسالة واتساب) اقترحه بـ propose_action ليظهر بزر «تنفيذ»؛ لا تنفّذ شيئًا بنفسك.
-4. إن كانت تسأل عن طلب معيّن افتحه بـ open_on_screen حتى يظهر زر «افتح الطلب».
+4. إن اتفقنا على شي محدد (موعد، مبلغ، تعديل) اقترح أيضًا رسالة واتساب تأكيد للزبونة بـ propose_action من نوع whatsapp_message (بالموعد/المبلغ كما اتُّفق، قصيرة ومهذبة) ليرسلها المدير بضغطة.
+4ب. إن كانت تسأل عن طلب معيّن افتحه بـ open_on_screen حتى يظهر زر «افتح الطلب».
+4ج. ابدأ ردك بالخلاصة مباشرة (أول فقرة = شو بدها وشو اتفقنا)؛ هي التي تظهر على بطاقتها عند اتصالها القادم.
 5. إن ما في شي مهم بالمكالمة (خطأ رقم، مكالمة شخصية) قل ذلك بسطر واحد ولا تقترح شيئًا.
 
 نص المكالمة:
 ${transcript}`
+}
+
+/** التحليل الأسبوعي للمكالمات: يُنشئه الجسر صباح السبت إن كانت في مكالمات. */
+export const CALLS_DIGEST_LABEL = '📊 تحليل مكالمات الأسبوع'
+
+export function buildDigestQuestion(from: string, to: string): string {
+  return `حلّل مكالمات الزبونات بين ${from} و ${to} (استعمل call_history بـ days=7 و include_transcripts=true، واقرأ الطلبات بالأدوات عند الحاجة).
+اكتب تقريرًا قصيرًا مرتبًا:
+1. كم مكالمة ومع كم زبونة، ومين أكتر وحدة اتصلت.
+2. أكتر الأسئلة تكرارًا (ومثال لكل سؤال)؛ وأيها كان ممكن نتجنّبه برسالة واتساب استباقية أو معلومة واضحة.
+3. زبونات اتصلن أكتر من مرة يسألن عن طلبهن: هل في تأخير فعلي بالطلب؟ اذكر رقم الطلب.
+4. شكاوي أو انزعاج أو وعود ما انعملت (موعد اتفقنا عليه وما انسجّل بالنظام).
+5. أرقام جديدة (مو بالنظام) سألت عن تفصيل أو قماش وما صار عندها طلب: فرص ضايعة.
+6. ثلاث اقتراحات عملية لهالأسبوع.
+إن كان في إجراءات واضحة (رسالة متابعة لزبونة، تثبيت موعد) اقترحها بـ propose_action.`
 }
 
 interface SonioxToken { text?: string; speaker?: string | number | null }
