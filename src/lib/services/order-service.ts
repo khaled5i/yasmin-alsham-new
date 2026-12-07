@@ -1620,7 +1620,7 @@ export const orderService = {
   /**
    * حذف نهائي — فقط لطلب موجود في سلة المحذوفات (صفحة السلة).
    * أي حذف آخر يمرّ عبر moveToTrash. القاعدة تفرض ذلك أيضاً
-   * (سياسة RESTRICTIVE في migration 20261207160100).
+   * (سياسة RESTRICTIVE في migration 20261207092649).
    */
   async delete(id: string): Promise<{ error: string | null }> {
     if (!isSupabaseConfigured()) {
