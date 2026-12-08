@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react'
 import { supabase, isSupabaseConfigured } from '@/lib/supabase'
 import { useAuthStore } from '@/store/authStore'
+import { isWorkshopIdentitySwitching, isWorkshopSharedDevice, requestWorkshopLock } from '@/lib/workshop-device-client'
 
 /**
  * AuthProvider - يراقب أحداث Supabase Auth
@@ -21,6 +22,13 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       const currentUser = useAuthStore.getState().user
 
       if (event === 'SIGNED_OUT' || (event === 'TOKEN_REFRESHED' && !session)) {
+        // تابلت الورشة: الخروج جزء من تبديل «مين أنت؟» (السابق يخرج ثم يدخل التالي) — لا تحويل للدخول.
+        if (isWorkshopIdentitySwitching()) return
+        // تابلت الورشة بلا تبديل جارٍ (تبويب آخر بدّل، أو الجلسة انتهت): اسأل «مين أنت؟» بدل صفحة الدخول.
+        if (isWorkshopSharedDevice() && window.location.pathname.startsWith('/dashboard')) {
+          requestWorkshopLock('signed_out')
+          return
+        }
         // الجلسة انتهت أو تم تسجيل الخروج تلقائياً
         if (currentUser) {
           console.log('🔒 الجلسة انتهت — جاري تسجيل الخروج...')

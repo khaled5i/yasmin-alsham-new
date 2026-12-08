@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Bell, BellOff, BellRing, CheckCircle2, Lock, RefreshCw } from 'lucide-react'
 import toast from 'react-hot-toast'
 import type { DashboardLanguage } from '@/hooks/useTranslation'
+import { isWorkshopSharedDevice } from '@/lib/workshop-device-client'
 import {
   enableWorkerPush,
   getWorkerPushState,
@@ -73,6 +74,9 @@ export default function WorkerPushBanner({ language, compact = false }: { langua
   const [busy, setBusy] = useState(false)
 
   const check = useCallback(async () => {
+    // تابلت الورشة المشترك («مين أنت؟»): لا اشتراك بإشعارات على جهاز يتبدّل صاحبه، ولا إعادة ربط
+    // الاشتراك بمن دخل الآن. state يبقى null فلا يُعرض شيء.
+    if (isWorkshopSharedDevice()) return
     const next = await getWorkerPushState().catch(() => 'unsupported' as const)
     setState(next)
     if (next === 'on') void refreshWorkerPushSubscription()

@@ -318,6 +318,20 @@ export const HI_PHRASES: Record<string, string> = {
   'Added': 'जोड़ा गया',
   'Displayed priced work': 'दिखाए गए कीमत लगे काम',
   'Undo shak completion and return the order to my list': 'शक पूरा होना वापस लें और ऑर्डर मेरी सूची में लौटाएँ',
+  // «مين أنت؟» على تابلت الورشة (WorkshopIdentityGate)
+  'Who are you?': 'आप कौन हैं?',
+  'Tap your name to continue': 'आगे बढ़ने के लिए अपना नाम दबाएँ',
+  'Switch': 'बदलें',
+  'Workshop tablet': 'वर्कशॉप टैबलेट',
+  'Enter your PIN': 'अपना पिन डालें',
+  'Delete': 'मिटाएँ',
+  'Wrong PIN': 'पिन गलत है',
+  'PIN locked for 5 minutes after wrong attempts. See the manager.': 'गलत कोशिशों के बाद पिन 5 मिनट के लिए बंद है। मैनेजर से मिलें।',
+  'No PIN is set for this name. See the manager.': 'इस नाम के लिए पिन नहीं बना है। मैनेजर से मिलें।',
+  'This name is not allowed on this device': 'इस डिवाइस पर यह नाम मान्य नहीं है',
+  'Could not connect. Try again.': 'कनेक्ट नहीं हो सका। फिर से कोशिश करें।',
+  'No names on this device. See the manager.': 'इस डिवाइस पर कोई नाम नहीं है। मैनेजर से मिलें।',
+  'Every sign-in is recorded with name and time': 'हर लॉगिन नाम और समय के साथ दर्ज होता है',
 }
 
 /** الهندية لنص إنجليزي مكتوب في مكانه؛ إن غاب يبقى الإنجليزي. */
