@@ -69,18 +69,12 @@ import {
 } from '@/lib/final-design'
 import { designImagesFromComments } from '@/lib/design-summary-images'
 import OrderAlterationsSection from './OrderAlterationsSection'
+import OrderProgressTrack from './order-progress/OrderProgressTrack'
 import OrderWorkerAssignmentModal from './OrderWorkerAssignmentModal'
 import { renderDrawingsOnCanvas } from '@/lib/canvas-renderer'
 import { isVideoFile } from '@/lib/utils/media'
 import { formatGregorianDate, formatGregorianDateTime, parseDateForDisplay, shiftDate } from '@/lib/date-utils'
 import { useAppResume } from '@/hooks/useAppResume'
-import {
-  formatAlterationDate,
-  formatAlterationTimestampDate,
-  getDueInfo,
-  getSecondProofDate,
-  type DueKind,
-} from '@/components/alterations/alteration-ui'
 
 // ============================================================================
 // التصميم الحديث لنافذة تفاصيل الطلب (layout="modern")
@@ -176,48 +170,6 @@ function ModernInfoItem({ label, children, className = '' }: { label: React.Reac
     </div>
   )
 }
-
-/** موعد (بروفا/تسليم) بلون يوضح قربه: اليوم، غداً، بعد أيام، متأخر. */
-function ModernMilestoneTile({
-  label,
-  dotClass,
-  date,
-  relative,
-  tone,
-  isNext,
-}: {
-  label: string
-  dotClass: string
-  date: string
-  relative: string
-  tone: string
-  isNext: boolean
-}) {
-  return (
-    <div className={`min-w-0 rounded-xl border px-1.5 py-2 text-center sm:w-44 sm:flex-none sm:px-3 ${tone} ${isNext ? 'shadow-sm ring-2 ring-pink-300/70' : ''}`}>
-      <p className="flex items-center justify-center gap-1 text-[11px] font-bold leading-4 opacity-80">
-        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} aria-hidden />
-        <span className="truncate">{label}</span>
-      </p>
-      <p className="mt-1 text-[15px] font-extrabold leading-5 tabular-nums" dir="ltr">{date}</p>
-      {relative ? <p className="mt-0.5 truncate text-xs font-bold">{relative}</p> : null}
-    </div>
-  )
-}
-
-/**
- * حالة الموعد بالنسبة لليوم. موعد التسليم الماضي لطلب لم يكتمل = متأخر (أحمر)،
- * أما البروفا الماضية فلا تُعدّ تأخيراً (قد تكون تمّت) فتظهر باهتة فقط.
- */
-function getModernMilestoneInfo(value: string | null | undefined, orderStatus: string, isDeadline: boolean, isArabic: boolean) {
-  const due = getDueInfo(value, orderStatus, isArabic)
-  if (!isDeadline && due.kind === 'overdue') {
-    return { ...due, relative: isArabic ? 'مضى الموعد' : 'Passed', tone: 'border-slate-200 bg-slate-50 text-slate-500' }
-  }
-  return due
-}
-
-const UPCOMING_MILESTONE_KINDS: DueKind[] = ['today', 'tomorrow', 'upcoming']
 
 interface OrderModalProps {
   order: Order | null
@@ -1354,7 +1306,10 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
     <>
       {/* عرض التعليقات المتعددة المحفوظة */}
       {savedDesignComments.length > 0 && (
-        <div className={isModernLayout && savedDesignComments.length > 1 ? 'grid items-start gap-3 md:grid-cols-2' : 'space-y-4'}>
+        // الأمام والخلف جنب بعض متى اتسع القسم (≥ 512px — التابلت بالطول والعرض)، وفوق بعض على الجوال.
+        // نقيس عرض القسم نفسه لا الشاشة: تابلتات أندرويد كثيرة عرضها بالطول أقل من 768px.
+        <div className="@container">
+        <div className={savedDesignComments.length > 1 ? 'grid items-start gap-3 @lg:grid-cols-2 @lg:gap-4' : 'space-y-4'}>
           {savedDesignComments.map((comment, commentIndex) => (
             <div
               key={comment.id}
@@ -1582,6 +1537,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
               </AnimatePresence>
             </div>
           ))}
+        </div>
         </div>
       )}
 
@@ -1875,50 +1831,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
       flagChips.push({ key: 'silent', label: tr('تسليم صامت', 'Silent delivery'), className: 'border-amber-200 bg-amber-50 text-amber-800' })
     }
 
-    // ── المواعيد: البروفا الأولى ← البروفا الثانية ← التسليم ──
-    const milestones = [
-      order.proof_delivery_date
-        ? {
-            key: 'proof',
-            label: order.has_second_proof ? (tr('البروفا الأولى', 'First proof')) : (tr('البروفا', 'Proof')),
-            value: order.proof_delivery_date,
-            dotClass: 'bg-amber-400',
-            isDeadline: false,
-          }
-        : null,
-      order.has_second_proof && order.due_date
-        ? { key: 'second-proof', label: tr('البروفا الثانية', 'Second proof'), value: getSecondProofDate(order), dotClass: 'bg-emerald-500', isDeadline: false }
-        : null,
-      order.due_date
-        ? { key: 'due', label: tr('التسليم', 'Delivery'), value: order.due_date, dotClass: 'bg-pink-500', isDeadline: true }
-        : null,
-    ]
-      .filter((item): item is NonNullable<typeof item> => item !== null)
-      .map(item => ({ ...item, info: getModernMilestoneInfo(item.value, order.status, item.isDeadline, isArabic) }))
-      .filter(item => Boolean(item.info.date))
-    // الطلب المسلَّم: تاريخ التسليم الفعلي (نفس مصدر بطاقة «الطلبات المسلّمة»: وقت إشعار التسليم ثم delivery_date)
-    const actualDeliveryDate = order.status === 'delivered'
-      ? (order.delivery_notified_at
-          ? formatAlterationTimestampDate(order.delivery_notified_at)
-          : formatAlterationDate(order.delivery_date))
-      : ''
-    if (actualDeliveryDate) {
-      milestones.push({
-        key: 'delivered',
-        label: tr('سُلّم فعلياً', 'Delivered on'),
-        value: order.delivery_notified_at || order.delivery_date || '',
-        dotClass: 'bg-violet-500',
-        isDeadline: false,
-        info: {
-          kind: 'closed',
-          date: actualDeliveryDate,
-          relative: '',
-          tone: 'border-violet-200 bg-violet-50 text-violet-800',
-        },
-      })
-    }
-    const nextMilestoneKey = milestones.find(item => UPCOMING_MILESTONE_KINDS.includes(item.info.kind))?.key
-    const milestoneGridCols = milestones.length === 3 ? 'grid-cols-3' : milestones.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+    // ── مراحل الطلب: الشريط يضم المواعيد (البروفا/التسليم) — src/lib/order-progress.ts ──
 
     const statusControl = isAdmin ? (
       <div className="relative" ref={statusDropdownRef}>
@@ -1953,21 +1866,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
             </span>
           ))}
         </div>
-        {milestones.length > 0 ? (
-          <div className={`mt-3 grid gap-2 sm:flex sm:flex-wrap ${milestoneGridCols}`}>
-            {milestones.map(item => (
-              <ModernMilestoneTile
-                key={item.key}
-                label={item.label}
-                dotClass={item.dotClass}
-                date={item.info.date}
-                relative={item.info.relative}
-                tone={item.info.tone}
-                isNext={item.key === nextMilestoneKey}
-              />
-            ))}
-          </div>
-        ) : null}
+        <OrderProgressTrack order={order} tr={tr} />
       </section>
     )
 

@@ -114,6 +114,10 @@ const ORDER_LIST_COLUMNS = [
   'delivery_whatsapp_sent',
   'delivery_dismissed',
   'delivered_with_outstanding_balance',
+  // شريط مراحل الطلب: أوقات رسائل البروفا وجاهز للاستلام (migration 20261208091025)
+  'first_proof_customer_notified_at',
+  'second_proof_customer_notified_at',
+  'ready_whatsapp_sent_at',
   'has_alterations',   // migration 34
   'alteration_count',  // migration 34
   'second_proof_alteration_count', // migration 86
@@ -274,6 +278,13 @@ export interface Order {
   delivery_whatsapp_sent?: boolean
   delivery_dismissed?: boolean
   delivered_with_outstanding_balance?: boolean
+  // شريط مراحل الطلب (migration 20261208091025)
+  first_proof_customer_notified_at?: string | null
+  first_proof_customer_appointment?: string | null
+  second_proof_customer_notified_at?: string | null
+  second_proof_customer_appointment?: string | null
+  second_proof_marked_late?: boolean
+  ready_whatsapp_sent_at?: string | null
   // تتبع التعديلات (migration 34)
   has_alterations: boolean
   alteration_count: number
