@@ -9,7 +9,6 @@ import { useWorkerPermissions } from '@/hooks/useWorkerPermissions'
 import { useTranslation, applyWorkerHindiDefaultOnce } from '@/hooks/useTranslation'
 import WorkerLanguageSwitcher from '@/components/worker-tasks/WorkerLanguageSwitcher'
 import WorkerPushBanner from '@/components/worker-tasks/WorkerPushBanner'
-import WorkerAttendanceSummary from '@/components/WorkerAttendanceSummary'
 import WorkerSalarySummary from '@/components/WorkerSalarySummary'
 import WorkerMonthlyStatsSection from '@/components/worker-stats/WorkerMonthlyStatsSection'
 import {
@@ -119,15 +118,13 @@ export default function WorkerDashboard() {
       {/* المحتوى الرئيسي */}
       <main className="w-full max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 py-4 sm:py-6 lg:py-8" dir={language === 'ar' ? 'rtl' : 'ltr'}>
         {isTailorOrShak && <WorkerPushBanner language={language} />}
-        <WorkerAttendanceSummary userId={user.id} language={language} t={t} />
-        <WorkerSalarySummary userId={user.id} language={language} />
 
-        {/* لوحة التحكم - البطاقات */}
+        {/* الترتيب: إدارة الطلبات أولاً، ثم راتبي، ثم الإحصائيات (لا قسم حضور هنا) */}
         <motion.div
           initial={{ opacity: 0, y: 30 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, delay: 0.1 }}
-          className="bg-white/80 backdrop-blur-sm rounded-xl p-4 sm:p-6 border border-pink-100"
+          className="mb-6 sm:mb-8 bg-white/80 backdrop-blur-sm rounded-xl p-4 sm:p-6 border border-pink-100"
         >
           <h3 className="text-lg sm:text-xl md:text-2xl font-bold text-gray-800 mb-4 sm:mb-6 flex items-center space-x-2 space-x-reverse">
             <Package className="w-5 h-5 sm:w-6 sm:h-6 text-pink-600 flex-shrink-0" />
@@ -180,6 +177,8 @@ export default function WorkerDashboard() {
             </Link>
           </div>
         </motion.div>
+
+        <WorkerSalarySummary userId={user.id} language={language} />
 
         {/* ما منحه المدير الأكبر زيادةً على صلاحيات النوع */}
         <GrantedSectionsPanel />

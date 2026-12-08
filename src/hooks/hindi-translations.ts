@@ -228,6 +228,14 @@ export const HI_PHRASES: Record<string, string> = {
   'Payments for': 'भुगतान:',
   'No payments recorded.': 'कोई भुगतान दर्ज नहीं।',
   'Debt settlement': 'कर्ज़ का हिसाब',
+  'You took extra in advance': 'आपने पहले से ज़्यादा ले लिया',
+  'You received your full salary': 'आपको पूरी तनख्वाह मिल गई',
+  'Remaining for you': 'आपकी बाकी तनख्वाह',
+  'Try again': 'फिर से कोशिश करें',
+  'No salary recorded for you this month': 'इस महीने आपकी कोई तनख्वाह दर्ज नहीं है',
+  'Show details': 'पूरा हिसाब देखें',
+  'Hide details': 'हिसाब छिपाएँ',
+  'Payments': 'भुगतान',
 
   // بطاقة الطلب عند العامل
   'Review': 'जाँच',
