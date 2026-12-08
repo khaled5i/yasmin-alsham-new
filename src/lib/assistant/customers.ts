@@ -8,7 +8,7 @@
 //   ما في الملف: الأسماء التي سُجّلت بها، أرقام الخلاصة، طلبات التفصيل، التعديلات، مشتريات الأقمشة (المحل والمتجر)،
 //   المواعيد، الكوبونات، آخر رسائل واتساب المحل، ملخصات مكالماتها، التذكيرات القادمة عنها،
 //   و«ما نعرفه عنها» (جدول customer_facts).
-// customer_facts (هجرة 20261207130000): معلومات ثابتة عن الزبونة يحفظها المساعد بـ remember_customer
+// customer_facts (هجرة 20261208093759): معلومات ثابتة عن الزبونة يحفظها المساعد بـ remember_customer
 //   (قالها المدير، أو فهمها من مكالمة أو محادثة واتساب) ويحذفها بـ forget_customer_fact.
 //   الخادم (assistant-mcp.mjs) يتحقق فقط ويكتب في ملف؛ الجسر هو الذي يحفظ بعد انتهاء الرد.
 //
@@ -272,7 +272,7 @@ async function buildFile(client: SupabaseClient, key: string): Promise<ToolResul
       .then(result => (result.error ? null : result.count ?? 0), () => null),
     optional(client.from(WHATSAPP_CONTACTS_TABLE).select('full_name, first_name').like('customer_wa_id', like).limit(1), 'جهات واتساب', []),
     optional(client.from(CUSTOMER_FACTS_TABLE).select('id, category, fact, source, created_at')
-      .eq('phone_key', key).is('deleted_at', null).order('created_at', { ascending: true }).limit(80), 'ما نعرفه عنها (الهجرة 20261207130000 غير مطبقة)', missing),
+      .eq('phone_key', key).is('deleted_at', null).order('created_at', { ascending: true }).limit(80), 'ما نعرفه عنها (الهجرة 20261208093759 غير مطبقة)', missing),
     optional(client.from('assistant_reminders').select('title, due_at').eq('kind', 'reminder').eq('status', 'scheduled')
       .ilike('phone', like).order('due_at', { ascending: true }).limit(5), 'التذكيرات', []),
     callHistory(client, { phone: key, limit: CALLS_FETCH })
@@ -527,7 +527,7 @@ export async function resolveCustomerFact(
   if (fact.length > CUSTOMER_FACT_MAX) return fail(`المعلومة أطول من ${CUSTOMER_FACT_MAX} حرف: اختصرها أو اقسمها على استدعاءين.`)
   const category = typeof input.category === 'string' && input.category in CUSTOMER_FACT_CATEGORIES ? input.category : 'other'
   const source = typeof input.source === 'string' && input.source in CUSTOMER_FACT_SOURCES ? input.source : 'owner'
-  if (!(await factsReady(client))) return fail('قاعدة معرفة الزبونات غير مفعّلة بعد (هجرة 20261207130000 لم تُطبَّق). قل للمدير إن المعلومة لم تُحفظ.')
+  if (!(await factsReady(client))) return fail('قاعدة معرفة الزبونات غير مفعّلة بعد (هجرة 20261208093759 لم تُطبَّق). قل للمدير إن المعلومة لم تُحفظ.')
   const { data: same } = await client.from(CUSTOMER_FACTS_TABLE).select('id').eq('phone_key', key).eq('fact', fact).is('deleted_at', null).limit(1)
   if (same?.length) return fail('هذه المعلومة محفوظة في ملفها من قبل.')
   const customerName = await latestName(client, key)
