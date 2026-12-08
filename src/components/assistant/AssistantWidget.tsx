@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import dynamic from 'next/dynamic'
 import { usePathname, useRouter } from 'next/navigation'
 import {
@@ -121,6 +121,49 @@ const SUGGESTION_ICONS: Record<SuggestionIcon, LucideIcon> = {
 }
 
 interface ContextSuggestions { focus: SuggestionsFocus | null; suggestions: AssistantSuggestion[] }
+
+/** شاشة لمس (جوال/تابلت): الكيبورد لا يُفتح وحده، ويُغلق بعد الإرسال ليظهر الرد. */
+const touchScreen = () => typeof window !== 'undefined' && window.matchMedia('(hover: none), (pointer: coarse)').matches
+
+interface VisibleArea { top: number; height: number; keyboard: boolean }
+
+/**
+ * الجزء الظاهر من الشاشة على الجوال (visualViewport). سفاري وكروم الجوال لا يقصّران الصفحة حين يُفتح الكيبورد،
+ * فكانت النافذة المثبتة بأسفل الشاشة تنحشر تحته وتتحرك الصفحة كلها. هنا تُرسم في المساحة فوق الكيبورد بالضبط.
+ * null على الشاشات العريضة (sm فما فوق) أو مع تكبير الصفحة بالأصابع: يبقى تنسيق CSS كما هو.
+ */
+function useVisibleArea(active: boolean): VisibleArea | null {
+  const [area, setArea] = useState<VisibleArea | null>(null)
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!active || !viewport) { setArea(null); return }
+    const wide = window.matchMedia('(min-width: 640px)')
+    // أطول ارتفاع بهذا العرض: في تطبيق الجوال (adjustResize) تقصر الصفحة كلها مع الكيبورد، فالمقارنة به لا بـ innerHeight.
+    let tallest = 0
+    let width = window.innerWidth
+    let frame = 0
+    const measure = () => {
+      frame = 0
+      if (wide.matches || viewport.scale > 1.05) { setArea(null); return }
+      if (window.innerWidth !== width) { width = window.innerWidth; tallest = 0 }
+      tallest = Math.max(tallest, window.innerHeight, viewport.height)
+      const next = { top: Math.round(viewport.offsetTop), height: Math.round(viewport.height), keyboard: tallest - viewport.height > 120 }
+      setArea(prev => (prev && prev.top === next.top && prev.height === next.height && prev.keyboard === next.keyboard ? prev : next))
+    }
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure) }
+    measure()
+    viewport.addEventListener('resize', schedule)
+    viewport.addEventListener('scroll', schedule)
+    wide.addEventListener('change', schedule)
+    return () => {
+      cancelAnimationFrame(frame)
+      viewport.removeEventListener('resize', schedule)
+      viewport.removeEventListener('scroll', schedule)
+      wide.removeEventListener('change', schedule)
+    }
+  }, [active])
+  return area
+}
 
 /** حركات الواجهة (محلية هنا حتى لا نلمس globals.css)؛ تتوقف مع «تقليل الحركة». */
 const ANIMATIONS = `
@@ -841,9 +884,28 @@ export default function AssistantWidget() {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })
   }, [messages, waiting, open])
 
+  // على الكمبيوتر يُجهّز المؤشر في خانة الكتابة؛ على الجوال لا يُفتح الكيبورد إلا بلمسة الخانة.
+  const focusInput = useCallback(() => { if (!touchScreen()) inputRef.current?.focus() }, [])
   useEffect(() => {
-    if (open) inputRef.current?.focus()
+    if (open) focusInput()
+  }, [open, focusInput])
+
+  // الجوال: النافذة في المساحة الظاهرة فوق الكيبورد، والصفحة خلفها لا تتحرك.
+  const area = useVisibleArea(open)
+  const keyboard = !!area?.keyboard
+  useEffect(() => {
+    if (!open || !window.matchMedia('(max-width: 639px)').matches) return
+    const root = document.documentElement
+    const before = [root.style.overflow, document.body.style.overflow]
+    root.style.overflow = 'hidden'
+    document.body.style.overflow = 'hidden'
+    return () => { root.style.overflow = before[0]; document.body.style.overflow = before[1] }
   }, [open])
+  // فتح الكيبورد يقصّر قائمة الرسائل: آخر رسالة تبقى ظاهرة فوق خانة الكتابة.
+  useEffect(() => {
+    if (keyboard && messages.length) listRef.current?.scrollTo({ top: listRef.current.scrollHeight })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- عند فتح الكيبورد فقط
+  }, [keyboard])
 
   // خانة الكتابة تكبر مع النص (حتى حدّ max-h) وترجع صغيرة بعد الإرسال.
   useEffect(() => {
@@ -886,7 +948,7 @@ export default function AssistantWidget() {
       const text = typeof body.text === 'string' ? body.text.replace(/<end>/gi, ' ').replace(/\s+/g, ' ').trim() : ''
       if (!text) throw new Error('لم يُسمع كلام في التسجيل.')
       setDraft(previous => `${previous.trim()} ${text}`.trim().slice(0, ASSISTANT_MAX_MESSAGE_LENGTH))
-      inputRef.current?.focus()
+      focusInput()
     } catch (e) {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'تعذر تحويل الصوت إلى نص.')
       else if (transcription.current === controller) setError('أخذ تحويل الصوت وقتًا أطول من المسموح.')
@@ -894,7 +956,7 @@ export default function AssistantWidget() {
       window.clearTimeout(timeout)
       if (transcription.current === controller) { transcription.current = null; setVoice('idle') }
     }
-  }, [])
+  }, [focusInput])
 
   /** يطفئ الميكروفون ويغلق كل ما فُتح لجلسة الكلام. */
   const teardown = (session: LiveVoice) => {
@@ -1143,6 +1205,8 @@ export default function AssistantWidget() {
       screenArmed.current = true
       apply(payload)
       setDraft('')
+      // الجوال: يُغلق الكيبورد بعد الإرسال فيظهر الرد بكامل المساحة.
+      if (touchScreen()) inputRef.current?.blur()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'تعذر إرسال الرسالة.')
     } finally {
@@ -1178,7 +1242,7 @@ export default function AssistantWidget() {
     clearConversation()
     setView('chat')
     setDraft('')
-    inputRef.current?.focus()
+    focusInput()
   }
 
   // فتح محادثة من «المحادثات»: تُكمَل من حيث توقفت (الجسر يقرأ رسائلها السابقة). ردودها القديمة لا تفتح شاشات.
@@ -1193,7 +1257,7 @@ export default function AssistantWidget() {
     setError('')
     await refresh(id, true)
     setSwitching(false)
-    inputRef.current?.focus()
+    focusInput()
   }
 
   const openLabel = contextAlteration ? `التعديل ${contextAlteration}` : contextOrder ? `الطلب ${contextOrder}` : ''
@@ -1246,6 +1310,16 @@ export default function AssistantWidget() {
   const firstName = user?.full_name?.trim().split(/\s+/)[0] ?? ''
   const pending = waiting ? last : null
   const pendingActions = messages.reduce((count, message) => count + message.actions.filter(action => action.status === 'proposed').length, 0)
+  // الجوال: ورقة من الأسفل بارتفاع 90% من المساحة الظاهرة، ومع الكيبورد (أو في الفقاعة) تملأ ما فوقه كله.
+  const fullSheet = bubble || keyboard
+  let panelStyle: CSSProperties | undefined
+  if (area) {
+    const height = fullSheet ? area.height : Math.round(area.height * 0.9)
+    panelStyle = { top: area.top + area.height - height, bottom: 'auto', height }
+  }
+  const panelPlace = bubble
+    ? 'inset-0'
+    : `inset-x-0 bottom-0 h-[88dvh] sm:inset-x-auto sm:bottom-5 sm:left-5 sm:h-[min(680px,calc(100dvh-2.5rem))] sm:w-[420px] sm:rounded-3xl sm:border ${fullSheet ? '' : 'rounded-t-3xl border-x border-t'}`
 
   return (
     <div dir="rtl" className="print:hidden">
@@ -1277,21 +1351,25 @@ export default function AssistantWidget() {
           {/* خلفية معتمة على الجوال فقط، تُغلق بالضغط */}
           {!bubble && <div className="fixed inset-0 z-[59] bg-black/30 backdrop-blur-[2px] sm:hidden" onClick={() => setOpen(false)} aria-hidden="true" />}
           <section
-            role="dialog" aria-label="مساعد ياسمين الشام"
-            className={`ya-panel fixed z-[60] flex flex-col ${bubble ? 'inset-0 rounded-none' : 'inset-x-0 bottom-0 h-[88dvh]'} overflow-hidden rounded-t-3xl border border-[#cbd4c7]/70 bg-[#f6f7f2] text-[#183d32] shadow-[0_24px_60px_-12px_rgba(15,42,34,.45)] ${bubble ? '' : 'sm:inset-x-auto sm:bottom-5 sm:left-5 sm:h-[min(680px,calc(100dvh-2.5rem))] sm:w-[420px] sm:rounded-3xl'}`}
+            role="dialog" aria-label="مساعد ياسمين الشام" style={panelStyle}
+            className={`ya-panel fixed z-[60] flex flex-col ${panelPlace} overflow-hidden border-[#cbd4c7]/70 bg-[#f6f7f2] text-[#183d32] shadow-[0_24px_60px_-12px_rgba(15,42,34,.45)]`}
           >
-            <header className="relative overflow-hidden bg-gradient-to-l from-[#0f2a22] via-[#183d32] to-[#245345] px-4 pb-3.5 pt-3 text-white">
+            {/* مع الكيبورد يصغر الرأس لسطر واحد فتبقى المحادثة ظاهرة */}
+            <header className={`relative shrink-0 overflow-hidden bg-gradient-to-l from-[#0f2a22] via-[#183d32] to-[#245345] px-4 text-white ${keyboard ? 'py-2' : 'pb-3.5 pt-3'}`}>
               {/* زخرفة خفيفة */}
               <span className="pointer-events-none absolute -left-10 -top-12 h-32 w-32 rounded-full bg-[#e9d3a6]/10 blur-2xl" aria-hidden="true" />
               <span className="pointer-events-none absolute -bottom-16 right-10 h-32 w-32 rounded-full bg-[#2f7a55]/30 blur-2xl" aria-hidden="true" />
-              <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-white/30 sm:hidden" aria-hidden="true" />
+              {!fullSheet && <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-white/30 sm:hidden" aria-hidden="true" />}
               <div className="relative flex items-center gap-3">
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white/10 text-[#f1dcb2] ring-1 ring-white/15">
+                <span className={`h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white/10 text-[#f1dcb2] ring-1 ring-white/15 ${keyboard ? 'hidden' : 'flex'}`}>
                   <Sparkles size={20} aria-hidden="true" />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <h2 className="text-base font-bold leading-6">مساعد ياسمين الشام</h2>
-                  <p className="mt-0.5 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/85">
+                  <h2 className="flex items-center gap-2 truncate text-base font-bold leading-6">
+                    {keyboard && <span className={`h-2 w-2 shrink-0 rounded-full ${online ? 'bg-emerald-400' : 'bg-amber-400'}`} aria-hidden="true" />}
+                    مساعد ياسمين الشام
+                  </h2>
+                  <p className={`mt-0.5 items-center gap-1.5 rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/85 ${keyboard ? 'hidden' : 'inline-flex'}`}>
                     <span className="relative flex h-2 w-2" aria-hidden="true">
                       {online && <span className="absolute inset-0 animate-ping rounded-full bg-emerald-400/70" />}
                       <span className={`relative h-2 w-2 rounded-full ${online ? 'bg-emerald-400' : 'bg-amber-400'}`} />
@@ -1447,7 +1525,7 @@ export default function AssistantWidget() {
 
             <form
               onSubmit={event => { event.preventDefault(); void send(draft) }}
-              className="border-t border-[#e1e6dc] bg-white/90 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur"
+              className={`shrink-0 border-t border-[#e1e6dc] bg-white/90 px-3 backdrop-blur ${keyboard ? 'py-2' : 'pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'}`}
             >
               {(voice === 'live' || voice === 'finishing') && (
                 <div className="mb-2 flex items-center gap-2.5 px-1 text-xs font-semibold text-red-800" role="status">
@@ -1474,7 +1552,7 @@ export default function AssistantWidget() {
                   <textarea
                     ref={inputRef} value={draft} rows={1} maxLength={ASSISTANT_MAX_MESSAGE_LENGTH}
                     onChange={event => setDraft(event.target.value)} onKeyDown={onKeyDown}
-                    readOnly={voice !== 'idle'}
+                    readOnly={voice !== 'idle'} enterKeyHint="send"
                     placeholder={voice === 'idle' ? 'اكتب سؤالك أو طلبك…' : 'تكلّم… الكلام يظهر هنا'} aria-label="رسالتك للمساعد"
                     className="max-h-32 min-h-[40px] flex-1 resize-none bg-transparent px-2 py-2 text-base leading-6 placeholder:text-[#9aa79e] focus:outline-none"
                   />

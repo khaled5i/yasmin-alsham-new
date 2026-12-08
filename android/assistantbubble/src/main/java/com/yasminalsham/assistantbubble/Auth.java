@@ -55,8 +55,21 @@ final class Auth {
         new SecretStore(context).clearAll();
     }
 
-    static synchronized String accessToken(Context context) throws Exception {
-        if (!accessToken.isEmpty() && System.currentTimeMillis() < expiresAtMs - 60_000) return accessToken;
+    static String accessToken(Context context) throws Exception {
+        return accessToken(context, 60_000);
+    }
+
+    /**
+     * يجدّد رمز الدخول قبل ما يقرب ينتهي (من دورة الشارة كل 5 دقائق)، حتى ما يضيع وقت التجديد لحظة الرنين.
+     * يرمي عند فشل الشبكة؛ المتصل يتجاهله.
+     */
+    static void warm(Context context) throws Exception {
+        accessToken(context, 12 * 60_000);
+    }
+
+    private static synchronized String accessToken(Context context, long marginMs) throws Exception {
+        if (accessToken.isEmpty()) restore(context);
+        if (!accessToken.isEmpty() && System.currentTimeMillis() < expiresAtMs - marginMs) return accessToken;
         SecretStore store = new SecretStore(context);
         String refresh = store.load("refresh_token");
         if (refresh.isEmpty()) throw new NotLinkedException();
@@ -79,8 +92,20 @@ final class Auth {
         String access = session.optString("access_token", "");
         String refresh = session.optString("refresh_token", "");
         if (access.isEmpty() || refresh.isEmpty()) throw new IllegalStateException("no session");
-        new SecretStore(context).save("refresh_token", refresh);
+        SecretStore store = new SecretStore(context);
+        store.save("refresh_token", refresh);
         accessToken = access;
         expiresAtMs = System.currentTimeMillis() + session.optLong("expires_in", 3600) * 1000L;
+        // محفوظ (مشفّر) حتى لو انقتلت الخدمة ورجعت: أول رنّة بعدها ما تنتظر تجديد.
+        try { store.save("access_token", access); store.save("access_expires", String.valueOf(expiresAtMs)); } catch (Exception ignored) { /* */ }
+    }
+
+    private static void restore(Context context) {
+        try {
+            SecretStore store = new SecretStore(context);
+            String saved = store.load("access_token");
+            long expires = Long.parseLong(store.load("access_expires"));
+            if (!saved.isEmpty() && expires > System.currentTimeMillis()) { accessToken = saved; expiresAtMs = expires; }
+        } catch (Exception ignored) { /* يُجدَّد من رمز التجديد */ }
     }
 }

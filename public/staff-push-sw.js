@@ -1,5 +1,6 @@
 /*
  * عامل خدمة إشعارات الموظفين (طلبات المتجر الجديدة) — 18 أكتوبر 2026.
+ * وتذكيرات جوال العامل (kind: 'worker') — 8 ديسمبر 2026: نص هندي ltr ورابط صفحة الطلبات.
  * لا يعترض أي طلب شبكة (لا fetch handler) ولا يخزّن شيئاً: إشعارات فقط.
  */
 
@@ -18,8 +19,8 @@ self.addEventListener('push', event => {
       tag: data.tag || 'fabric-store-order',
       renotify: true,
       requireInteraction: true,
-      dir: 'rtl',
-      lang: 'ar',
+      dir: data.dir || 'rtl',
+      lang: data.lang || 'ar',
       icon: '/favicon/web-app-manifest-192x192.png',
       badge: '/favicon/favicon-96x96.png',
       vibrate: [200, 100, 200],
@@ -27,6 +28,10 @@ self.addEventListener('push', event => {
     })
     // اللوحة مفتوحة؟ تُظهر نافذتها المنبثقة فوراً بدل انتظار الاستطلاع التالي
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    if (data.kind === 'worker') {
+      for (const client of windows) client.postMessage({ type: 'worker-reminder' })
+      return
+    }
     for (const client of windows) client.postMessage({ type: 'fabric-store-new-order', orderId: data.orderId || null })
   })())
 })

@@ -9,7 +9,14 @@ import toast from 'react-hot-toast'
 import { useAuthStore } from '@/store/authStore'
 import { useOrderStore } from '@/store/orderStore'
 import { useWorkerStore } from '@/store/workerStore'
-import { useTranslation } from '@/hooks/useTranslation'
+import { useTranslation, applyWorkerHindiDefaultOnce } from '@/hooks/useTranslation'
+import { useWorkerTasks } from '@/hooks/useWorkerTasks'
+import { completionBlocker, computeWorkerPrompts, daysUntil, orderReturnsToWorker, riyadhDateKey, type WorkerTaskAlteration, type WorkerTaskOrder } from '@/lib/worker-tasks'
+import WorkerAlterationTasks from '@/components/worker-tasks/WorkerAlterationTasks'
+import WorkerTaskPrompts from '@/components/worker-tasks/WorkerTaskPrompts'
+import WorkerPushBanner from '@/components/worker-tasks/WorkerPushBanner'
+import WorkerLanguageSwitcher from '@/components/worker-tasks/WorkerLanguageSwitcher'
+import { TASK_COPY, pickCopy } from '@/components/worker-tasks/worker-task-copy'
 import { useWorkerPermissions } from '@/hooks/useWorkerPermissions'
 import { orderService, type Order } from '@/lib/services/order-service'
 import { formatGregorianDate, shiftDate } from '@/lib/date-utils'
@@ -87,7 +94,7 @@ function OrdersPageInner() {
     totalOrders
   } = useOrderStore()
   const { workers, loadWorkers } = useWorkerStore()
-  const { t, language, changeLanguage, isArabic } = useTranslation()
+  const { t, tr, language, changeLanguage, isArabic } = useTranslation()
   const { getDashboardRoute, workerType, can, isGeneralManager } = useWorkerPermissions()
   // واجهة الإدارة (المدير الأكبر والمدير العام) مقابل واجهة العامل (خياط/مدير ورشة/شكّاك)
   const isManagerView = user?.role === 'admin' || isGeneralManager
@@ -99,11 +106,12 @@ function OrdersPageInner() {
   // الشكّاك يرى طلبات الشك غير المنتهية فقط، بلا إسناد ولا علاقة بحالة الطلب.
   // نضمّ 'completed' لأن الخياط قد ينهي الطلب قبل أن ينهي الشكّاك شكّه.
   const isShakWorker = workerType === 'shak_worker'
+  // الخياط يرى طلبه الجاري المحذوف أسبوعاً بعد حذفه، بعلامة «محذوف» ومن دون أي إجراء.
   const listFilters = useMemo(() => (
     isShakWorker
       ? { status: ['pending', 'in_progress', 'completed'], hasShakWork: true, shakCompleted: false }
-      : { status: ['pending', 'in_progress', 'cancelled'] }
-  ), [isShakWorker])
+      : { status: ['pending', 'in_progress', 'cancelled'], ...(isWorkerView ? { recentDeletedAssigned: true } : {}) }
+  ), [isShakWorker, isWorkerView])
 
   // التحقق من الصلاحيات وتحميل البيانات
   useEffect(() => {
@@ -356,11 +364,11 @@ function OrdersPageInner() {
 
   const getStatusInfo = (status: string) => {
     const statusMap = {
-      pending: { label: t('pending') || (isArabic ? 'قيد الانتظار' : 'Pending'), color: 'text-yellow-600', bgColor: 'bg-yellow-100', icon: Clock },
-      in_progress: { label: t('in_progress') || (isArabic ? 'جاري التنفيذ' : 'In Progress'), color: 'text-blue-600', bgColor: 'bg-blue-100', icon: Package },
-      completed: { label: t('completed') || (isArabic ? 'مكتمل' : 'Completed'), color: 'text-green-600', bgColor: 'bg-green-100', icon: CheckCircle },
-      delivered: { label: t('delivered') || (isArabic ? 'تم التسليم' : 'Delivered'), color: 'text-purple-600', bgColor: 'bg-purple-100', icon: CheckCircle },
-      cancelled: { label: t('cancelled') || (isArabic ? 'ملغي' : 'Cancelled'), color: 'text-red-600', bgColor: 'bg-red-100', icon: AlertCircle }
+      pending: { label: t('pending') || (tr('قيد الانتظار', 'Pending')), color: 'text-yellow-600', bgColor: 'bg-yellow-100', icon: Clock },
+      in_progress: { label: t('in_progress') || (tr('جاري التنفيذ', 'In Progress')), color: 'text-blue-600', bgColor: 'bg-blue-100', icon: Package },
+      completed: { label: t('completed') || (tr('مكتمل', 'Completed')), color: 'text-green-600', bgColor: 'bg-green-100', icon: CheckCircle },
+      delivered: { label: t('delivered') || (tr('تم التسليم', 'Delivered')), color: 'text-purple-600', bgColor: 'bg-purple-100', icon: CheckCircle },
+      cancelled: { label: t('cancelled') || (tr('ملغي', 'Cancelled')), color: 'text-red-600', bgColor: 'bg-red-100', icon: AlertCircle }
     }
     return statusMap[status as keyof typeof statusMap] || statusMap.pending
   }
@@ -866,9 +874,9 @@ function OrdersPageInner() {
       if (result.success) {
         // إرسال «مبلغ الشبكة فقط» تلقائياً للمحاسبة (للمدير إن كان التلقائي مفعّلاً)
         await autoSendOnDelivery({ ...order, ...updates, id: orderId }, user?.role)
-        toast.success(isArabic ? 'تم تسليم الطلب' : 'Order delivered', { icon: '✓' })
+        toast.success(tr('تم تسليم الطلب', 'Order delivered'), { icon: '✓' })
       } else {
-        toast.error(result.error || (isArabic ? 'حدث خطأ' : 'An error occurred'), { icon: '✗' })
+        toast.error(result.error || (tr('حدث خطأ', 'An error occurred')), { icon: '✗' })
       }
     } finally {
       setIsProcessing(false)
@@ -920,13 +928,11 @@ function OrdersPageInner() {
         setShowPaymentWarning(false)
         setOrderToDeliver(null)
         toast.success(
-          isArabic
-            ? 'تم تسليم الطلب بصمت مع إبقاء الدفعة المتبقية كما هي'
-            : 'Order delivered silently; the outstanding balance was left unchanged',
+          tr('تم تسليم الطلب بصمت مع إبقاء الدفعة المتبقية كما هي', 'Order delivered silently; the outstanding balance was left unchanged'),
           { icon: '✓' },
         )
       } else {
-        toast.error(result.error || (isArabic ? 'تعذّر تسليم الطلب' : 'Could not deliver order'), { icon: '✗' })
+        toast.error(result.error || (tr('تعذّر تسليم الطلب', 'Could not deliver order')), { icon: '✗' })
       }
     } finally {
       setIsProcessing(false)
@@ -992,14 +998,14 @@ function OrdersPageInner() {
   // إرسال رسالة واتساب من بطاقة الطلب بدون حفظ
   const handleSendWhatsAppOnly = (order: any) => {
     if (!order?.client_phone || order.client_phone.trim() === '') {
-      toast.error(isArabic ? 'لا يوجد رقم هاتف للزبونة' : 'Client phone number is missing', {
+      toast.error(tr('لا يوجد رقم هاتف للزبونة', 'Client phone number is missing'), {
         icon: '⚠️',
       })
       return
     }
 
     if (!order?.due_date) {
-      toast.error(isArabic ? 'لا يوجد موعد تسليم لهذا الطلب' : 'Due date is missing for this order', {
+      toast.error(tr('لا يوجد موعد تسليم لهذا الطلب', 'Due date is missing for this order'), {
         icon: '⚠️',
       })
       return
@@ -1035,13 +1041,13 @@ function OrdersPageInner() {
         updateOrder(order.id, { whatsapp_sent: true }).catch(() => {})
       }
 
-      toast.success(isArabic ? 'تم فتح واتساب لإرسال رسالة التأكيد' : 'WhatsApp opened with confirmation message', {
+      toast.success(tr('تم فتح واتساب لإرسال رسالة التأكيد', 'WhatsApp opened with confirmation message'), {
         icon: '📱',
         duration: 3000
       })
     } catch (error) {
       console.error('❌ Error opening WhatsApp:', error)
-      toast.error(isArabic ? 'حدث خطأ أثناء فتح واتساب' : 'Failed to open WhatsApp', {
+      toast.error(tr('حدث خطأ أثناء فتح واتساب', 'Failed to open WhatsApp'), {
         icon: '⚠️',
       })
     }
@@ -1064,12 +1070,12 @@ function OrdersPageInner() {
       if (result.success) {
         toast.success(
           markCompleted
-            ? (isArabic ? 'تم إبلاغ المدير بجهوزية البروفا الثانية' : 'Manager notified: second proof is ready')
-            : (isArabic ? 'تم التراجع عن الإبلاغ' : 'Notification undone'),
+            ? (tr('تم إبلاغ المدير بجهوزية البروفا الثانية', 'Manager notified: second proof is ready'))
+            : (tr('تم التراجع عن الإبلاغ', 'Notification undone')),
           { icon: markCompleted ? '🔔' : '↩️' }
         )
       } else {
-        toast.error(result.error || (isArabic ? 'حدث خطأ' : 'An error occurred'), { icon: '✗' })
+        toast.error(result.error || (tr('حدث خطأ', 'An error occurred')), { icon: '✗' })
       }
     } finally {
       setNotifyingSecondProofId(null)
@@ -1088,12 +1094,12 @@ function OrdersPageInner() {
       if (result.success) {
         toast.success(
           markCompleted
-            ? (isArabic ? 'تم تسجيل انتهاء عمل الشك' : 'Shak work marked complete')
-            : (isArabic ? 'تم التراجع عن إنهاء الشك' : 'Shak completion undone'),
+            ? (tr('تم تسجيل انتهاء عمل الشك', 'Shak work marked complete'))
+            : (tr('تم التراجع عن إنهاء الشك', 'Shak completion undone')),
           { icon: markCompleted ? '✓' : '↩️' }
         )
       } else {
-        toast.error(result.error || (isArabic ? 'حدث خطأ' : 'An error occurred'), { icon: '✗' })
+        toast.error(result.error || (tr('حدث خطأ', 'An error occurred')), { icon: '✗' })
       }
     } finally {
       setTogglingShakId(null)
@@ -1102,6 +1108,14 @@ function OrdersPageInner() {
 
   // فتح نافذة إنهاء الطلب
   const handleOpenCompleteModal = (order: any) => {
+    // لا إنهاء للفستان قبل البروفا الثانية وتعديلاتها (قرار المالك 8 ديسمبر 2026)
+    if (isTailorView) {
+      const blocker = completionBlocker(order, workerTasks.alterationsByOrder.get(order.id) ?? [])
+      if (blocker) {
+        setCompletionBlock(blocker)
+        return
+      }
+    }
     setSelectedOrder(order)
     setShowCompleteModal(true)
   }
@@ -1149,12 +1163,66 @@ function OrdersPageInner() {
 
   const currentWorkerId = getCurrentWorkerId()
 
+  // ===== مهام العامل الخياط (8 ديسمبر 2026): أزرار «انتهى التعديل»، الطلبات العائدة، التذكيرات =====
+  const isTailorView = isWorkerView && workerType === 'tailor'
+  const workerTasks = useWorkerTasks(currentWorkerId, isTailorView)
+  const [completionBlock, setCompletionBlock] = useState<ReturnType<typeof completionBlocker>>(null)
+
+  // الهندية لغة العمال الافتراضية — مرة واحدة لكل جهاز
+  useEffect(() => {
+    if (isWorkerView && (workerType === 'tailor' || workerType === 'shak_worker')) applyWorkerHindiDefaultOnce()
+  }, [isWorkerView, workerType])
+
+  // الطلب المكتمل الذي عاد بتعديل مفتوح يظهر أولاً في قائمة العامل الحالية
+  const returnedOrderIds = useMemo(() => new Set(
+    workerTasks.returnedOrders
+      .filter(order => order.worker_id === currentWorkerId)
+      .map(order => order.id)
+  ), [workerTasks.returnedOrders, currentWorkerId])
+
+  const workerPrompts = useMemo(() => {
+    if (!isTailorView || !workerTasks.loaded || !currentWorkerId) return []
+    const mine = new Map<string, WorkerTaskOrder>()
+    for (const order of [...orders, ...workerTasks.returnedOrders] as any[]) {
+      if (order.worker_id === currentWorkerId) mine.set(order.id, order)
+    }
+    return computeWorkerPrompts([...mine.values()], workerTasks.alterationsByOrder)
+  }, [isTailorView, workerTasks.loaded, workerTasks.returnedOrders, workerTasks.alterationsByOrder, orders, currentWorkerId])
+
+  const markSecondProofReady = async (order: WorkerTaskOrder) => {
+    const result = await updateOrder(order.id, {
+      second_proof_completed: true,
+      second_proof_completed_at: new Date().toISOString(),
+    } as any)
+    if (result.success) void workerTasks.reload()
+    return result.success
+  }
+
+  // تعليم متأخر: ظهر تعديل بروفا ثانية والزر غير مضغوط. وقت الجهوزية = وقت التعديل (أقصى ما نعرف)،
+  // ولا نطلب من المدير إرسال «البروفا الثانية جاهزة» للزبونة لأنها قاست فعلاً.
+  const markSecondProofLate = async (order: WorkerTaskOrder, alteration: WorkerTaskAlteration) => {
+    const result = await updateOrder(order.id, {
+      second_proof_completed: true,
+      second_proof_completed_at: alteration.created_at,
+      second_proof_marked_late: true,
+      second_proof_dismissed: true,
+    } as any)
+    if (result.success) void workerTasks.reload()
+    return result.success
+  }
+
   // Priority: text search > date filter > paginated store orders
-  const baseOrders = searchResults !== null
+  const storeOrders = searchResults !== null
     ? searchResults
     : dateFilterResults !== null
       ? dateFilterResults
       : orders
+  const baseOrders = isTailorView && searchResults === null && dateFilterResults === null && returnedOrderIds.size
+    ? [
+        ...workerTasks.returnedOrders.filter(order => returnedOrderIds.has(order.id) && !storeOrders.some(o => o.id === order.id)),
+        ...storeOrders,
+      ]
+    : storeOrders
 
   const isNeedsReview = (order: any) => order?.needs_review === true
 
@@ -1179,6 +1247,9 @@ function OrdersPageInner() {
   }
 
   const filteredOrders = baseOrders.filter(order => {
+    // الطلب المحذوف لا يظهر هنا إلا للعامل المسند إليه (بعلامة «محذوف»)
+    if (order.deleted_at && !(isWorkerView && currentWorkerId && order.worker_id === currentWorkerId)) return false
+
     // فلترة حسب الدور
     // كل الطلبات لمن يملك «عرض كل الطلبات»؛ وإلا طلباته المسندة إليه فقط
     let matchesRole = can('orders.view_all')
@@ -1267,9 +1338,12 @@ function OrdersPageInner() {
               </span>
             </h1>
             <p className="text-lg text-gray-600">
-              {t('view_manage_orders')}
+              {isWorkerView ? t('view_update_orders') : t('view_manage_orders')}
             </p>
           </div>
+          {isWorkerView && (workerType === 'tailor' || workerType === 'shak_worker') && (
+            <WorkerLanguageSwitcher language={language} onChange={changeLanguage} />
+          )}
 
           <div className="flex items-center gap-3">
             {isManagerView && can('orders.delete') && (
@@ -1322,7 +1396,7 @@ function OrdersPageInner() {
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full pr-7 sm:pr-10 pl-7 sm:pl-8 py-1.5 sm:py-2 text-xs sm:text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-400 focus:border-pink-400 transition-all"
-                placeholder={isArabic ? 'بحث (اسم، هاتف، رقم طلب، قماش...)' : 'Search (name, phone, order#, fabric...)'}
+                placeholder={tr('بحث (اسم، هاتف، رقم طلب، قماش...)', 'Search (name, phone, order#, fabric...)')}
               />
               {searchTerm && (
                 <button
@@ -1343,13 +1417,13 @@ function OrdersPageInner() {
                 className="w-full px-2 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-400 focus:border-pink-400 transition-all appearance-none bg-white"
               >
                 <option value="all">{t('all_orders')}</option>
-                <option value="needs_review">{isArabic ? 'يحتاج مراجعة' : 'Needs Review'}</option>
-                <option value="pre_booking">{isArabic ? 'حجز مسبق' : 'Pre-booking'}</option>
-                <option value="urgent">{isArabic ? 'مستعجل' : 'Urgent'}</option>
-                <option value="pending">{isArabic ? 'جديد لم يبدأ' : 'Pending'}</option>
-                <option value="in_progress">{isArabic ? 'قيد الخياطة' : 'In progress'}</option>
-                <option value="has_alterations">{isArabic ? 'يوجد تعديل' : 'Has Alteration'}</option>
-                <option value="incomplete_progress">{isArabic ? 'غير مكتملة (أقل من 100%)' : 'Incomplete (< 100%)'}</option>
+                <option value="needs_review">{tr('يحتاج مراجعة', 'Needs Review')}</option>
+                <option value="pre_booking">{tr('حجز مسبق', 'Pre-booking')}</option>
+                <option value="urgent">{tr('مستعجل', 'Urgent')}</option>
+                <option value="pending">{tr('جديد لم يبدأ', 'Pending')}</option>
+                <option value="in_progress">{tr('قيد الخياطة', 'In progress')}</option>
+                <option value="has_alterations">{tr('يوجد تعديل', 'Has Alteration')}</option>
+                <option value="incomplete_progress">{tr('غير مكتملة (أقل من 100%)', 'Incomplete (< 100%)')}</option>
               </select>
               <Filter className="absolute left-2 sm:left-3 top-1/2 transform -translate-y-1/2 w-3 h-3 sm:w-4 sm:h-4 text-gray-400 pointer-events-none" />
             </div>
@@ -1374,6 +1448,9 @@ function OrdersPageInner() {
 
         {/* طلبات محذوفة تطابق البحث — تظهر فقط هنا بشارة «محذوف» */}
         {searchTerm.trim() && <DeletedOrdersSearchHint search={searchTerm} className="mb-6" />}
+
+        {/* تفعيل تنبيهات الجوال للخياط (يختفي حين تكون مفعّلة) */}
+        {isTailorView && <WorkerPushBanner language={language} compact />}
 
         {/* قائمة الطلبات */}
         <motion.div
@@ -1433,10 +1510,10 @@ function OrdersPageInner() {
                       ]).map(reviewButton => {
                         const reviewStatus = getQualityReviewStatus(order, reviewButton.stage)
                         const statusLabel = reviewStatus === 'passed'
-                          ? (isArabic ? 'ناجح' : 'Passed')
+                          ? (tr('ناجح', 'Passed'))
                           : reviewStatus === 'failed'
-                            ? (isArabic ? 'فاشل' : 'Failed')
-                            : (isArabic ? 'لم يبدأ' : 'Not started')
+                            ? (tr('فاشل', 'Failed'))
+                            : (tr('لم يبدأ', 'Not started'))
                         return (
                           <button
                             key={reviewButton.stage}
@@ -1458,6 +1535,24 @@ function OrdersPageInner() {
                       })}
                     </div>
                   ) : null}
+                  {isWorkerView && order.deleted_at && (
+                    /* طلب محذوف من النظام: علامة كبيرة تغطي البطاقة وتمنع أي إجراء */
+                    <div
+                      className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 rounded-2xl bg-red-600/90 p-6 text-center text-white backdrop-blur-[1px]"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <Trash2 className="h-14 w-14" />
+                      <p className="text-2xl font-black leading-snug">
+                        {tr('هذا الطلب محذوف من النظام', 'This order was deleted from the system')}
+                      </p>
+                      <p className="text-base font-semibold">
+                        {tr('إذا كان لديك مشكلة مع الطلب راجع المدير', 'If you have a problem with this order, contact the manager')}
+                      </p>
+                      <p className="text-sm opacity-90">
+                        {order.client_name} · #{order.order_number}
+                      </p>
+                    </div>
+                  )}
                   {isWorkerView ? (
                     /* ========= بطاقة العامل ========= */
                     <>
@@ -1483,32 +1578,32 @@ function OrdersPageInner() {
                             {isNeedsReview(order) && (
                               <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-100">
                                 <AlertCircle className="w-4 h-4 text-orange-600" />
-                                <span className="text-sm font-semibold text-orange-600">{isArabic ? 'مراجعة' : 'Review'}</span>
+                                <span className="text-sm font-semibold text-orange-600">{tr('مراجعة', 'Review')}</span>
                               </div>
                             )}
                             {isPreBooking(order) && (
                               <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-100">
                                 <PackageCheck className="w-4 h-4 text-blue-600" />
-                                <span className="text-sm font-semibold text-blue-600">{isArabic ? 'حجز مسبق' : 'Pre-booking'}</span>
+                                <span className="text-sm font-semibold text-blue-600">{tr('حجز مسبق', 'Pre-booking')}</span>
                               </div>
                             )}
                             {(order as any).is_urgent === true && (
                               <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-100">
                                 <Zap className="w-4 h-4 text-orange-600" />
-                                <span className="text-sm font-semibold text-orange-600">مستعجل</span>
+                                <span className="text-sm font-semibold text-orange-600">{tr('مستعجل', 'Urgent')}</span>
                               </div>
                             )}
                             {hasAlterations(order) && (
                               <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-100">
                                 <Wrench className="w-4 h-4 text-purple-600" />
                                 <span className="text-sm font-semibold text-purple-600">
-                                  {isArabic ? `تعديل${(order as any).alteration_count > 1 ? ` (${(order as any).alteration_count})` : ''}` : `Alteration${(order as any).alteration_count > 1 ? ` (${(order as any).alteration_count})` : ''}`}
+                                  {tr('تعديل', 'Alteration')}{(order as any).alteration_count > 1 ? ` (${(order as any).alteration_count})` : ''}
                                 </span>
                               </div>
                             )}
                             {(order as any).has_shak_work === true && (
                               <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-100">
-                                <span className="text-sm font-semibold text-indigo-700">{isArabic ? 'شك' : 'Shak'}</span>
+                                <span className="text-sm font-semibold text-indigo-700">{tr('شك', 'Shak')}</span>
                                 {(order as any).shak_completed === true && (
                                   <Check className="w-3.5 h-3.5 text-green-600" strokeWidth={3.5} />
                                 )}
@@ -1529,12 +1624,12 @@ function OrdersPageInner() {
                           )}
                           <div className="space-y-1 text-sm text-gray-700">
                             {order.client_phone && (
-                              <p><span className="font-semibold">{isArabic ? 'الهاتف:' : 'Phone:'}</span> <span dir="ltr">{order.client_phone}</span></p>
+                              <p><span className="font-semibold">{tr('الهاتف:', 'Phone:')}</span> <span dir="ltr">{order.client_phone}</span></p>
                             )}
                             {order.has_second_proof && order.due_date && (
-                              <p className="text-yellow-700"><span className="font-semibold">{isArabic ? 'البروفا الثانية:' : 'Second Proof:'}</span> {formatDate(order.second_proof_date || shiftDate(order.due_date, -1))}</p>
+                              <p className="text-yellow-700"><span className="font-semibold">{tr('البروفا الثانية:', 'Second Proof:')}</span> {formatDate(order.second_proof_date || shiftDate(order.due_date, -1))}</p>
                             )}
-                            <p><span className="font-semibold">{isArabic ? 'التسليم:' : 'Delivery:'}</span> {formatDate(order.due_date)}</p>
+                            <p><span className="font-semibold">{tr('التسليم:', 'Delivery:')}</span> {formatDate(order.due_date)}</p>
                           </div>
                         </div>
                       </div>
@@ -1551,8 +1646,8 @@ function OrdersPageInner() {
                                 : 'bg-green-600 border-green-600 text-white hover:bg-green-700'
                             }`}
                             title={order.shak_completed
-                              ? (isArabic ? 'انتهى عمل الشك — اضغط للتراجع' : 'Shak done — tap to undo')
-                              : (isArabic ? 'تسجيل انتهاء عمل الشك على هذا الطلب' : 'Mark shak work complete')}
+                              ? (tr('انتهى عمل الشك — اضغط للتراجع', 'Shak done — tap to undo'))
+                              : (tr('تسجيل انتهاء عمل الشك على هذا الطلب', 'Mark shak work complete'))}
                           >
                             {togglingShakId === order.id ? (
                               <div className={`w-5 h-5 border-2 ${order.shak_completed ? 'border-green-600' : 'border-white'} border-t-transparent rounded-full animate-spin`}></div>
@@ -1561,18 +1656,40 @@ function OrdersPageInner() {
                             )}
                             <span>
                               {order.shak_completed
-                                ? (t('shak_done') || (isArabic ? 'انتهى عمل الشك' : 'Shak work done'))
-                                : (t('complete_shak_work') || (isArabic ? 'إنهاء عمل الشك' : 'Complete shak work'))}
+                                ? (t('shak_done') || (tr('انتهى عمل الشك', 'Shak work done')))
+                                : (t('complete_shak_work') || (tr('إنهاء عمل الشك', 'Complete shak work')))}
                             </span>
                           </button>
                           <p className="mt-2 text-center text-xs text-gray-500">
-                            {isArabic ? 'لا يغيّر حالة الطلب الرئيسية' : 'Does not change the order status'}
+                            {tr('لا يغيّر حالة الطلب الرئيسية', 'Does not change the order status')}
                           </p>
                         </div>
                       )}
 
+                      {/* موعد تسليم الفستان (تذكير خفيف) */}
+                      {isTailorView && order.worker_id === currentWorkerId && (order.status === 'pending' || order.status === 'in_progress') && !order.deleted_at && (() => {
+                        const until = daysUntil(order.due_date, riyadhDateKey())
+                        if (until === null || until > 0) return null
+                        return (
+                          <p className={`mb-3 rounded-lg px-3 py-2 text-sm font-semibold ${until < 0 ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'}`}>
+                            {pickCopy(language, until < 0 ? TASK_COPY.duePassed : TASK_COPY.dueToday)}
+                          </p>
+                        )
+                      })()}
+
+                      {/* «انتهى التعديل» لكل تعديل بروفا ثانية أو بعد إنهاء الفستان */}
+                      {isTailorView && order.worker_id === currentWorkerId && !order.deleted_at && (
+                        <WorkerAlterationTasks
+                          order={order as any}
+                          alterations={workerTasks.alterationsByOrder.get(order.id) ?? []}
+                          language={language}
+                          returned={returnedOrderIds.has(order.id) || orderReturnsToWorker(order as any, workerTasks.alterationsByOrder.get(order.id) ?? [])}
+                          onSetDone={(id, done) => workerTasks.setAlterationDone(id, done)}
+                        />
+                      )}
+
                       {/* أزرار العمل في الأسفل */}
-                      {!isShakWorker && currentWorkerId && order.worker_id === currentWorkerId && (
+                      {!isShakWorker && currentWorkerId && order.worker_id === currentWorkerId && !order.deleted_at && (
                         <div className="pt-4 border-t border-gray-100 flex flex-col gap-2.5">
                           {order.status === 'pending' && (
                             <button
@@ -1606,8 +1723,8 @@ function OrdersPageInner() {
                                   : 'bg-amber-500 border-amber-500 text-white hover:bg-amber-600'
                               }`}
                               title={order.second_proof_completed
-                                ? (isArabic ? 'تم إبلاغ المدير — اضغط للتراجع' : 'Manager notified — tap to undo')
-                                : (isArabic ? 'إبلاغ المدير أن البروفا الثانية جاهزة' : 'Notify manager second proof is ready')}
+                                ? (tr('تم إبلاغ المدير — اضغط للتراجع', 'Manager notified — tap to undo'))
+                                : (tr('إبلاغ المدير أن البروفا الثانية جاهزة', 'Notify manager second proof is ready'))}
                             >
                               {notifyingSecondProofId === order.id ? (
                                 <div className={`w-5 h-5 border-2 ${order.second_proof_completed ? 'border-green-600' : 'border-white'} border-t-transparent rounded-full animate-spin`}></div>
@@ -1618,8 +1735,8 @@ function OrdersPageInner() {
                               )}
                               <span>
                                 {order.second_proof_completed
-                                  ? (isArabic ? 'تم إبلاغ المدير بجهوزية البروفا الثانية' : 'Manager notified (second proof)')
-                                  : (isArabic ? 'البروفا الثانية جاهزة — إبلاغ المدير' : 'Second proof ready — notify manager')}
+                                  ? (tr('تم إبلاغ المدير بجهوزية البروفا الثانية', 'Manager notified (second proof)'))
+                                  : (tr('البروفا الثانية جاهزة — إبلاغ المدير', 'Second proof ready — notify manager'))}
                               </span>
                             </button>
                           )}
@@ -1637,7 +1754,7 @@ function OrdersPageInner() {
                         </h3>
                         <OrderTakerLabel name={order.taken_by} isArabic={isArabic} />
                         <p className="text-sm text-gray-500 mb-2">
-                          <span className="font-medium">{t('order_number') || (isArabic ? 'رقم الطلب:' : 'Order #')}</span> {order.order_number || order.id}
+                          <span className="font-medium">{t('order_number') || (tr('رقم الطلب:', 'Order #'))}</span> {order.order_number || order.id}
                         </p>
 
                         {/* شارة موعد البروفا - لمدير الورشة فقط */}
@@ -1645,7 +1762,7 @@ function OrdersPageInner() {
                           <div className="flex items-center gap-1.5 px-3 py-1.5 mb-2 rounded-lg bg-violet-50 border border-violet-200 w-fit">
                             <CalendarDays className="w-3.5 h-3.5 text-violet-600 flex-shrink-0" />
                             <span className="text-xs font-semibold text-violet-700">
-                              {isArabic ? (order.has_second_proof ? 'البروفا الأولى:' : 'البروفا:') : (order.has_second_proof ? 'First Proof:' : 'Proof:')}{' '}{formatDate(order.proof_delivery_date)}
+                              {(order.has_second_proof ? tr('البروفا الأولى:', 'First Proof:') : tr('البروفا:', 'Proof:'))}{' '}{formatDate(order.proof_delivery_date)}
                             </span>
                           </div>
                         )}
@@ -1655,7 +1772,7 @@ function OrdersPageInner() {
                           <div className="flex items-center gap-1.5 px-3 py-1.5 mb-2 rounded-lg bg-yellow-50 border border-yellow-200 w-fit">
                             <CalendarDays className="w-3.5 h-3.5 text-yellow-600 flex-shrink-0" />
                             <span className="text-xs font-semibold text-yellow-700">
-                              {isArabic ? 'البروفا الثانية:' : 'Second Proof:'}{' '}{formatDate(order.second_proof_date || shiftDate(order.due_date, -1))}
+                              {tr('البروفا الثانية:', 'Second Proof:')}{' '}{formatDate(order.second_proof_date || shiftDate(order.due_date, -1))}
                             </span>
                           </div>
                         )}
@@ -1672,34 +1789,34 @@ function OrdersPageInner() {
                         {/* Details */}
                         <div className="space-y-2">
                           <p className="text-sm text-gray-600">
-                            <span className="font-medium">{t('phone') || (isArabic ? 'الهاتف:' : 'Phone:')}</span> <span dir="ltr">{order.client_phone}</span>
+                            <span className="font-medium">{t('phone') || (tr('الهاتف:', 'Phone:'))}</span> <span dir="ltr">{order.client_phone}</span>
                           </p>
                           {order.description && (
                             <p className="text-sm text-gray-600 line-clamp-2">
-                              <span className="font-medium">{t('description') || (isArabic ? 'الوصف:' : 'Description:')}</span> {order.description}
+                              <span className="font-medium">{t('description') || (tr('الوصف:', 'Description:'))}</span> {order.description}
                             </p>
                           )}
                           <div className="flex flex-col gap-1">
                             {order.proof_delivery_date && (
                               <p className="text-sm text-gray-700">
-                                <span className="font-semibold">{isArabic ? (order.has_second_proof ? 'البروفا الأولى:' : 'البروفا:') : (order.has_second_proof ? 'First Proof:' : 'Proof:')}</span>{' '}
+                                <span className="font-semibold">{(order.has_second_proof ? tr('البروفا الأولى:', 'First Proof:') : tr('البروفا:', 'Proof:'))}</span>{' '}
                                 {formatDate(order.proof_delivery_date)}
                               </p>
                             )}
                             {order.has_second_proof && order.due_date && (
                               <p className="text-sm text-yellow-700">
-                                <span className="font-semibold">{isArabic ? 'البروفا الثانية:' : 'Second Proof:'}</span>{' '}
+                                <span className="font-semibold">{tr('البروفا الثانية:', 'Second Proof:')}</span>{' '}
                                 {formatDate(order.second_proof_date || shiftDate(order.due_date, -1))}
                               </p>
                             )}
                             <p className="text-sm text-gray-700">
-                              <span className="font-semibold">{isArabic ? 'التسليم:' : 'Delivery:'}</span>{' '}
+                              <span className="font-semibold">{tr('التسليم:', 'Delivery:')}</span>{' '}
                               {formatDate(order.due_date)}
                             </p>
                           </div>
                           {order.worker_id && (
                             <p className="text-sm text-gray-600">
-                              <span className="font-medium">{t('worker') || (isArabic ? 'العامل:' : 'Worker:')}</span>{' '}
+                              <span className="font-medium">{t('worker') || (tr('العامل:', 'Worker:'))}</span>{' '}
                               {getWorkerName(order.worker_id)}
                             </p>
                           )}
@@ -1718,7 +1835,7 @@ function OrdersPageInner() {
                           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-100">
                             <AlertCircle className="w-3.5 h-3.5 text-orange-600" />
                             <span className="text-xs font-medium text-orange-600">
-                              {isArabic ? 'يحتاج مراجعة' : 'Needs Review'}
+                              {tr('يحتاج مراجعة', 'Needs Review')}
                             </span>
                           </div>
                         )}
@@ -1726,7 +1843,7 @@ function OrdersPageInner() {
                           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-100">
                             <PackageCheck className="w-3.5 h-3.5 text-blue-600" />
                             <span className="text-xs font-medium text-blue-600">
-                              {isArabic ? 'حجز مسبق' : 'Pre-booking'}
+                              {tr('حجز مسبق', 'Pre-booking')}
                             </span>
                           </div>
                         )}
@@ -1744,10 +1861,10 @@ function OrdersPageInner() {
                           <div
                             className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-100"
                             title={(order as any).shak_completed
-                              ? (isArabic ? 'انتهى عمل الشك' : 'Shak work done')
-                              : (isArabic ? 'يوجد أعمال شك' : 'Has shak work')}
+                              ? (tr('انتهى عمل الشك', 'Shak work done'))
+                              : (tr('يوجد أعمال شك', 'Has shak work'))}
                           >
-                            <span className="text-xs font-medium text-indigo-700">{isArabic ? 'شك' : 'Shak'}</span>
+                            <span className="text-xs font-medium text-indigo-700">{tr('شك', 'Shak')}</span>
                             {(order as any).shak_completed === true && (
                               <Check className="w-3 h-3 text-green-600" strokeWidth={3.5} />
                             )}
@@ -1906,7 +2023,7 @@ function OrdersPageInner() {
                                   {can('orders.manage_workflow') && <button
                                     onClick={(e) => { e.stopPropagation(); handleSendWhatsAppOnly(order) }}
                                     className="relative flex items-center justify-center p-2.5 text-gray-500 hover:text-green-600 hover:bg-green-50 rounded-xl transition-colors border border-gray-200 hover:border-green-200"
-                                    title={isArabic ? 'إرسال واتساب' : 'Send WhatsApp'}
+                                    title={tr('إرسال واتساب', 'Send WhatsApp')}
                                   >
                                     <MessageCircle className="w-5 h-5" />
                                     {isWhatsAppSent(order) && <CheckCircle className="w-4 h-4 text-green-500 bg-white rounded-full fill-white absolute -top-1.5 -right-1.5" />}
@@ -1924,7 +2041,7 @@ function OrdersPageInner() {
                                     onClick={(e) => { e.stopPropagation(); if (order.status === 'pending') handleMarkAsDeliveredWithCheck(order) }}
                                     disabled={isProcessing || order.status !== 'pending'}
                                     className="flex items-center justify-center p-2.5 text-gray-500 hover:text-purple-600 hover:bg-purple-50 rounded-xl transition-colors border border-gray-200 hover:border-purple-200 disabled:opacity-30 disabled:cursor-not-allowed"
-                                    title={isArabic ? 'تم التسليم' : 'Mark as Delivered'}
+                                    title={tr('تم التسليم', 'Mark as Delivered')}
                                   >
                                     <Truck className="w-5 h-5" />
                                   </button>}
@@ -1970,15 +2087,15 @@ function OrdersPageInner() {
                   {can('orders.payments') && (
                     <div className="flex items-center justify-between pt-4 border-t border-gray-200 mt-4 cursor-pointer" onClick={() => handleViewOrder(order)}>
                       <div>
-                        <p className="text-xs text-gray-500">{t('price_label') || (isArabic ? 'السعر' : 'Price')}</p>
+                        <p className="text-xs text-gray-500">{t('price_label') || (tr('السعر', 'Price'))}</p>
                         <p className="text-lg font-bold text-gray-900">
-                          {order.price?.toFixed(2)} {t('sar') || (isArabic ? 'ر.س' : 'SAR')}
+                          {order.price?.toFixed(2)} {t('sar') || (tr('ر.س', 'SAR'))}
                         </p>
                       </div>
                       <div className="text-right">
-                        <p className="text-xs text-gray-500">{t('paid') || (isArabic ? 'المدفوع' : 'Paid')}</p>
+                        <p className="text-xs text-gray-500">{t('paid') || (tr('المدفوع', 'Paid'))}</p>
                         <p className="text-sm font-semibold text-green-600">
-                          {(order.paid_amount || 0).toFixed(2)} {t('sar') || (isArabic ? 'ر.س' : 'SAR')}
+                          {(order.paid_amount || 0).toFixed(2)} {t('sar') || (tr('ر.س', 'SAR'))}
                         </p>
                       </div>
                     </div>
@@ -1989,11 +2106,39 @@ function OrdersPageInner() {
           )}</motion.div >
 
         {/* النوافذ المنبثقة */}
+        {isTailorView && (
+          <WorkerTaskPrompts
+            prompts={workerPrompts}
+            language={language}
+            onMarkSecondProof={markSecondProofReady}
+            onMarkSecondProofLate={markSecondProofLate}
+            onSetAlterationDone={(id, done, late) => workerTasks.setAlterationDone(id, done, late)}
+          />
+        )}
+
+        {/* منع إنهاء الفستان قبل البروفا الثانية وتعديلاتها */}
+        {completionBlock && (
+          <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 p-4" role="alertdialog" aria-modal="true" onClick={() => setCompletionBlock(null)}>
+            <div dir={language === 'ar' ? 'rtl' : 'ltr'} className="w-full max-w-md rounded-2xl border-t-8 border-red-600 bg-white p-5 shadow-2xl" onClick={e => e.stopPropagation()}>
+              <p className="flex items-center gap-2 text-xl font-black text-red-700">
+                <AlertTriangle className="h-6 w-6 shrink-0" />
+                {pickCopy(language, TASK_COPY.blockSecondProofTitle)}
+              </p>
+              <p className="mt-3 text-base leading-relaxed text-gray-800">
+                {pickCopy(language, completionBlock === 'second_proof_not_marked' ? TASK_COPY.blockSecondProof : TASK_COPY.blockSecondProofAlteration)}
+              </p>
+              <button type="button" onClick={() => setCompletionBlock(null)} className="mt-5 w-full rounded-xl bg-red-600 px-4 py-3.5 text-base font-bold text-white hover:bg-red-700">
+                {pickCopy(language, TASK_COPY.understood)}
+              </button>
+            </div>
+          </div>
+        )}
+
         <OrderQualityReviewModal
           isOpen={qualityReviewTarget !== null}
           order={qualityReviewTarget?.order || null}
           stage={qualityReviewTarget?.stage || null}
-          language={language}
+          language={language === 'ar' ? 'ar' : 'en'}
           onClose={() => setQualityReviewTarget(null)}
           onReviewSaved={handleQualityReviewSaved}
           onReadyWhatsAppSent={handleReadyWhatsAppSent}
@@ -2004,8 +2149,8 @@ function OrdersPageInner() {
           workers={workers}
           isOpen={showViewModal}
           onClose={handleCloseModals}
-          onStartWork={isWorkerView && !isShakWorker ? handleStartWork : undefined}
-          onCompleteWork={isWorkerView && !isShakWorker ? handleOpenCompleteModal : undefined}
+          onStartWork={isWorkerView && !isShakWorker && !selectedOrder?.deleted_at ? handleStartWork : undefined}
+          onCompleteWork={isWorkerView && !isShakWorker && !selectedOrder?.deleted_at ? handleOpenCompleteModal : undefined}
           isProcessing={isProcessing}
           currentWorkerId={currentWorkerId || undefined}
           autoTranslateAlterationsToHindi={user.role === 'worker' && workerType === 'tailor'}
@@ -2140,7 +2285,7 @@ function OrdersPageInner() {
             {isLoadingMore && (
               <div className="flex items-center gap-2 text-gray-500 text-sm">
                 <Loader className="w-4 h-4 animate-spin" />
-                <span>{isArabic ? 'جارٍ تحميل المزيد...' : 'Loading more...'}</span>
+                <span>{tr('جارٍ تحميل المزيد...', 'Loading more...')}</span>
               </div>
             )}
             {!hasMore && orders.length > 0 && !ordersLoading && (
@@ -2196,17 +2341,15 @@ function OrdersPageInner() {
                 <AlertTriangle className="w-9 h-9 sm:w-12 sm:h-12 text-yellow-600" />
               </div>
               <h3 className="text-lg sm:text-xl font-bold text-gray-800 mb-3 text-center">
-                {isArabic ? 'تنبيه: هذا الطلب يحتوي على بروفا ثانية' : 'Warning: This Order Has a Second Proof'}
+                {tr('تنبيه: هذا الطلب يحتوي على بروفا ثانية', 'Warning: This Order Has a Second Proof')}
               </h3>
               <p className="text-sm sm:text-base text-gray-700 mb-4 text-center leading-relaxed">
-                {isArabic
-                  ? 'الرجاء عدم إنهاء الفستان قبل أن تجربه الزبونة في موعد البروفا الثانية.'
-                  : 'Please do not finalize the dress before the customer tries it on at the second proof appointment.'}
+                {tr('الرجاء عدم إنهاء الفستان قبل أن تجربه الزبونة في موعد البروفا الثانية.', 'Please do not finalize the dress before the customer tries it on at the second proof appointment.')}
               </p>
               <div className="bg-gray-50 rounded-xl p-4 mb-5 space-y-2">
                 <div className="flex items-center justify-between text-sm sm:text-base">
                   <span className="font-semibold text-gray-700">
-                    {isArabic ? 'موعد البروفا الثانية:' : 'Second Proof Date:'}
+                    {tr('موعد البروفا الثانية:', 'Second Proof Date:')}
                   </span>
                   <span className="font-bold text-yellow-700">
                     {formatDate(orderToStartWork.second_proof_date || shiftDate(orderToStartWork.due_date, -1))}
@@ -2214,7 +2357,7 @@ function OrdersPageInner() {
                 </div>
                 <div className="flex items-center justify-between text-sm sm:text-base">
                   <span className="font-semibold text-gray-700">
-                    {isArabic ? 'موعد التسليم النهائي:' : 'Final Delivery Date:'}
+                    {tr('موعد التسليم النهائي:', 'Final Delivery Date:')}
                   </span>
                   <span className="font-bold text-pink-700">
                     {formatDate(orderToStartWork.due_date)}
@@ -2226,7 +2369,7 @@ function OrdersPageInner() {
                   onClick={() => { setShowSecondProofWarning(false); setOrderToStartWork(null) }}
                   className="flex-1 px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl font-medium transition-colors"
                 >
-                  {isArabic ? 'إلغاء' : 'Cancel'}
+                  {tr('إلغاء', 'Cancel')}
                 </button>
                 <button
                   onClick={() => {
@@ -2237,7 +2380,7 @@ function OrdersPageInner() {
                   }}
                   className="flex-1 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold transition-colors"
                 >
-                  {isArabic ? 'فهمت، بدء العمل' : 'Understood, Start Work'}
+                  {tr('فهمت، بدء العمل', 'Understood, Start Work')}
                 </button>
               </div>
             </motion.div>

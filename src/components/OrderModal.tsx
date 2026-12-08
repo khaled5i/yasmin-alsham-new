@@ -247,7 +247,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
   }
   const voiceSessionVersion = voiceSessionRef.current.version
   const { user } = useAuthStore()
-  const { t, isArabic } = useTranslation()
+  const { t, tr, isArabic } = useTranslation()
   // Lightbox state
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [lightboxImages, setLightboxImages] = useState<string[]>([])
@@ -407,7 +407,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
             {/* eslint-disable-next-line @next/next/no-img-element -- Storage URLs */}
             <img src={item.src} alt="" loading="lazy" className="aspect-[3/4] w-full object-contain" />
             <span className="block border-t border-pink-50 py-1.5 text-xs font-bold text-slate-600">
-              {item.view === 'front' ? (isArabic ? 'أمام' : 'Front') : (isArabic ? 'خلف' : 'Back')}
+              {item.view === 'front' ? (tr('أمام', 'Front')) : (tr('خلف', 'Back'))}
             </span>
           </button>
         ))}
@@ -960,12 +960,12 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
       ? (workerId ? { cutter_id: workerId } : { cutter_id: null, worker_id: null })
       : { worker_id: workerId || null })
     if (!result.success || !result.data) {
-      throw new Error(result.error || (isArabic ? 'تعذّر حفظ الاختيار' : 'Unable to save assignment'))
+      throw new Error(result.error || (tr('تعذّر حفظ الاختيار', 'Unable to save assignment')))
     }
     setFullOrder(result.data)
     onOrderUpdated?.(result.data)
     toast.success(kind === 'cutter' && !workerId
-      ? (isArabic ? 'تم إلغاء التعيين' : 'Assignment removed')
+      ? (tr('تم إلغاء التعيين', 'Assignment removed'))
       : kind === 'cutter' ? t('cutter_saved') : t('worker_updated_successfully'))
   }
 
@@ -1857,22 +1857,22 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
 
     // ── الشارات الإضافية (نفس الشارات الظاهرة سابقاً لكل الأدوار) ──
     const flagChips: Array<{ key: string; label: string; className: string }> = []
-    if (order.is_pre_booking) flagChips.push({ key: 'pre', label: isArabic ? 'حجز مسبق' : 'Pre-booking', className: 'border-indigo-200 bg-indigo-50 text-indigo-700' })
-    if (order.needs_review) flagChips.push({ key: 'review', label: isArabic ? 'يحتاج مراجعة' : 'Needs review', className: 'border-orange-200 bg-orange-50 text-orange-700' })
-    if (order.is_urgent) flagChips.push({ key: 'urgent', label: isArabic ? '⚡ مستعجل' : '⚡ Urgent', className: 'border-orange-300 bg-orange-100 text-orange-800' })
+    if (order.is_pre_booking) flagChips.push({ key: 'pre', label: tr('حجز مسبق', 'Pre-booking'), className: 'border-indigo-200 bg-indigo-50 text-indigo-700' })
+    if (order.needs_review) flagChips.push({ key: 'review', label: tr('يحتاج مراجعة', 'Needs review'), className: 'border-orange-200 bg-orange-50 text-orange-700' })
+    if (order.is_urgent) flagChips.push({ key: 'urgent', label: tr('⚡ مستعجل', '⚡ Urgent'), className: 'border-orange-300 bg-orange-100 text-orange-800' })
     if (order.has_alterations) {
       flagChips.push({
         key: 'alterations',
-        label: `${isArabic ? 'تعديل' : 'Alteration'}${order.alteration_count > 1 ? ` (${order.alteration_count})` : ''}`,
+        label: `${tr('تعديل', 'Alteration')}${order.alteration_count > 1 ? ` (${order.alteration_count})` : ''}`,
         className: 'border-purple-200 bg-purple-50 text-purple-700',
       })
     }
     if (order.has_shak_work === true) {
-      flagChips.push({ key: 'shak', label: `${isArabic ? 'شك' : 'Shak'}${order.shak_completed ? ' ✓' : ''}`, className: 'border-indigo-200 bg-white text-indigo-700' })
+      flagChips.push({ key: 'shak', label: `${tr('شك', 'Shak')}${order.shak_completed ? ' ✓' : ''}`, className: 'border-indigo-200 bg-white text-indigo-700' })
     }
     // نفس شارة بطاقة «الطلبات المسلّمة» الظاهرة لكل من يدخلها (المبلغ نفسه للمدير فقط في قسم الدفع)
     if (order.status === 'delivered' && order.delivered_with_outstanding_balance === true) {
-      flagChips.push({ key: 'silent', label: isArabic ? 'تسليم صامت' : 'Silent delivery', className: 'border-amber-200 bg-amber-50 text-amber-800' })
+      flagChips.push({ key: 'silent', label: tr('تسليم صامت', 'Silent delivery'), className: 'border-amber-200 bg-amber-50 text-amber-800' })
     }
 
     // ── المواعيد: البروفا الأولى ← البروفا الثانية ← التسليم ──
@@ -1880,17 +1880,17 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
       order.proof_delivery_date
         ? {
             key: 'proof',
-            label: order.has_second_proof ? (isArabic ? 'البروفا الأولى' : 'First proof') : (isArabic ? 'البروفا' : 'Proof'),
+            label: order.has_second_proof ? (tr('البروفا الأولى', 'First proof')) : (tr('البروفا', 'Proof')),
             value: order.proof_delivery_date,
             dotClass: 'bg-amber-400',
             isDeadline: false,
           }
         : null,
       order.has_second_proof && order.due_date
-        ? { key: 'second-proof', label: isArabic ? 'البروفا الثانية' : 'Second proof', value: getSecondProofDate(order), dotClass: 'bg-emerald-500', isDeadline: false }
+        ? { key: 'second-proof', label: tr('البروفا الثانية', 'Second proof'), value: getSecondProofDate(order), dotClass: 'bg-emerald-500', isDeadline: false }
         : null,
       order.due_date
-        ? { key: 'due', label: isArabic ? 'التسليم' : 'Delivery', value: order.due_date, dotClass: 'bg-pink-500', isDeadline: true }
+        ? { key: 'due', label: tr('التسليم', 'Delivery'), value: order.due_date, dotClass: 'bg-pink-500', isDeadline: true }
         : null,
     ]
       .filter((item): item is NonNullable<typeof item> => item !== null)
@@ -1905,7 +1905,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
     if (actualDeliveryDate) {
       milestones.push({
         key: 'delivered',
-        label: isArabic ? 'سُلّم فعلياً' : 'Delivered on',
+        label: tr('سُلّم فعلياً', 'Delivered on'),
         value: order.delivery_notified_at || order.delivery_date || '',
         dotClass: 'bg-violet-500',
         isDeadline: false,
@@ -1981,7 +1981,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
     const tailorName = getWorkerName(order.worker_id)
     const cutterName = order.cutter_name || t('not_specified')
     const shakFinishedAt = order.shak_completed && order.shak_completed_at
-      ? formatGregorianDateTime(order.shak_completed_at, isArabic ? 'ar-SA-u-nu-latn' : 'en-GB', { timeZone: 'Asia/Riyadh' })
+      ? formatGregorianDateTime(order.shak_completed_at, tr('ar-SA-u-nu-latn', 'en-GB'), { timeZone: 'Asia/Riyadh' })
       : ''
     const workersTile = (
       <div className="min-w-0 rounded-xl bg-slate-50 px-3 py-2">
@@ -1996,28 +1996,28 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
               type="button"
               onClick={() => setShowWorkerAssignment(true)}
               className="-my-1 -me-1.5 shrink-0 rounded-md px-1.5 py-1 text-[11px] font-bold text-pink-700 transition-colors hover:bg-pink-100"
-              aria-label={isArabic ? 'اختيار العمال' : 'Assign workers'}
+              aria-label={tr('اختيار العمال', 'Assign workers')}
             >
-              {isArabic ? 'اختيار' : 'Assign'}
+              {tr('اختيار', 'Assign')}
             </button>
           ) : null}
         </dt>
         <dd className="mt-0.5 space-y-0.5 text-[13px] leading-5">
           <p className="truncate" title={tailorName}>
-            <span className="text-slate-500">{isArabic ? 'خياط' : 'Tailor'}: </span>
+            <span className="text-slate-500">{tr('خياط', 'Tailor')}: </span>
             <span className={`font-bold ${order.worker_id ? 'text-slate-800' : 'text-slate-400'}`}>{tailorName}</span>
           </p>
           <p className="truncate" title={cutterName}>
-            <span className="text-slate-500">{isArabic ? 'قصّاص' : 'Cutter'}: </span>
+            <span className="text-slate-500">{tr('قصّاص', 'Cutter')}: </span>
             <span className={`font-bold ${order.cutter_name ? 'text-slate-800' : 'text-slate-400'}`}>{cutterName}</span>
           </p>
           {order.has_shak_work === true ? (
-            <p className="truncate" title={shakFinishedAt ? `${isArabic ? 'أنهى الشك' : 'Finished shak'}: ${shakFinishedAt}` : undefined}>
-              <span className="text-slate-500">{isArabic ? 'شكّاك' : 'Shak'}: </span>
+            <p className="truncate" title={shakFinishedAt ? `${tr('أنهى الشك', 'Finished shak')}: ${shakFinishedAt}` : undefined}>
+              <span className="text-slate-500">{tr('شكّاك', 'Shak')}: </span>
               {order.shak_completed ? (
                 <span className="font-bold text-green-700">{order.shak_worker_name || t('not_specified')} ✓</span>
               ) : (
-                <span className="font-bold text-amber-700">{isArabic ? 'لم ينتهِ بعد' : 'Not finished'}</span>
+                <span className="font-bold text-amber-700">{tr('لم ينتهِ بعد', 'Not finished')}</span>
               )}
             </p>
           ) : null}
@@ -2072,7 +2072,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
       const { expenses, adjustments, expensesTotal, basePrice } = getOrderPriceBreakdown(order)
       const breakdown = paid > 0 ? computePaymentBreakdown(order) : null
       return (
-        <ModernSection sectionId="payment" icon={<Wallet className="h-4 w-4" />} title={isArabic ? 'الدفع' : 'Payment'} tone="emerald">
+        <ModernSection sectionId="payment" icon={<Wallet className="h-4 w-4" />} title={tr('الدفع', 'Payment')} tone="emerald">
           <div className="grid grid-cols-3 gap-2">
             <div className="min-w-0 rounded-xl bg-slate-50 px-1.5 py-2 text-center">
               <p className="text-[11px] font-bold text-slate-500">{t('price')}</p>
@@ -2080,14 +2080,14 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
               <p className="text-[10px] font-semibold text-slate-400">{t('sar')}</p>
             </div>
             <div className="min-w-0 rounded-xl bg-blue-50 px-1.5 py-2 text-center">
-              <p className="text-[11px] font-bold text-blue-700/80">{isArabic ? 'المدفوع' : 'Paid'}</p>
+              <p className="text-[11px] font-bold text-blue-700/80">{tr('المدفوع', 'Paid')}</p>
               <p className="mt-0.5 truncate text-base font-extrabold text-blue-700 tabular-nums sm:text-lg" dir="ltr">{formatModernAmount(paid)}</p>
               <p className="text-[10px] font-semibold text-blue-400">{t('sar')}</p>
             </div>
             <div className={`min-w-0 rounded-xl px-1.5 py-2 text-center ${isFullyPaid ? 'bg-green-50' : 'bg-red-50'}`}>
-              <p className={`text-[11px] font-bold ${isFullyPaid ? 'text-green-700/80' : 'text-red-700/80'}`}>{isArabic ? 'المتبقي' : 'Remaining'}</p>
+              <p className={`text-[11px] font-bold ${isFullyPaid ? 'text-green-700/80' : 'text-red-700/80'}`}>{tr('المتبقي', 'Remaining')}</p>
               {isFullyPaid ? (
-                <p className="mt-1 text-sm font-extrabold leading-5 text-green-700">{isArabic ? 'مدفوع بالكامل' : 'Fully paid'}</p>
+                <p className="mt-1 text-sm font-extrabold leading-5 text-green-700">{tr('مدفوع بالكامل', 'Fully paid')}</p>
               ) : (
                 <>
                   <p className="mt-0.5 truncate text-base font-extrabold text-red-700 tabular-nums sm:text-lg" dir="ltr">{formatModernAmount(remaining)}</p>
@@ -2099,13 +2099,13 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
 
           {order.status === 'delivered' && order.delivered_with_outstanding_balance === true && !isFullyPaid ? (
             <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-800">
-              {isArabic ? 'سُلّم بصمت مع إبقاء الدفعة المتبقية' : 'Delivered silently with the balance still outstanding'}
+              {tr('سُلّم بصمت مع إبقاء الدفعة المتبقية', 'Delivered silently with the balance still outstanding')}
             </p>
           ) : null}
 
           {expensesTotal > 0 ? (
             <p className="mt-2 text-xs font-semibold text-amber-700">
-              {isArabic ? 'السعر' : 'Price'}: <span dir="ltr" className="tabular-nums">{formatModernAmount(basePrice)}</span> + {isArabic ? 'مصروفات' : 'expenses'}{' '}
+              {tr('السعر', 'Price')}: <span dir="ltr" className="tabular-nums">{formatModernAmount(basePrice)}</span> + {tr('مصروفات', 'expenses')}{' '}
               <span dir="ltr" className="tabular-nums">{formatModernAmount(expensesTotal)}</span>
             </p>
           ) : null}
@@ -2113,17 +2113,17 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
           {breakdown ? (
             <div className="mt-2 flex flex-wrap gap-1.5">
               <span className="inline-flex items-center gap-1 rounded-lg border border-green-200 bg-green-50 px-2 py-1 text-xs font-bold text-green-700">
-                {isArabic ? 'كاش' : 'Cash'}: <span dir="ltr" className="tabular-nums">{formatModernAmount(breakdown.cashTotal)}</span>
+                {tr('كاش', 'Cash')}: <span dir="ltr" className="tabular-nums">{formatModernAmount(breakdown.cashTotal)}</span>
               </span>
               <span className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-xs font-bold text-blue-700">
-                {isArabic ? 'شبكة' : 'Card'}: <span dir="ltr" className="tabular-nums">{formatModernAmount(breakdown.networkTotal)}</span>
+                {tr('شبكة', 'Card')}: <span dir="ltr" className="tabular-nums">{formatModernAmount(breakdown.networkTotal)}</span>
               </span>
             </div>
           ) : null}
 
           {expenses.length > 0 ? (
             <div className="mt-3 rounded-xl border border-amber-100 bg-amber-50/50 p-2.5 text-xs sm:text-sm">
-              <p className="mb-1 font-bold text-amber-800">{isArabic ? 'مصروفات الطلب' : 'Order expenses'}</p>
+              <p className="mb-1 font-bold text-amber-800">{tr('مصروفات الطلب', 'Order expenses')}</p>
               <ul className="space-y-0.5 text-slate-700">
                 {expenses.map(expense => (
                   <li key={expense.id} className="break-words">
@@ -2136,7 +2136,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
 
           {adjustments.length > 0 ? (
             <div className="mt-3 rounded-xl border border-violet-100 bg-violet-50/50 p-2.5 text-xs sm:text-sm">
-              <p className="mb-1 font-bold text-violet-800">{isArabic ? 'تنبيه: تم تعديل سعر هذا الطلب' : 'Note: this order price was changed'}</p>
+              <p className="mb-1 font-bold text-violet-800">{tr('تنبيه: تم تعديل سعر هذا الطلب', 'Note: this order price was changed')}</p>
               <ul className="space-y-1 text-slate-700">
                 {adjustments.map(adjustment => (
                   <li key={adjustment.id} className="break-words">
@@ -2289,7 +2289,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
     // التصميم النهائي (أمام/خلف) للعرض — للجميع، فهو ما يُطبع للورشة في الصفحة الأخيرة.
     const finalDesignList = [finalImages.front, finalImages.back].filter((image): image is string => !!image)
     const finalDesignSection = finalDesignList.length > 0 ? (
-      <ModernSection sectionId="final-design" icon={<Wand2 className="h-4 w-4" />} title={isArabic ? 'التصميم النهائي' : 'Final design'} count={finalDesignList.length}>
+      <ModernSection sectionId="final-design" icon={<Wand2 className="h-4 w-4" />} title={tr('التصميم النهائي', 'Final design')} count={finalDesignList.length}>
         {renderFinalDesignGrid()}
       </ModernSection>
     ) : null
@@ -2407,11 +2407,11 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
     // ── شريط التنقّل السريع بين الأقسام ──
     const jumpLinks = [
       notesSection ? { id: 'notes', label: t('notes') } : null,
-      order.has_alterations || (order.alteration_count ?? 0) > 0 ? { id: 'alterations', label: isArabic ? 'التعديلات' : 'Alterations' } : null,
-      designBlock ? { id: 'design', label: isArabic ? 'التصميم' : 'Design' } : null,
-      imagesSection ? { id: 'images', label: isArabic ? 'الصور' : 'Images' } : null,
-      measurementsCard ? { id: 'measurements', label: isArabic ? 'المقاسات' : 'Measurements' } : null,
-      completedImages.length > 0 ? { id: 'completed', label: isArabic ? 'العمل المكتمل' : 'Completed work' } : null,
+      order.has_alterations || (order.alteration_count ?? 0) > 0 ? { id: 'alterations', label: tr('التعديلات', 'Alterations') } : null,
+      designBlock ? { id: 'design', label: tr('التصميم', 'Design') } : null,
+      imagesSection ? { id: 'images', label: tr('الصور', 'Images') } : null,
+      measurementsCard ? { id: 'measurements', label: tr('المقاسات', 'Measurements') } : null,
+      completedImages.length > 0 ? { id: 'completed', label: tr('العمل المكتمل', 'Completed work') } : null,
     ].filter((link): link is { id: string; label: string } => link !== null)
 
     const scrollToSection = (sectionId: string) => {
@@ -2478,7 +2478,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
           </div>
           {jumpLinks.length > 1 ? (
             <nav
-              aria-label={isArabic ? 'أقسام الطلب' : 'Order sections'}
+              aria-label={tr('أقسام الطلب', 'Order sections')}
               className="-mx-3 mt-2 flex gap-1.5 overflow-x-auto px-3 [scrollbar-width:none] sm:-mx-5 sm:px-5 [&::-webkit-scrollbar]:hidden"
             >
               {jumpLinks.map(link => (
@@ -2722,36 +2722,36 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
                       </span>
                       {canEditAssignment && (
                         <button type="button" onClick={() => setShowWorkerAssignment(true)} className="shrink-0 rounded-md bg-pink-50 px-2 py-1 text-xs font-medium text-pink-700 transition-colors hover:bg-pink-100">
-                          {isArabic ? 'اختيار العمال' : 'Assign workers'}
+                          {tr('اختيار العمال', 'Assign workers')}
                         </button>
                       )}
                     </div>
                     <p className="truncate text-xs text-gray-700 sm:text-sm" title={getWorkerName(order.worker_id)}>
-                      <span className="text-gray-500">{isArabic ? 'الخياط' : 'Tailor'}: </span>{getWorkerName(order.worker_id)}
+                      <span className="text-gray-500">{tr('الخياط', 'Tailor')}: </span>{getWorkerName(order.worker_id)}
                     </p>
                     <p className="truncate text-xs text-gray-700 sm:text-sm" title={order.cutter_name || t('not_specified')}>
                       <span className="text-gray-500">{t('cutter')}: </span>{order.cutter_name || t('not_specified')}
                     </p>
                     {(order as any).has_shak_work === true && (
                       <p className="text-xs text-gray-700 sm:text-sm">
-                        <span className="text-gray-500">{t('shak_worker') || (isArabic ? 'الشكّاك' : 'Shak worker')}: </span>
+                        <span className="text-gray-500">{t('shak_worker') || (tr('الشكّاك', 'Shak worker'))}: </span>
                         {(order as any).shak_completed ? (
                           <span className="text-green-700 font-medium">
                             {(order as any).shak_worker_name || t('not_specified')}
                             {(order as any).shak_completed_at && (
                               <>
                                 {' — '}
-                                {isArabic ? 'أنهى الشك' : 'finished shak'}:{' '}
+                                {tr('أنهى الشك', 'finished shak')}:{' '}
                                 {formatGregorianDateTime(
                                   (order as any).shak_completed_at,
-                                  isArabic ? 'ar-SA-u-nu-latn' : 'en-GB',
+                                  tr('ar-SA-u-nu-latn', 'en-GB'),
                                   { timeZone: 'Asia/Riyadh' }
                                 )}
                               </>
                             )}
                           </span>
                         ) : (
-                          <span className="text-amber-700">{isArabic ? 'لم ينتهِ عمل الشك بعد' : 'Shak work not finished yet'}</span>
+                          <span className="text-amber-700">{tr('لم ينتهِ عمل الشك بعد', 'Shak work not finished yet')}</span>
                         )}
                       </p>
                     )}
@@ -3101,7 +3101,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
                 <div className="space-y-4">
                   <h3 className="text-lg font-bold text-gray-800 flex items-center space-x-2 space-x-reverse">
                     <Wand2 className="w-5 h-5 text-pink-600" />
-                    <span>{isArabic ? 'التصميم النهائي' : 'Final design'}</span>
+                    <span>{tr('التصميم النهائي', 'Final design')}</span>
                   </h3>
                   {renderFinalDesignGrid()}
                 </div>

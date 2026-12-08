@@ -5,6 +5,7 @@
   "devCommand": "npm run dev",
   "regions": ["iad1"],
   "crons": [
-    { "path": "/api/fabric-store/jobs/run/", "schedule": "*/5 * * * *" }
+    { "path": "/api/fabric-store/jobs/run/", "schedule": "*/5 * * * *" },
+    { "path": "/api/worker-reminders/run/", "schedule": "*/10 * * * *" }
   ]
 }

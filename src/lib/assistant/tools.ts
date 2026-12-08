@@ -250,33 +250,7 @@ export async function orderDetails(client: SupabaseClient, input: { order_number
   } }
 }
 
-/** أرقام جوال بصيغ مختلفة لنفس الرقم السعودي: آخر 9 أرقام. */
-const phoneTail = (value: string) => value.replace(/\D/g, '').slice(-9)
-
-export async function customerProfile(client: SupabaseClient, input: { phone?: unknown; name?: unknown }): Promise<ToolResult<Record<string, unknown>>> {
-  const phone = phoneTail(String(input.phone ?? ''))
-  const name = text(input.name, 60).replace(/[%,()]/g, ' ').trim()
-  if (phone.length < 7 && name.length < 2) return fail('أعطني رقم الجوال أو اسم العميلة.')
-  const orderColumns = 'order_number, client_name, client_phone, status, price, paid_amount, remaining_amount, due_date, customer_due_date, delivery_date, created_at, deleted_at'
-  const ordersQuery = client.from('orders').select(orderColumns).order('created_at', { ascending: false }).limit(60)
-  const altQuery = client.from('alterations').select('alteration_number, client_name, client_phone, alteration_type, error_type, price, created_at').order('created_at', { ascending: false }).limit(60)
-  const fabricQuery = client.from('income').select('date, amount, buyer_name, buyer_phone, customer_name, fabric_items, quantity_meters').eq('branch', 'fabrics').order('date', { ascending: false }).limit(60)
-  const [orders, alterations, fabrics] = await Promise.all(phone.length >= 7
-    ? [ordersQuery.ilike('client_phone', `%${phone}%`), altQuery.ilike('client_phone', `%${phone}%`), fabricQuery.ilike('buyer_phone', `%${phone}%`)]
-    : [ordersQuery.ilike('client_name', `%${name}%`), altQuery.ilike('client_name', `%${name}%`), fabricQuery.or(`buyer_name.ilike.%${name}%,customer_name.ilike.%${name}%`)])
-  for (const result of [orders, alterations]) if (result.error) return fail(result.error.message)
-  const orderRows = (orders.data ?? []) as unknown as Record<string, unknown>[]
-  const distinctPeople = new Set(orderRows.map(row => phoneTail(String(row.client_phone ?? '')) || String(row.client_name ?? '')))
-  return { ok: true, value: {
-    matchedBy: phone.length >= 7 ? 'phone' : 'name',
-    warning: distinctPeople.size > 1 ? `البحث بالاسم طابق ${distinctPeople.size} عميلات مختلفات (أرقام مختلفة)؛ لا تجمعهن كعميلة واحدة.` : undefined,
-    orders: orderRows.map(row => ({ ...row, status_ar: (row as { deleted_at?: string | null }).deleted_at ? 'محذوف — في سلة المحذوفات' : STATUS_AR[String(row.status)] ?? row.status })),
-    ordersCount: orderRows.length,
-    openRemaining: money(orderRows.filter(row => row.status !== 'cancelled' && row.status !== 'delivered').reduce((sum, row) => sum + Math.max(0, Number(row.remaining_amount) || 0), 0)),
-    alterations: alterations.data ?? [],
-    fabricPurchases: fabrics.error ? [] : fabrics.data ?? [],
-  } }
-}
+// ملف الزبونة (أداة customer_profile) في customers.ts: طلباتها وتعديلاتها ومشترياتها مع واتساب والمكالمات وما حُفظ عنها.
 
 // ---------------------------------------------------------------- ضغط الخياطين (تنبيه قبل التأخير)
 

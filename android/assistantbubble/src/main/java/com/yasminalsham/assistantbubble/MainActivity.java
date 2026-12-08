@@ -26,8 +26,15 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
 
-/** شاشة الإعداد: الأذونات خطوة خطوة، ربط الحساب، تشغيل الفقاعة، وإعدادات المكالمات. */
+/**
+ * شاشة التطبيق: تبويبان. «الإشعارات» = كل ما أرسلته الفقاعة (ردود المساعد، التنبيهات، المكالمات الفائتة، التذكيرات)
+ * محفوظ هنا حتى لو انمسح من شريط الإشعارات (Inbox). «الإعدادات» = الأذونات خطوة خطوة، ربط الحساب، الفقاعة، والمكالمات.
+ * بعد ما يكتمل الإعداد يفتح التطبيق على «الإشعارات».
+ */
 public final class MainActivity extends Activity {
+    static final String EXTRA_TAB = "tab";
+    private static final String TAB_INBOX = "inbox";
+    private static final String TAB_SETTINGS = "settings";
     private static final int REQUEST_PERMISSIONS = 21;
     private static final int DARK = Color.parseColor("#183D32");
     private static final int MUTED = Color.parseColor("#527367");
@@ -36,25 +43,212 @@ public final class MainActivity extends Activity {
 
     private Prefs prefs;
     private LinearLayout list;
+    private ScrollView scroll;
+    private TextView tabInbox;
+    private TextView tabSettings;
+    private String tab;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = new Prefs(this);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.parseColor("#F6F7F2"));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        root.setBackgroundColor(Color.parseColor("#F6F7F2"));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.VERTICAL);
+        head.setPadding(dp(18), dp(16), dp(18), dp(4));
+        head.addView(text("✨ فقاعة مساعد ياسمين الشام", 21, DARK, true));
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
+        GradientDrawable track = new GradientDrawable();
+        track.setColor(Color.parseColor("#E6EBE3"));
+        track.setCornerRadius(dp(16));
+        tabs.setBackground(track);
+        tabInbox = tabButton(v -> showTab(TAB_INBOX));
+        tabSettings = tabButton(v -> showTab(TAB_SETTINGS));
+        tabs.addView(tabInbox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        tabs.addView(tabSettings, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams tabsParams = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tabsParams.topMargin = dp(12);
+        head.addView(tabs, tabsParams);
+        root.addView(head);
+
+        scroll = new ScrollView(this);
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         int pad = dp(18);
-        list.setPadding(pad, pad, pad, dp(40));
+        list.setPadding(pad, dp(4), pad, dp(40));
         scroll.addView(list);
-        setContentView(scroll);
+        root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(root);
+        tab = pickTab(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        tab = pickTab(intent);
+    }
+
+    /** مطلوب صراحة، وإلا «الإشعارات» بعد ما يكتمل الإعداد (مربوط والفقاعة شغّالة). */
+    private String pickTab(Intent intent) {
+        String wanted = intent == null ? null : intent.getStringExtra(EXTRA_TAB);
+        if (TAB_INBOX.equals(wanted) || TAB_SETTINGS.equals(wanted)) return wanted;
+        if (tab != null) return tab;
+        return Auth.isLinked(this) && prefs.serviceEnabled() ? TAB_INBOX : TAB_SETTINGS;
     }
 
     @Override protected void onResume() {
         super.onResume();
         render();
         if (prefs.serviceEnabled()) BubbleService.start(this, BubbleService.ACTION_START);
+    }
+
+    private TextView tabButton(View.OnClickListener onClick) {
+        TextView view = text("", 14.5f, DARK, true);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(8), dp(10), dp(8), dp(10));
+        view.setOnClickListener(onClick);
+        return view;
+    }
+
+    private void showTab(String value) {
+        if (value.equals(tab)) return;
+        tab = value;
+        render();
+        scroll.scrollTo(0, 0);
+    }
+
+    private void render() {
+        int unread = Inbox.unread(this);
+        tabInbox.setText(unread > 0 ? "🔔 الإشعارات (" + unread + ")" : "🔔 الإشعارات");
+        tabSettings.setText("⚙ الإعدادات");
+        boolean inbox = TAB_INBOX.equals(tab);
+        styleTab(tabInbox, inbox);
+        styleTab(tabSettings, !inbox);
+        if (inbox) renderInbox();
+        else renderSettings();
+    }
+
+    private void styleTab(TextView view, boolean active) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(active ? Color.WHITE : Color.TRANSPARENT);
+        shape.setCornerRadius(dp(13));
+        view.setBackground(shape);
+        view.setElevation(active ? dp(1) : 0);
+        view.setTextColor(active ? DARK : MUTED);
+    }
+
+    // ------------------------------------------------------------------ الإشعارات
+
+    private void renderInbox() {
+        list.removeAllViews();
+        org.json.JSONArray items = Inbox.list(this);
+        if (items.length() == 0) {
+            TextView empty = text("ما في إشعارات لسا.\nردود المساعد، تنبيهات الواتساب والطلبات، المكالمات الفائتة والتذكيرات بيتجمعوا هون.", 14, MUTED, false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(8), dp(60), dp(8), dp(20));
+            list.addView(empty);
+            return;
+        }
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(0, dp(8), 0, 0);
+        bar.addView(text("آخر " + items.length(), 12, MUTED, false), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        if (Inbox.unread(this) > 0) bar.addView(link("علّم الكل مقروء", v -> { Inbox.markRead(this, null); render(); }));
+        bar.addView(link("مسح الكل", v -> { Inbox.clear(this); render(); }));
+        list.addView(bar);
+        String lastDay = "";
+        for (int i = 0; i < items.length(); i++) {
+            org.json.JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String day = dayLabel(item.optLong("at"));
+            if (!day.equals(lastDay)) {
+                TextView label = text(day, 12.5f, Color.parseColor("#C8902E"), true);
+                label.setPadding(dp(2), dp(14), 0, dp(2));
+                list.addView(label);
+                lastDay = day;
+            }
+            list.addView(inboxRow(item));
+        }
+    }
+
+    private TextView link(String label, View.OnClickListener onClick) {
+        TextView view = text(label, 12.5f, OK, true);
+        view.setPadding(dp(10), dp(6), dp(4), dp(6));
+        view.setOnClickListener(onClick);
+        return view;
+    }
+
+    private static String icon(String kind) {
+        switch (kind) {
+            case Inbox.KIND_REPLY: return "✨";
+            case Inbox.KIND_FAILED: return "⚠";
+            case Inbox.KIND_BRIEF: return "☀";
+            case Inbox.KIND_MISSED: return "📞";
+            case Inbox.KIND_ALERT: return "🔔";
+            case Inbox.KIND_REMINDER: return "⏰";
+            default: return "•";
+        }
+    }
+
+    private View inboxRow(org.json.JSONObject item) {
+        boolean unread = !item.optBoolean("read");
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dp(14), dp(12), dp(14), dp(12));
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(unread ? Color.WHITE : Color.parseColor("#FBFCF9"));
+        shape.setCornerRadius(dp(16));
+        shape.setStroke(dp(1), Color.parseColor(unread ? "#E8D3A6" : "#E1E6DC"));
+        row.setBackground(shape);
+        TextView glyph = text(icon(item.optString("kind")), 18, DARK, false);
+        glyph.setPadding(0, 0, 0, 0);
+        row.addView(glyph, new LinearLayout.LayoutParams(dp(30), LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(dp(8), 0, 0, 0);
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        TextView title = text(item.optString("title"), 14.5f, DARK, unread);
+        title.setMaxLines(2);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        top.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView time = text(new java.text.SimpleDateFormat("h:mm a", new java.util.Locale("ar")).format(new java.util.Date(item.optLong("at"))), 11, MUTED, false);
+        time.setPadding(dp(8), dp(2), 0, 0);
+        top.addView(time);
+        texts.addView(top);
+        String body = item.optString("body");
+        if (!body.isEmpty()) {
+            TextView line = text(body, 13, MUTED, false);
+            line.setMaxLines(3);
+            line.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            line.setPadding(0, dp(3), 0, 0);
+            texts.addView(line);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.setOnClickListener(v -> {
+            Inbox.markRead(this, item.optString("key"));
+            startActivity(Inbox.openIntent(this, item));
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(8);
+        row.setLayoutParams(params);
+        return row;
+    }
+
+    private static String dayLabel(long at) {
+        java.time.LocalDate day = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+        java.time.LocalDate today = java.time.LocalDate.now();
+        if (day.equals(today)) return "اليوم";
+        if (day.equals(today.minusDays(1))) return "مبارح";
+        String[] months = {"يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"};
+        return day.getDayOfMonth() + " " + months[day.getMonthValue() - 1];
     }
 
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -158,9 +352,10 @@ public final class MainActivity extends Activity {
         return wanted.toArray(new String[0]);
     }
 
-    private void render() {
+    // ------------------------------------------------------------------ الإعدادات
+
+    private void renderSettings() {
         list.removeAllViews();
-        list.addView(text("✨ فقاعة مساعد ياسمين الشام", 22, DARK, true));
         TextView intro = text("زر عائم نص شفاف فوق كل التطبيقات يفتح المساعد. لما ترن زبونة بتطلع بطاقة فيها طلبها وزر «افتح طلبها»، "
                 + "وتسجيل المكالمة بيروح للمساعد ليلخّص شو بدها ويقترح عليك.", 14, MUTED, false);
         intro.setPadding(0, dp(6), 0, dp(4));
@@ -232,8 +427,28 @@ public final class MainActivity extends Activity {
         how.setPadding(0, dp(8), 0, 0);
         six.addView(how);
 
-        // 7) تجربة
-        LinearLayout seven = card("٧. جرّب البطاقة", false, "اكتب رقم زبونة وشوف البطاقة متل ما رح تطلع وقت الرنين.");
+        // 7) التذكيرات والتنبيهات
+        android.app.AlarmManager alarms = (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
+        boolean exact = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms();
+        android.app.NotificationManager notifications = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        boolean fullScreen = Build.VERSION.SDK_INT < 34 || notifications.canUseFullScreenIntent();
+        LinearLayout reminders = card("٧. التذكيرات والتنبيهات", exact && fullScreen,
+                "قول للمساعد «ذكّرني بعد ساعة دق لأم فيصل» أو «كل يوم الساعة 9 ذكّرني بالبروفات»، وبيرن الجوال بموعده بشاشة كاملة.");
+        if (!exact) reminders.addView(button("اسمح بالمنبّهات بوقتها بالضبط", true,
+                v -> startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + getPackageName())))));
+        if (!fullScreen) reminders.addView(button("اسمح بشاشة التذكير الكاملة", true,
+                v -> startActivity(new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + getPackageName())))));
+        toggle(reminders, "نبّهني لحاله: زبونة ناطرة رد على واتساب من 3 ساعات، وطلب موعده اليوم أو بكرا وما إله خياط", prefs.alerts(), (b, on) -> {
+            prefs.setAlerts(on);
+            Reminders.syncLater(this);
+        });
+        reminders.addView(button("جرّب التذكير (بيرن بعد 10 ثواني)", false, v -> {
+            Reminders.scheduleTest(this, 10);
+            android.widget.Toast.makeText(this, "سكّر الشاشة واستنى 10 ثواني", android.widget.Toast.LENGTH_LONG).show();
+        }));
+
+        // 8) تجربة
+        LinearLayout seven = card("٨. جرّب البطاقة", false, "اكتب رقم زبونة وشوف البطاقة متل ما رح تطلع وقت الرنين.");
         EditText phone = new EditText(this);
         phone.setInputType(InputType.TYPE_CLASS_PHONE);
         phone.setHint("05xxxxxxxx");
@@ -243,6 +458,27 @@ public final class MainActivity extends Activity {
             startService(new Intent(this, BubbleService.class).setAction(BubbleService.ACTION_TEST_CALLER)
                     .putExtra(BubbleService.EXTRA_PHONE, phone.getText().toString()));
         }));
+
+        // 9) أرقام بلا بطاقة
+        org.json.JSONArray muted = prefs.mutedNumbers();
+        LinearLayout nine = card("٩. أرقام ما بتطلع إلها بطاقة", false, muted.length() == 0
+                ? "لما تضغط «لا تقترح بطاقة لهذا الرقم» على بطاقة المكالمة، بيطلع الرقم هون: لا بطاقة، ولا إشعار مكالمة فائتة، ولا يُرسل تسجيله للمساعد."
+                : "هالأرقام ما بتطلع إلها بطاقة ولا إشعار فائتة ولا يُرسل تسجيلها. اضغط «رجّعها» لترجع.");
+        for (int i = 0; i < muted.length(); i++) {
+            org.json.JSONObject item = muted.optJSONObject(i);
+            if (item == null) continue;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(10), 0, 0);
+            String label = item.optString("label", "");
+            String number = CallRecordings.displayPhone(item.optString("phone", item.optString("key")));
+            row.addView(text(label.isEmpty() ? number : label + " · " + number, 14, DARK, false),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            String key = item.optString("key");
+            row.addView(link("رجّعها", v -> { prefs.unmute(key); render(); }));
+            nine.addView(row);
+        }
 
         TextView version = text("الإصدار " + BuildConfig.VERSION_NAME, 11, MUTED, false);
         version.setPadding(0, dp(16), 0, 0);

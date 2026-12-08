@@ -19,6 +19,13 @@
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- تسجيلات مسجّل مكالمات سامسونج (Recordings/Call) -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!-- تذكيرات المساعد: منبّه بوقته بالضبط، شاشة كاملة فوق القفل، واهتزاز -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -82,6 +89,21 @@
             android:launchMode="singleTask"
             android:taskAffinity="com.yasminalsham.assistantbubble.voice"
             android:theme="@style/VoiceTheme" />
+
+        <!-- شاشة التذكير الكاملة (مثل المنبّه): فوق القفل -->
+        <activity
+            android:name=".ReminderActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:taskAffinity="com.yasminalsham.assistantbubble.reminder"
+            android:theme="@style/AppTheme" />
+
+        <receiver
+            android:name=".ReminderReceiver"
+            android:exported="false" />
 
         <service
             android:name=".BubbleService"

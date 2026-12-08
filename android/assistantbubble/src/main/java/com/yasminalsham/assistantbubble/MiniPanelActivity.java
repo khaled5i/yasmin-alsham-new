@@ -49,6 +49,13 @@ import org.json.JSONObject;
  */
 public final class MiniPanelActivity extends Activity implements VoiceRecorder.Listener {
     static final String EXTRA_CONVERSATION = "conversation";
+    /** الإشعار اللي انضغط (أو عنصر من سجل الإشعارات): يُعرض نصه أعلى النافذة بدل نافذة فاضية. */
+    static final String EXTRA_NOTICE_KEY = "notice_key";
+    static final String EXTRA_NOTICE_KIND = "notice_kind";
+    static final String EXTRA_NOTICE_TITLE = "notice_title";
+    static final String EXTRA_NOTICE_BODY = "notice_body";
+    static final String EXTRA_NOTICE_ORDER = "notice_order";
+    static final String EXTRA_NOTICE_PHONE = "notice_phone";
     private static final long FRESH_MS = 3 * 60 * 60_000L;
     private static final long POLL_MS = 1_500;
     private static final int REQUEST_MIC = 42;
@@ -82,6 +89,10 @@ public final class MiniPanelActivity extends Activity implements VoiceRecorder.L
     private boolean closing;
     private String rendered = "";
     private boolean notLinked;
+    /** الإشعار المعروض أعلى النافذة (null = لا شيء). */
+    private JSONObject notice;
+    /** فشل تحميل المحادثة المطلوبة: رسالة + زر «حاول مرة ثانية» بدل شاشة فاضية. */
+    private String loadError;
     private final List<ObjectAnimator> pulses = new ArrayList<>();
 
     // ------------------------------------------------------------------ دورة الحياة
@@ -141,14 +152,21 @@ public final class MiniPanelActivity extends Activity implements VoiceRecorder.L
         if (notLinked) { loading = false; renderNotLinked(); return; }
         inputBar.setVisibility(View.VISIBLE);
         String requested = intent.getStringExtra(EXTRA_CONVERSATION);
+        notice = readNotice(intent);
+        if (notice != null) Inbox.markRead(this, notice.optString("key"));
+        // إشعار بلا محادثة (تنبيه، ملخص الصبح، مكالمة فائتة): نعرض الإشعار نفسه بنافذة جديدة، لا آخر محادثة.
+        boolean noticeOnly = notice != null && requested == null;
+        main.removeCallbacks(pollTask);
+        loadError = null;
         loading = true;
+        if (noticeOnly) { conversationId = null; messages = new JSONArray(); }
         render();
         io.execute(() -> {
             try {
                 JSONObject data = Api.chat(this, requested);
                 JSONArray loaded = data.optJSONArray("messages");
                 String id = data.optString("conversationId", "");
-                boolean fresh = requested != null || loaded != null && loaded.length() > 0 && isFresh(loaded);
+                boolean fresh = !noticeOnly && (requested != null || loaded != null && loaded.length() > 0 && isFresh(loaded));
                 main.post(() -> {
                     loading = false;
                     online = data.optBoolean("assistantOnline", true);
@@ -164,9 +182,31 @@ public final class MiniPanelActivity extends Activity implements VoiceRecorder.L
                     if (messages.length() == 0) loadBriefing();
                 });
             } catch (Exception error) {
-                main.post(() -> { loading = false; render(); toast(Api.friendly(error)); });
+                main.post(() -> {
+                    loading = false;
+                    // محادثة مطلوبة ما انحمّلت: نقول ليش ونعطي زر إعادة، والإشعار نفسه يبقى ظاهر.
+                    if (requested != null) loadError = Api.friendly(error);
+                    else toast(Api.friendly(error));
+                    render();
+                });
             }
         });
+    }
+
+    private static JSONObject readNotice(Intent intent) {
+        String title = intent.getStringExtra(EXTRA_NOTICE_TITLE);
+        String body = intent.getStringExtra(EXTRA_NOTICE_BODY);
+        if (Inbox.empty(title) && Inbox.empty(body)) return null;
+        try {
+            return new JSONObject()
+                    .put("key", Inbox.clean(intent.getStringExtra(EXTRA_NOTICE_KEY)))
+                    .put("kind", Inbox.clean(intent.getStringExtra(EXTRA_NOTICE_KIND)))
+                    .put("title", Inbox.clean(title)).put("body", Inbox.clean(body))
+                    .put("orderId", Inbox.clean(intent.getStringExtra(EXTRA_NOTICE_ORDER)))
+                    .put("phone", Inbox.clean(intent.getStringExtra(EXTRA_NOTICE_PHONE)));
+        } catch (Exception error) {
+            return null;
+        }
     }
 
     /** آخر رسالة خلال 3 ساعات: نكمل نفس المحادثة؛ أقدم: نبدأ من جديد. */
@@ -353,7 +393,8 @@ public final class MiniPanelActivity extends Activity implements VoiceRecorder.L
     }
 
     private void render() {
-        String snapshot = loading + "|" + online + "|" + messages + "|" + (briefing == null ? "" : briefing.length());
+        String snapshot = loading + "|" + online + "|" + messages + "|" + (briefing == null ? "" : briefing.length())
+                + "|" + notice + "|" + loadError;
         if (snapshot.equals(rendered)) return;
         rendered = snapshot;
         for (ObjectAnimator animator : pulses) animator.cancel();
@@ -361,9 +402,14 @@ public final class MiniPanelActivity extends Activity implements VoiceRecorder.L
         boolean wait = waiting();
         status.setText(wait ? "● عم يكتب…" : online ? "● جاهز" : "● كمبيوتر المساعد مطفي");
         status.setTextColor(wait ? Ui.GOLD : online ? Ui.GREEN : Ui.AMBER);
-        newChat.setVisibility(messages.length() > 0 ? View.VISIBLE : View.GONE);
+        newChat.setVisibility(messages.length() > 0 || notice != null ? View.VISIBLE : View.GONE);
 
         list.removeAllViews();
+        // الإشعار اللي انضغط: فوق، إلا إذا محادثته انفتحت وفيها الرد نفسه.
+        boolean showNotice = notice != null && (messages.length() == 0 || loadError != null
+                || !Inbox.KIND_REPLY.equals(notice.optString("kind")));
+        if (showNotice) list.addView(noticeCard(notice));
+        if (loadError != null) list.addView(errorCard(loadError));
         if (!online && messages.length() == 0) list.addView(banner("كمبيوتر المساعد مطفي هلق؛ سؤالك بيستنى لحد ما يشتغل."));
         if (loading) {
             TextView dots = ui.text("● ● ●", 16, Ui.MUTED, true);
@@ -371,8 +417,8 @@ public final class MiniPanelActivity extends Activity implements VoiceRecorder.L
             dots.setPadding(0, ui.dp(30), 0, ui.dp(30));
             pulse(dots);
             list.addView(dots, matchWidth());
-        } else if (messages.length() == 0) {
-            renderWelcome();
+        } else if (messages.length() == 0 && loadError == null) {
+            renderWelcome(showNotice);
         } else {
             for (int i = 0; i < messages.length(); i++) renderMessage(messages.optJSONObject(i));
             if (wait) list.addView(typing());
@@ -411,13 +457,15 @@ public final class MiniPanelActivity extends Activity implements VoiceRecorder.L
         inputBar.setVisibility(View.GONE);
     }
 
-    private void renderWelcome() {
-        TextView hello = ui.text("أهلين 👋", 22, Ui.DARK, true);
-        hello.setPadding(0, ui.dp(4), 0, 0);
-        list.addView(hello);
-        TextView sub = ui.text("اسألني عن أي طلب أو زبونة، أو احكيلي شو بدك نعمل.", 14, Ui.MUTED, false);
-        sub.setPadding(0, ui.dp(2), 0, ui.dp(14));
-        list.addView(sub);
+    private void renderWelcome(boolean afterNotice) {
+        if (!afterNotice) {
+            TextView hello = ui.text("أهلين 👋", 22, Ui.DARK, true);
+            hello.setPadding(0, ui.dp(4), 0, 0);
+            list.addView(hello);
+            TextView sub = ui.text("اسألني عن أي طلب أو زبونة، أو احكيلي شو بدك نعمل.", 14, Ui.MUTED, false);
+            sub.setPadding(0, ui.dp(2), 0, ui.dp(14));
+            list.addView(sub);
+        }
 
         if (briefing != null && briefing.length() > 0) {
             list.addView(sectionLabel("المهم هلق"));
@@ -440,6 +488,86 @@ public final class MiniPanelActivity extends Activity implements VoiceRecorder.L
         }
         strip.addView(chips);
         list.addView(strip, matchWidth());
+    }
+
+    /** بطاقة الإشعار نفسه: عنوانه ونصه كاملًا، وأزرار حسب وجهته (طلب، رقم) و«اسأل المساعد». */
+    private View noticeCard(JSONObject item) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(ui.round(Color.WHITE, 18, Ui.GOLD_LIGHT));
+        card.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView label = ui.text("🔔 الإشعار", 12, Ui.GOLD, true);
+        top.addView(label, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView x = ui.iconButton("✕", Ui.SOFT, Ui.MUTED, 26, v -> { notice = null; rendered = ""; render(); });
+        x.setContentDescription("إخفاء الإشعار");
+        top.addView(x, new LinearLayout.LayoutParams(ui.dp(26), ui.dp(26)));
+        card.addView(top);
+
+        String title = item.optString("title");
+        if (!title.isEmpty()) {
+            TextView head = ui.text(title, 16, Ui.DARK, true);
+            head.setPadding(0, ui.dp(4), 0, 0);
+            card.addView(head);
+        }
+        String body = item.optString("body");
+        if (!body.isEmpty()) {
+            TextView text = ui.text(body, 14, Ui.DARK, false);
+            text.setTextIsSelectable(true);
+            text.setPadding(0, ui.dp(6), 0, 0);
+            card.addView(text);
+        }
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        String orderId = item.optString("orderId");
+        String phone = item.optString("phone");
+        if (!orderId.isEmpty()) buttons.addView(ui.chip("📋 افتح الطلب", Ui.DARK, Ui.GOLD_LIGHT, 0, v -> openOrder(orderId)), chipParams());
+        if (!phone.isEmpty()) {
+            buttons.addView(ui.chip("📞 اتصل", Color.parseColor("#E9F3EC"), Ui.GREEN, 0, v -> {
+                try { startActivity(Reminders.dialIntent(phone)); } catch (Exception error) { toast("ما انفتح الهاتف."); }
+            }), chipParams());
+            buttons.addView(ui.chip("واتساب", Color.parseColor("#E9F3EC"), Ui.GREEN, 0, v -> {
+                try { startActivity(Reminders.whatsappIntent(phone)); } catch (Exception error) { toast("ما في واتساب على الجوال."); }
+            }), chipParams());
+        }
+        if (!Inbox.KIND_REPLY.equals(item.optString("kind"))) {
+            String question = "بخصوص هالإشعار: «" + title + "»" + (body.isEmpty() ? "" : "\n" + body) + "\nشو لازم أعمل؟";
+            buttons.addView(ui.chip("✨ اسأل المساعد", Ui.SOFT, Ui.DARK, 0, v -> {
+                if (send(question.length() > 1800 ? question.substring(0, 1800) : question)) notice = null;
+            }), chipParams());
+        }
+        if (buttons.getChildCount() > 0) {
+            HorizontalScrollView strip = new HorizontalScrollView(this);
+            strip.setHorizontalScrollBarEnabled(false);
+            strip.addView(buttons);
+            strip.setPadding(0, ui.dp(10), 0, 0);
+            card.addView(strip, matchWidth());
+        }
+        LinearLayout.LayoutParams params = matchWidth();
+        params.bottomMargin = ui.dp(10);
+        card.setLayoutParams(params);
+        return card;
+    }
+
+    private View errorCard(String message) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(ui.round(Color.parseColor("#FFF6E5"), 16));
+        card.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
+        card.addView(ui.text("ما انفتحت المحادثة: " + message, 13.5f, Ui.AMBER, true));
+        TextView retry = ui.chip("حاول مرة ثانية", Ui.DARK, Ui.GOLD_LIGHT, 0, v -> open(getIntent()));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.topMargin = ui.dp(10);
+        card.addView(retry, params);
+        LinearLayout.LayoutParams outer = matchWidth();
+        outer.bottomMargin = ui.dp(10);
+        card.setLayoutParams(outer);
+        return card;
     }
 
     private View sectionLabel(String label) {
@@ -752,6 +880,8 @@ public final class MiniPanelActivity extends Activity implements VoiceRecorder.L
 
     private void startNewChat() {
         main.removeCallbacks(pollTask);
+        notice = null;
+        loadError = null;
         conversationId = null;
         messages = new JSONArray();
         render();

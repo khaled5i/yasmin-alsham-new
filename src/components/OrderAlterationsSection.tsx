@@ -31,7 +31,7 @@ export default function OrderAlterationsSection({
   onOpenImage,
   showErrorReason = false,
 }: OrderAlterationsSectionProps) {
-  const { t, isArabic } = useTranslation()
+  const { t, tr, isArabic } = useTranslation()
   const [isSectionOpen, setIsSectionOpen] = useState(true)
   const [alterations, setAlterations] = useState<OrderAlterationSummary[]>([])
   const [isLoading, setIsLoading] = useState(true)
@@ -277,7 +277,7 @@ export default function OrderAlterationsSection({
                   <h4 className="text-[15px] font-extrabold leading-6 text-slate-900">{title}</h4>
                   <p className="mt-0.5 text-xs font-semibold text-slate-500">
                     <span dir="ltr">{alteration.alteration_number || '—'}</span>
-                    {createdDate ? <> · {isArabic ? 'سُجّل' : 'Added'} <span dir="ltr">{createdDate}</span></> : null}
+                    {createdDate ? <> · {tr('سُجّل', 'Added')} <span dir="ltr">{createdDate}</span></> : null}
                   </p>
                 </div>
                 <StatusBadge status={alteration.status} isArabic={isArabic} />

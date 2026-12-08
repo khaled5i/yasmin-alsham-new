@@ -192,6 +192,7 @@ final class CallRecordings {
             }
             try {
                 if ("decide".equals(state)) {
+                    if (prefs.isMuted(job.optString("phone"))) continue; // «لا تقترح بطاقة لهذا الرقم»: الفقاعة تتجاهله كليًا
                     JSONObject caller = Api.caller(context, job.optString("phone"));
                     String name = caller.optString("name", "");
                     if (!name.isEmpty() && !"null".equals(name)) job.put("customerName", name);

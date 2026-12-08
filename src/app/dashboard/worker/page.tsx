@@ -6,7 +6,9 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useAuthStore } from '@/store/authStore'
 import { useWorkerPermissions } from '@/hooks/useWorkerPermissions'
-import { useTranslation } from '@/hooks/useTranslation'
+import { useTranslation, applyWorkerHindiDefaultOnce } from '@/hooks/useTranslation'
+import WorkerLanguageSwitcher from '@/components/worker-tasks/WorkerLanguageSwitcher'
+import WorkerPushBanner from '@/components/worker-tasks/WorkerPushBanner'
 import WorkerAttendanceSummary from '@/components/WorkerAttendanceSummary'
 import WorkerSalarySummary from '@/components/WorkerSalarySummary'
 import WorkerMonthlyStatsSection from '@/components/worker-stats/WorkerMonthlyStatsSection'
@@ -14,8 +16,7 @@ import {
   LogOut,
   Package,
   PackageCheck,
-  Scissors,
-  Languages
+  Scissors
 } from 'lucide-react'
 import GrantedSectionsPanel from '@/components/GrantedSectionsPanel'
 
@@ -26,6 +27,12 @@ export default function WorkerDashboard() {
   const { t, language, changeLanguage } = useTranslation()
   // الشكّاك يشارك الخياط الواجهة نفسها؛ يتغيّر النص فقط وما تعرضه صفحتا الطلبات
   const isShakWorker = workerType === 'shak_worker'
+  const isTailorOrShak = workerType === 'tailor' || workerType === 'shak_worker'
+
+  // الهندية لغة العمال الافتراضية — مرة واحدة لكل جهاز، ثم يُحترم اختيار العامل
+  useEffect(() => {
+    if (user?.role === 'worker' && isTailorOrShak) applyWorkerHindiDefaultOnce()
+  }, [user?.role, isTailorOrShak])
 
   useEffect(() => {
     // التحقق من تسجيل الدخول
@@ -93,16 +100,8 @@ export default function WorkerDashboard() {
 
             {/* القسم الأيسر - زر تحويل اللغة وتسجيل الخروج */}
             <div className="flex items-center space-x-2 sm:space-x-4 space-x-reverse self-end sm:self-auto">
-              {/* زر تحويل اللغة */}
-              <button
-                onClick={() => changeLanguage(language === 'ar' ? 'en' : 'ar')}
-                className="flex items-center space-x-1 space-x-reverse px-2 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors duration-300"
-                title={t('change_language') || 'تغيير اللغة'}
-              >
-                <Languages className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                <span className="hidden sm:inline">{language === 'ar' ? 'EN' : 'عربي'}</span>
-                <span className="sm:hidden">{language === 'ar' ? 'EN' : 'ع'}</span>
-              </button>
+              {/* اختيار اللغة: الهندية أولاً (لغة العمال الافتراضية) */}
+              <WorkerLanguageSwitcher language={language} onChange={changeLanguage} />
 
               {/* زر تسجيل الخروج */}
               <button
@@ -118,7 +117,8 @@ export default function WorkerDashboard() {
       </header>
 
       {/* المحتوى الرئيسي */}
-      <main className="w-full max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 py-4 sm:py-6 lg:py-8">
+      <main className="w-full max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 py-4 sm:py-6 lg:py-8" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+        {isTailorOrShak && <WorkerPushBanner language={language} />}
         <WorkerAttendanceSummary userId={user.id} language={language} t={t} />
         <WorkerSalarySummary userId={user.id} language={language} />
 

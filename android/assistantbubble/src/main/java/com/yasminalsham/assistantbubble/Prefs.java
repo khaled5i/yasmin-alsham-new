@@ -50,6 +50,10 @@ final class Prefs {
     String lastBriefDate() { return prefs.getString("last_brief_date", ""); }
     void setLastBriefDate(String value) { prefs.edit().putString("last_brief_date", value).apply(); }
 
+    /** تنبيهات لحالها: واتساب بلا رد من 3 ساعات، وطلب موعده قريب بلا خياط. */
+    boolean alerts() { return prefs.getBoolean("alerts", true); }
+    void setAlerts(boolean value) { prefs.edit().putBoolean("alerts", value).apply(); }
+
     /** آخر «تحليل مكالمات الأسبوع» نبّهنا عليه (createdAt). */
     String lastDigestSeen() { return prefs.getString("last_digest_seen", ""); }
     void setLastDigestSeen(String value) { prefs.edit().putString("last_digest_seen", value).apply(); }
@@ -65,6 +69,52 @@ final class Prefs {
     /** آخر DATE_ADDED (ثوانٍ) لتسجيل مكالمة تم التعامل معه. يبدأ من لحظة تفعيل التسجيلات (لا نرسل القديم). */
     long lastRecordingSeen() { return prefs.getLong("last_recording_seen", 0); }
     void setLastRecordingSeen(long seconds) { prefs.edit().putLong("last_recording_seen", seconds).apply(); }
+
+    // ------------------------------------------------------------------ أرقام «لا تقترح بطاقة»
+
+    /** مفتاح الرقم: آخر 9 أرقام لجوال سعودي (05… / 9665… / +9665…)، وإلا الأرقام كلها. نفس phoneKey بالموقع. */
+    static String phoneKey(String phone) {
+        String digits = phone == null ? "" : phone.replaceAll("\\D", "");
+        java.util.regex.Matcher saudi = java.util.regex.Pattern.compile("(?:^|966|0)(5\\d{8})$").matcher(digits);
+        return saudi.find() ? saudi.group(1) : digits;
+    }
+
+    /** [{ key, label, at }]: أرقام ضغطت عليها «لا تقترح بطاقة لهذا الرقم» (لا بطاقة، لا إشعار فائتة، لا تسجيلات). */
+    org.json.JSONArray mutedNumbers() {
+        try { return new org.json.JSONArray(prefs.getString("muted_numbers", "[]")); } catch (Exception error) { return new org.json.JSONArray(); }
+    }
+
+    boolean isMuted(String phone) {
+        String key = phoneKey(phone);
+        if (key.isEmpty()) return false;
+        org.json.JSONArray muted = mutedNumbers();
+        for (int i = 0; i < muted.length(); i++) {
+            org.json.JSONObject item = muted.optJSONObject(i);
+            if (item != null && key.equals(item.optString("key"))) return true;
+        }
+        return false;
+    }
+
+    synchronized void mute(String phone, String label) {
+        String key = phoneKey(phone);
+        if (key.isEmpty() || isMuted(phone)) return;
+        try {
+            org.json.JSONArray muted = mutedNumbers();
+            muted.put(new org.json.JSONObject().put("key", key).put("label", label == null ? "" : label)
+                    .put("phone", phone).put("at", System.currentTimeMillis()));
+            prefs.edit().putString("muted_numbers", muted.toString()).apply();
+        } catch (Exception ignored) { /* */ }
+    }
+
+    synchronized void unmute(String key) {
+        org.json.JSONArray muted = mutedNumbers();
+        org.json.JSONArray keep = new org.json.JSONArray();
+        for (int i = 0; i < muted.length(); i++) {
+            org.json.JSONObject item = muted.optJSONObject(i);
+            if (item != null && !key.equals(item.optString("key"))) keep.put(item);
+        }
+        prefs.edit().putString("muted_numbers", keep.toString()).apply();
+    }
 
     String json(String key) { return prefs.getString(key, "[]"); }
     void setJson(String key, String value) { prefs.edit().putString(key, value).apply(); }

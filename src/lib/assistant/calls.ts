@@ -51,6 +51,8 @@ export interface CallerAlteration {
 
 /** مكالمة سابقة لُخّصت: للبطاقة عند الرنين، ولسجل المكالمات في نافذة الطلب، ولأداة call_history. */
 export interface PastCall {
+  /** معرّف رسالة المكالمة في assistant_messages: به يُقرأ نصها كاملًا (callTranscript) */
+  id: string
   conversationId: string
   at: string
   direction: CallDirection
@@ -105,13 +107,15 @@ export async function lookupCaller(db: SupabaseClient, rawPhone: unknown): Promi
   const key = phoneKey(rawPhone)
   if (!key) return null
   const since = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10)
-  const [orders, alterations] = await Promise.all([
+  // ذاكرة المكالمات بالتوازي مع الطلبات (كانت بعدها): البطاقة تطلع وقت الرنين، كل جزء من الثانية مهم.
+  const [orders, alterations, history] = await Promise.all([
     db.from('orders')
       .select('id, order_number, client_name, status, due_date, proof_delivery_date, second_proof_date, remaining_amount, created_at')
       .ilike('client_phone', `%${key}`).is('deleted_at', null).order('created_at', { ascending: false }).limit(12),
     db.from('alterations')
       .select('id, alteration_number, client_name, alteration_due_date, remaining_amount, order_received_date, created_at')
       .ilike('client_phone', `%${key}`).gte('order_received_date', since).order('created_at', { ascending: false }).limit(3),
+    callHistory(db, { phone: key, limit: 4 }).catch(() => []),
   ])
   if (orders.error) throw new Error(orders.error.message)
   if (alterations.error) throw new Error(alterations.error.message)
@@ -125,7 +129,7 @@ export async function lookupCaller(db: SupabaseClient, rawPhone: unknown): Promi
 
   const name = [...orderRows, ...(alterations.data ?? [])]
     .map(row => String((row as { client_name?: unknown }).client_name ?? '').trim()).find(Boolean) ?? null
-  const lastCalls = (await callHistory(db, { phone: key, limit: 4 }).catch(() => []))
+  const lastCalls = history
     .filter(call => call.summary).slice(0, 2).map(call => ({ at: call.at, direction: call.direction, summary: call.summary }))
   if (!orderRows.length && !(alterations.data ?? []).length) {
     return { phone: displayPhone(key), name: null, orders: [], alterations: [], lastCalls, whatsappPhone: whatsappPhone(key), missedMessage: missedCallMessage({ name: null, orders: [] }) }
@@ -173,29 +177,33 @@ export function replySummary(reply: string | null | undefined, max = 220): strin
  */
 export async function callHistory(
   db: SupabaseClient,
-  options: { phone?: unknown; days?: number; limit?: number; withTranscripts?: boolean; userId?: string },
+  options: { phone?: unknown; days?: number; limit?: number; withTranscripts?: boolean; userId?: string; search?: string },
 ): Promise<PastCall[]> {
   const key = options.phone === undefined || options.phone === null || options.phone === '' ? '' : phoneKey(options.phone)
   if (options.phone && !key) return []
   let query = db.from(ASSISTANT_MESSAGES)
-    .select('conversation_id, created_at, status, meta')
+    .select('id, conversation_id, created_at, status, meta')
     .eq('role', 'user').not('meta->call', 'is', null)
     .order('created_at', { ascending: false }).limit(Math.max(1, Math.min(200, options.limit ?? 20)))
   if (key) query = query.eq('meta->call->>phoneKey', key)
   if (options.userId) query = query.eq('user_id', options.userId)
   if (options.days) query = query.gte('created_at', new Date(Date.now() - options.days * 86_400_000).toISOString())
+  // بحث في نص المكالمة نفسه (ما قيل فيها)، لا في الملخص.
+  const search = String(options.search ?? '').replace(/[%_\\]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (search) query = query.ilike('meta->call->>transcript', `%${search}%`)
   const { data: rows, error } = await query
   if (error) throw new Error(error.message)
   if (!rows?.length) return []
-  const conversations = rows.map(row => row.conversation_id)
+  // رد المساعد على رسالة المكالمة نفسها (reply_to)، لا أي رد لاحق في نفس المحادثة.
   const { data: replies, error: replyError } = await db.from(ASSISTANT_MESSAGES)
-    .select('conversation_id, content').eq('role', 'assistant').in('conversation_id', conversations)
+    .select('reply_to, content').eq('role', 'assistant').in('reply_to', rows.map(row => row.id))
   if (replyError) throw new Error(replyError.message)
-  const replyOf = new Map((replies ?? []).map(row => [row.conversation_id, String(row.content ?? '')]))
+  const replyOf = new Map((replies ?? []).map(row => [row.reply_to, String(row.content ?? '')]))
   return rows.map(row => {
     const call = ((row.meta as { call?: AssistantCallMeta } | null)?.call ?? {}) as AssistantCallMeta
-    const reply = replyOf.get(row.conversation_id) ?? null
+    const reply = replyOf.get(row.id) ?? null
     return {
+      id: String(row.id),
       conversationId: String(row.conversation_id),
       at: call.startedAt || String(row.created_at),
       direction: call.direction === 'out' ? 'out' : 'in',
@@ -208,6 +216,76 @@ export async function callHistory(
       status: String(row.status),
     }
   })
+}
+
+/** أقصى ما يُرجع من نص المكالمة في قراءة واحدة؛ الأطول يُكمَّل بـ offset. */
+export const CALL_TRANSCRIPT_PAGE = 18_000
+
+export interface CallTranscriptPage {
+  id: string
+  at: string
+  direction: CallDirection
+  durationSec: number
+  phone: string
+  customerName: string | null
+  orderNumbers: string[]
+  /** رد المساعد بعد المكالمة كاملًا (الخلاصة وما اقترحه) */
+  summary: string | null
+  transcript: string
+  totalChars: number
+  offset: number
+  /** موضع تكملة النص إن بقي منه شيء */
+  nextOffset: number | null
+  transcriptError: string | null
+}
+
+/**
+ * نص مكالمة واحدة كاملًا كما فُرّغ (meta.call.transcript يبقى محفوظًا دائمًا مع رسالة المكالمة؛ الصوت وحده يُحذف).
+ * المكالمة الطويلة تُقرأ على صفحات: القطع عند نهاية سطر حتى لا تنقسم جملة متحدث.
+ */
+export async function callTranscript(db: SupabaseClient, input: { id?: unknown; offset?: unknown }): Promise<CallTranscriptPage | null> {
+  const id = String(input.id ?? '').trim()
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return null
+  const { data: row, error } = await db.from(ASSISTANT_MESSAGES).select('id, created_at, meta')
+    .eq('id', id).eq('role', 'user').not('meta->call', 'is', null).maybeSingle()
+  if (error) throw new Error(error.message)
+  if (!row) return null
+  const call = ((row.meta as { call?: AssistantCallMeta } | null)?.call ?? {}) as AssistantCallMeta
+  const { data: reply } = await db.from(ASSISTANT_MESSAGES).select('content').eq('role', 'assistant').eq('reply_to', id).limit(1)
+  const full = String(call.transcript ?? '')
+  const offset = Math.max(0, Math.min(full.length, Math.trunc(Number(input.offset)) || 0))
+  let end = Math.min(full.length, offset + CALL_TRANSCRIPT_PAGE)
+  if (end < full.length) {
+    const lineEnd = full.lastIndexOf('\n', end)
+    if (lineEnd > offset + CALL_TRANSCRIPT_PAGE / 2) end = lineEnd
+  }
+  return {
+    id,
+    at: call.startedAt || String(row.created_at),
+    direction: call.direction === 'out' ? 'out' : 'in',
+    durationSec: Number(call.durationSec) || 0,
+    phone: displayPhone(call.phone),
+    customerName: call.customerName ?? null,
+    orderNumbers: Array.isArray(call.orderNumbers) ? call.orderNumbers.map(String) : [],
+    summary: reply?.[0]?.content ? String(reply[0].content) : null,
+    transcript: full.slice(offset, end),
+    totalChars: full.length,
+    offset,
+    nextOffset: end < full.length ? end : null,
+    transcriptError: call.transcriptError ?? null,
+  }
+}
+
+/** مقطع من نص المكالمة حول أول موضع للكلمة المبحوث عنها. */
+export function transcriptSnippet(transcript: string | null | undefined, search: string, around = 220): string | null {
+  const text = String(transcript ?? '')
+  const needle = search.trim()
+  if (!text || !needle) return null
+  const at = text.indexOf(needle)
+  if (at < 0) return null
+  const from = Math.max(0, at - around)
+  const to = Math.min(text.length, at + needle.length + around)
+  return `${from > 0 ? '…' : ''}${text.slice(from, to).replace(/\s+/g, ' ').trim()}${to < text.length ? '…' : ''}`
 }
 
 /** رقم واتساب دولي بلا + (9665xxxxxxxx) أو '' */
@@ -251,7 +329,8 @@ export function buildCallQuestion(call: AssistantCallMeta, transcript: string): 
 4. إن اتفقنا على شي محدد (موعد، مبلغ، تعديل) اقترح أيضًا رسالة واتساب تأكيد للزبونة بـ propose_action من نوع whatsapp_message (بالموعد/المبلغ كما اتُّفق، قصيرة ومهذبة) ليرسلها المدير بضغطة.
 4ب. إن كانت تسأل عن طلب معيّن افتحه بـ open_on_screen حتى يظهر زر «افتح الطلب».
 4ج. ابدأ ردك بالخلاصة مباشرة (أول فقرة = شو بدها وشو اتفقنا)؛ هي التي تظهر على بطاقتها عند اتصالها القادم.
-5. إن ما في شي مهم بالمكالمة (خطأ رقم، مكالمة شخصية) قل ذلك بسطر واحد ولا تقترح شيئًا.
+4د. ملف الزبونة: إن عرفنا من المكالمة شيئًا ثابتًا عنها يفيد في خدمتها لاحقًا (ذوقها، مناسبة قادمة بتاريخها، ملاحظة على مقاسها أو قصّتها، كيف تحب نتعامل معها، قريبة لها تفصّل عندنا، وعد وعدناها فيه، شكوى) فاحفظه بـ remember_customer (source=call) بعد أن تقرأ ملفها بـ customer_profile حتى لا تكرر الموجود. معلومة لكل استدعاء، وكل ما يستحق من المكالمة (حتى ست). نص المكالمة كله يبقى محفوظًا ويُرجع إليه بـ call_transcript، فلا تنسخه في المعلومات: هذه فقط لما يجب أن يظهر في ملفها دائمًا. ما هو مسجّل في طلبها (سعر، موعد) لا يُحفظ هنا. واذكر في آخر ردك بسطر ماذا سجّلت بملفها.
+5. إن ما في شي مهم بالمكالمة (خطأ رقم، مكالمة شخصية) قل ذلك بسطر واحد ولا تقترح شيئًا ولا تحفظ شيئًا.
 
 نص المكالمة:
 ${transcript}`

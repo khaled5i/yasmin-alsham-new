@@ -112,6 +112,7 @@ public final class BubbleService extends Service implements CallRecordings.Notif
         prefs = new Prefs(this);
         windows = (WindowManager) getSystemService(WINDOW_SERVICE);
         createChannels();
+        Reminders.createChannels(this);
         ServiceCompat.startForeground(this, SERVICE_NOTIFICATION_ID, serviceNotification(),
                 Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0);
         main.post(tick);
@@ -156,6 +157,7 @@ public final class BubbleService extends Service implements CallRecordings.Notif
                 break;
             case ACTION_CALL_ENDED:
                 inCall = false;
+                if (!cardPhone.isEmpty()) { String ended = cardPhone; main.postDelayed(() -> refreshCallerCache(ended), 30_000); }
                 // البطاقة تبقى قليلًا بعد المكالمة ليضغط «افتح طلبها»؛ التسجيل يُحفظ بعد ثوانٍ من الإنهاء.
                 main.postDelayed(() -> { if (!inCall) hideCard(); }, 20_000);
                 for (long delay : new long[] {6_000, 20_000, 60_000}) main.postDelayed(this::runRecordings, delay);
@@ -183,6 +185,7 @@ public final class BubbleService extends Service implements CallRecordings.Notif
         removeBubble();
         hideCard();
         worker.shutdownNow();
+        callerWorker.shutdownNow();
         super.onDestroy();
     }
 
@@ -218,6 +221,9 @@ public final class BubbleService extends Service implements CallRecordings.Notif
     };
 
     private void refreshBadge() {
+        // جاهزية الرنين: رمز الدخول مجدَّد مسبقًا، ودالة «مين المتصل» بالموقع دافية (طلب رخيص يرجع 400 بلا بحث).
+        try { Auth.warm(this); } catch (Exception ignored) { /* */ }
+        callerWorker.execute(() -> { try { Api.caller(this, "0"); } catch (Exception ignored) { /* متوقع: 400 */ } });
         try {
             JSONObject badge = Api.badge(this);
             int newProposals = badge.optInt("proposals"), newProofs = badge.optInt("proofsToday");
@@ -232,6 +238,8 @@ public final class BubbleService extends Service implements CallRecordings.Notif
                 }
             }
         } catch (Exception ignored) { /* شبكة أو بلا ربط: الدورة التالية */ }
+        // التذكيرات والتنبيهات (مستقلة عن الشارة: لا تتعطل إن تعطّل مسار الموقع).
+        try { Reminders.sync(this); } catch (Exception ignored) { /* الدورة التالية */ }
     }
 
     /** خلال 3 أيام (أول تشغيل: لا ننبّه على تحليل قديم). */
@@ -288,13 +296,16 @@ public final class BubbleService extends Service implements CallRecordings.Notif
                     body.append("• ").append(item.optString("text"));
                 }
                 String first = items.optJSONObject(0) == null ? "" : items.optJSONObject(0).optString("text");
+                String title = "صباح الخير ☀️ المهم اليوم";
+                String key = "brief:" + today;
+                Inbox.add(this, key, Inbox.KIND_BRIEF, title, body.toString(), null, null, null, true);
                 post(BRIEF_NOTIFICATION_ID, new NotificationCompat.Builder(this, CHANNEL_CALLS)
                         .setSmallIcon(R.drawable.ic_sparkle)
-                        .setContentTitle("صباح الخير ☀️ المهم اليوم")
+                        .setContentTitle(title)
                         .setContentText(first)
                         .setStyle(new NotificationCompat.BigTextStyle().bigText(body.toString()))
                         .setAutoCancel(true)
-                        .setContentIntent(panelIntent(null)));
+                        .setContentIntent(noticeIntent(key, Inbox.KIND_BRIEF, title, body.toString(), null, null, null)));
             } catch (Exception error) {
                 prefs.setLastBriefDate(""); // نعيد المحاولة مع فتح القفل التالي
             }
@@ -304,19 +315,23 @@ public final class BubbleService extends Service implements CallRecordings.Notif
     private void digestReady(JSONObject digest) {
         String conversationId = digest.optString("conversationId");
         String preview = digest.optString("preview", "");
+        String title = "📊 تحليل مكالمات الأسبوع جاهز";
+        String body = preview.isEmpty() || "null".equals(preview) ? "شو سألوا الزبونات هالأسبوع وشو منحسّن" : preview;
+        String key = "digest:" + conversationId;
+        Inbox.add(this, key, Inbox.KIND_REPLY, title, body, conversationId, null, null, true);
         post(DIGEST_NOTIFICATION_ID, new NotificationCompat.Builder(this, CHANNEL_CALLS)
                 .setSmallIcon(R.drawable.ic_sparkle)
-                .setContentTitle("📊 تحليل مكالمات الأسبوع جاهز")
-                .setContentText(preview.isEmpty() || "null".equals(preview) ? "شو سألوا الزبونات هالأسبوع وشو منحسّن" : preview)
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(preview.isEmpty() || "null".equals(preview) ? "افتحه لتشوف التحليل." : preview))
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
                 .setAutoCancel(true)
-                .setContentIntent(panelIntent(conversationId)));
+                .setContentIntent(noticeIntent(key, Inbox.KIND_REPLY, title, body, conversationId, null, null)));
     }
 
     // ------------------------------------------------------------------ مكالمة فائتة
 
     private void missedCall(String phone) {
-        if (phone == null || phone.trim().isEmpty() || !prefs.missedCalls()) return;
+        if (phone == null || phone.trim().isEmpty() || !prefs.missedCalls() || prefs.isMuted(phone)) return;
         worker.execute(() -> {
             try {
                 JSONObject caller = Api.caller(this, phone);
@@ -352,11 +367,14 @@ public final class BubbleService extends Service implements CallRecordings.Notif
         }
         int id = ("missed" + CallRecordings.displayPhone(phone)).hashCode();
         String dial = CallRecordings.displayPhone(phone);
+        String missedTitle = "اتصلت " + name + " وما رديت";
+        String missedBody = (status.isEmpty() ? "زبونة بالنظام" : status) + (lastCallLine(caller).isEmpty() ? "" : "\n" + lastCallLine(caller));
+        Inbox.add(this, "missed:" + dial + ":" + System.currentTimeMillis() / 60_000, Inbox.KIND_MISSED, missedTitle, missedBody, null, orderId, dial, true);
         PendingIntent call = PendingIntent.getActivity(this, id + 1, new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + dial))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_CALLS)
                 .setSmallIcon(R.drawable.ic_sparkle)
-                .setContentTitle("اتصلت " + name + " وما رديت")
+                .setContentTitle(missedTitle)
                 .setContentText(status.isEmpty() ? "زبونة بالنظام" : status)
                 .setStyle(new NotificationCompat.BigTextStyle().bigText((status.isEmpty() ? "" : status + "\n") + lastCallLine(caller)))
                 .setAutoCancel(true)
@@ -612,20 +630,82 @@ public final class BubbleService extends Service implements CallRecordings.Notif
 
     // ------------------------------------------------------------------ بطاقة المتصل
 
+    /**
+     * البحث عن المتصل بخيوطه الخاصة: كان على نفس خيط رفع تسجيلات المكالمات ومزامنة التذكيرات، فإذا كان رفع
+     * تسجيل شغّال تتأخر البطاقة لحد ما يخلص. هلق البطاقة تطلع فورًا (من آخر معلومات محفوظة للرقم، أو «عم جيب…»)
+     * وتتحدّث لما توصل المعلومات الجديدة.
+     */
+    private final ExecutorService callerWorker = Executors.newCachedThreadPool();
+    private static final String CALLER_CACHE = "caller_cache";
+    private static final int CALLER_CACHE_MAX = 400;
+    private static final int CARD_LOADING = 0, CARD_CACHED = 1, CARD_FRESH = 2, CARD_OFFLINE = 3;
+    private FrameLayout cardFrame;
+
     private void lookupCaller(String phone, String direction, boolean test) {
         if (phone == null || phone.trim().isEmpty()) return;
         if ((!prefs.callerCard() && !test) || !Settings.canDrawOverlays(this)) return;
+        if (!test && prefs.isMuted(phone)) return; // «لا تقترح بطاقة لهذا الرقم»
         if (!test && phone.equals(cardPhone) && card != null) return; // الحدث يصل مرتين أحيانًا
         cardPhone = phone;
-        worker.execute(() -> {
+        JSONObject cached = cachedCaller(phone);
+        String contact = CallRecordings.contactName(this, phone);
+        showCard(phone, direction, cached, contact, cached == null ? CARD_LOADING : CARD_CACHED);
+        callerWorker.execute(() -> {
             try {
                 JSONObject caller = Api.caller(this, phone);
-                // رقم مو بالنظام: بطاقة «رقم غير مسجّل بالنظام» (مع اسمه بجهاتي إن وُجد)
-                String contact = Api.isCustomer(caller) ? "" : CallRecordings.contactName(this, phone);
-                main.post(() -> showCard(caller, phone, direction, contact));
+                cacheCaller(phone, caller);
+                main.post(() -> { if (phone.equals(cardPhone) && card != null) showCard(phone, direction, caller, contact, CARD_FRESH); });
             } catch (Exception error) {
-                if (test) main.post(() -> showError(String.valueOf(error.getMessage())));
+                main.post(() -> {
+                    if (test) { showError(Api.friendly(error)); return; }
+                    if (phone.equals(cardPhone) && card != null && cached == null) showCard(phone, direction, null, contact, CARD_OFFLINE);
+                });
             }
+        });
+    }
+
+    private android.content.SharedPreferences callerCache() {
+        return getSharedPreferences(CALLER_CACHE, MODE_PRIVATE);
+    }
+
+    private JSONObject cachedCaller(String phone) {
+        String key = Prefs.phoneKey(phone);
+        if (key.isEmpty()) return null;
+        try {
+            String raw = callerCache().getString(key, null);
+            return raw == null ? null : new JSONObject(raw).optJSONObject("caller");
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    private void cacheCaller(String phone, JSONObject caller) {
+        String key = Prefs.phoneKey(phone);
+        if (key.isEmpty() || caller == null) return;
+        try {
+            android.content.SharedPreferences store = callerCache();
+            android.content.SharedPreferences.Editor edit = store.edit()
+                    .putString(key, new JSONObject().put("at", System.currentTimeMillis()).put("caller", caller).toString());
+            java.util.Map<String, ?> all = store.getAll();
+            if (all.size() > CALLER_CACHE_MAX) {
+                // الأقدم يطلع
+                String oldest = null;
+                long oldestAt = Long.MAX_VALUE;
+                for (java.util.Map.Entry<String, ?> entry : all.entrySet()) {
+                    long at = new JSONObject(String.valueOf(entry.getValue())).optLong("at");
+                    if (at < oldestAt) { oldestAt = at; oldest = entry.getKey(); }
+                }
+                if (oldest != null && !oldest.equals(key)) edit.remove(oldest);
+            }
+            edit.apply();
+        } catch (Exception ignored) { /* الذاكرة إضافية */ }
+    }
+
+    /** الكاش يُدفَّأ من الشبكة بلا انتظار البطاقة: بعد كل مكالمة (معلومات أحدث للمرة الجاية). */
+    private void refreshCallerCache(String phone) {
+        if (phone == null || phone.isEmpty() || !Auth.isLinked(this)) return;
+        callerWorker.execute(() -> {
+            try { cacheCaller(phone, Api.caller(this, phone)); } catch (Exception ignored) { /* */ }
         });
     }
 
@@ -664,111 +744,227 @@ public final class BubbleService extends Service implements CallRecordings.Notif
         }
     }
 
-    private void showCard(JSONObject caller, String phone, String direction, String contact) {
-        hideCard();
+    /** أيام من اليوم (بتوقيت الجوال) لتاريخ yyyy-MM-dd؛ Integer.MIN_VALUE إن لم يصلح. */
+    private static int daysFromToday(String iso) {
+        if (iso == null || iso.length() < 10 || "null".equals(iso)) return Integer.MIN_VALUE;
+        try {
+            java.time.LocalDate date = java.time.LocalDate.parse(iso.substring(0, 10));
+            return (int) java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.now(), date);
+        } catch (Exception error) {
+            return Integer.MIN_VALUE;
+        }
+    }
+
+    /** «اليوم» «بكرا» «بعد 3 أيام» «5 ديسمبر». */
+    private static String when(String iso) {
+        int days = daysFromToday(iso);
+        if (days == Integer.MIN_VALUE) return "";
+        if (days == 0) return "اليوم";
+        if (days == 1) return "بكرا";
+        if (days == -1) return "مبارح";
+        if (days == 2) return "بعد يومين";
+        if (days > 2 && days <= 10) return "بعد " + days + " أيام";
+        return shortDate(iso);
+    }
+
+    private static boolean isOpen(JSONObject order) {
+        String status = order.optString("status");
+        return !"delivered".equals(status) && !"cancelled".equals(status);
+    }
+
+    /** الطلب الأهم للمكالمة: المفتوح صاحب أقرب بروفا/تسليم (المتأخر أولًا)، وإلا آخر طلب. */
+    private static JSONObject focusOrder(JSONArray orders) {
+        JSONObject best = null;
+        int bestDays = Integer.MAX_VALUE;
+        for (int i = 0; orders != null && i < orders.length(); i++) {
+            JSONObject order = orders.optJSONObject(i);
+            if (order == null || !isOpen(order)) continue;
+            int proof = daysFromToday(order.optString("proofDate", ""));
+            int due = daysFromToday(order.optString("dueDate", ""));
+            int days = proof != Integer.MIN_VALUE ? Math.min(proof, due == Integer.MIN_VALUE ? proof : due) : due;
+            if (days == Integer.MIN_VALUE) days = 9_999;
+            if (best == null || days < bestDays) { best = order; bestDays = days; }
+        }
+        if (best == null && orders != null) best = orders.optJSONObject(0);
+        return best;
+    }
+
+    private static int openCount(JSONArray orders) {
+        int count = 0;
+        for (int i = 0; orders != null && i < orders.length(); i++) {
+            JSONObject order = orders.optJSONObject(i);
+            if (order != null && isOpen(order)) count++;
+        }
+        return count;
+    }
+
+    private View pill(String value, int textColor, int background) {
+        TextView view = text(value, 13, textColor, true);
+        view.setPadding(dp(10), dp(5), dp(10), dp(5));
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(background);
+        shape.setCornerRadius(dp(10));
+        view.setBackground(shape);
+        return view;
+    }
+
+    /**
+     * البطاقة وقت الرنين: مختصرة ومدروسة. سطر الاسم، ثم الطلب الأهم وحده (حالته، أقرب موعد أو تأخيره، الباقي)،
+     * ثم سطر واحد من آخر مكالمة. أزرار: «افتح طلبها» فقط، و✕، و«لا تقترح بطاقة لهذا الرقم».
+     * state: CARD_LOADING (ما في معلومات بعد) · CARD_CACHED (من آخر مرة، عم تتحدث) · CARD_FRESH · CARD_OFFLINE.
+     */
+    private void showCard(String phone, String direction, JSONObject caller, String contact, int state) {
+        int dark = Color.parseColor("#183D32");
+        int muted = Color.parseColor("#5F7A70");
+        int gold = Color.parseColor("#C8902E");
+        int red = Color.parseColor("#B3261E");
+        boolean known = caller != null && Api.isCustomer(caller);
+
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+        box.setPadding(dp(16), dp(12), dp(16), dp(14));
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(Color.WHITE);
-        shape.setCornerRadius(dp(20));
+        shape.setCornerRadius(dp(22));
         shape.setStroke(dp(1), Color.parseColor("#CFE0D4"));
         box.setBackground(shape);
         box.setElevation(dp(10));
 
-        int dark = Color.parseColor("#183D32");
-        int muted = Color.parseColor("#527367");
-        String header = "out".equals(direction) ? "عم تتصل بـ" : "عم تتصل فيك";
-        box.addView(text("✨ " + header, 12, muted, false));
+        // الرأس: عم تتصل فيك · ✕
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        String header = ("out".equals(direction) ? "📞 عم تتصل بـ" : "📞 عم تتصل فيك")
+                + (state == CARD_LOADING ? " · عم جيب معلوماتها…" : state == CARD_OFFLINE ? " · ما في نت" : "");
+        top.addView(text(header, 12, state == CARD_LOADING ? gold : muted, false),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView close = text("✕", 15, muted, true);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(dp(8), dp(2), dp(2), dp(2));
+        close.setContentDescription("إخفاء");
+        close.setOnClickListener(v -> hideCard());
+        top.addView(close);
+        box.addView(top);
+
+        // الاسم
+        String name = known ? caller.optString("name", "") : "";
+        if (name.isEmpty() || "null".equals(name)) name = contact == null ? "" : contact;
+        String shown = CallRecordings.displayPhone(phone);
+        TextView title = text(name.isEmpty() ? shown : name, 20, dark, true);
+        title.setMaxLines(1);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setPadding(0, dp(2), 0, 0);
+        box.addView(title);
+        if (!name.isEmpty()) box.addView(text(shown, 12.5f, muted, false));
 
         String firstOrderId = null;
-        if (!Api.isCustomer(caller)) {
-            boolean named = contact != null && !contact.isEmpty();
-            box.addView(text(named ? contact : CallRecordings.displayPhone(phone), 19, dark, true));
-            if (named) box.addView(text(CallRecordings.displayPhone(phone), 13, muted, false));
-            TextView unknown = text("⚠ رقم غير مسجّل بالنظام", 14, Color.parseColor("#8A5A12"), true);
-            unknown.setPadding(dp(12), dp(7), dp(12), dp(7));
-            GradientDrawable pill = new GradientDrawable();
-            pill.setColor(Color.parseColor("#FFF3DC"));
-            pill.setCornerRadius(dp(12));
-            unknown.setBackground(pill);
+        LinearLayout.LayoutParams spaced = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        spaced.topMargin = dp(10);
+        if (known) {
+            JSONArray orders = caller.optJSONArray("orders");
+            JSONObject focus = focusOrder(orders);
+            if (focus != null) {
+                firstOrderId = focus.optString("id");
+                boolean open = isOpen(focus);
+                LinearLayout panel = new LinearLayout(this);
+                panel.setOrientation(LinearLayout.VERTICAL);
+                panel.setPadding(dp(12), dp(10), dp(12), dp(10));
+                GradientDrawable soft = new GradientDrawable();
+                soft.setColor(Color.parseColor(open ? "#F1F7F2" : "#F4F5F1"));
+                soft.setCornerRadius(dp(14));
+                panel.setBackground(soft);
+                panel.addView(text((open ? "طلب " : "آخر طلب ") + focus.optString("number") + " · " + focus.optString("statusLabel"), 15, dark, true));
+                if (open) {
+                    // سطر الموعد: متأخر؟ جاهز؟ وإلا أقرب بروفا أو تسليم
+                    String status = focus.optString("status");
+                    int due = daysFromToday(focus.optString("dueDate", ""));
+                    String proof = when(focus.optString("proofDate", ""));
+                    String line;
+                    int color = muted;
+                    if ("completed".equals(status)) { line = "✓ جاهز وناطر التسليم"; color = Color.parseColor("#2F7A55"); }
+                    else if (due != Integer.MIN_VALUE && due < 0) { line = "⚠ متأخر " + (-due == 1 ? "يوم" : -due == 2 ? "يومين" : -due + " أيام") + " عن التسليم"; color = red; }
+                    else if (!proof.isEmpty()) line = "البروفا " + proof;
+                    else if (due != Integer.MIN_VALUE) line = "التسليم " + when(focus.optString("dueDate", ""));
+                    else line = "";
+                    double remaining = focus.optDouble("remaining", 0);
+                    if (remaining >= 1) line += (line.isEmpty() ? "" : " · ") + "الباقي " + Math.round(remaining) + " ر.س";
+                    if (!line.isEmpty()) {
+                        TextView row = text(line, 13.5f, color, color == red);
+                        row.setPadding(0, dp(3), 0, 0);
+                        panel.addView(row);
+                    }
+                }
+                box.addView(panel, spaced);
+                int others = openCount(orders) - (open ? 1 : 0);
+                if (others > 0) {
+                    TextView more = text("+ " + (others == 1 ? "طلب مفتوح كمان" : others == 2 ? "طلبين مفتوحين كمان" : others + " طلبات مفتوحة كمان"), 12.5f, muted, false);
+                    more.setPadding(dp(4), dp(5), 0, 0);
+                    box.addView(more);
+                }
+            }
+            if (focus == null || !isOpen(focus)) {
+                JSONArray alterations = caller.optJSONArray("alterations");
+                JSONObject alteration = alterations == null ? null : alterations.optJSONObject(0);
+                if (alteration != null) {
+                    String due = when(alteration.optString("dueDate", ""));
+                    TextView row = text("✂ تعديل " + alteration.optString("number") + (due.isEmpty() ? "" : " · موعده " + due), 14, dark, false);
+                    row.setPadding(0, dp(8), 0, 0);
+                    box.addView(row);
+                }
+            }
+        } else if (state == CARD_FRESH || state == CARD_CACHED) {
             LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             pillParams.topMargin = dp(8);
-            box.addView(unknown, pillParams);
-            TextView hint = text("ما إلها طلبات ولا تعديلات.", 13, muted, false);
-            hint.setPadding(0, dp(6), 0, 0);
-            box.addView(hint);
-            String memory = caller == null ? "" : lastCallLine(caller);
-            if (!memory.isEmpty()) {
-                TextView row = text("🗂 " + memory, 13, muted, false);
-                row.setMaxLines(3);
-                row.setEllipsize(TextUtils.TruncateAt.END);
-                row.setPadding(0, dp(6), 0, 0);
-                box.addView(row);
-            }
-        } else {
-            String name = caller.optString("name", "");
-            box.addView(text(name.isEmpty() || "null".equals(name) ? caller.optString("phone") : name, 19, dark, true));
-            JSONArray orders = caller.optJSONArray("orders");
-            for (int i = 0; orders != null && i < orders.length() && i < 3; i++) {
-                JSONObject order = orders.optJSONObject(i);
-                if (order == null) continue;
-                if (firstOrderId == null && !"delivered".equals(order.optString("status"))) firstOrderId = order.optString("id");
-                StringBuilder line = new StringBuilder("طلب ").append(order.optString("number")).append(" · ").append(order.optString("statusLabel"));
-                String proof = shortDate(order.optString("proofDate", ""));
-                String due = shortDate(order.optString("dueDate", ""));
-                if (!"delivered".equals(order.optString("status"))) {
-                    if (!proof.isEmpty()) line.append(" · البروفا ").append(proof);
-                    else if (!due.isEmpty()) line.append(" · التسليم ").append(due);
-                    double remaining = order.optDouble("remaining", 0);
-                    if (remaining >= 1) line.append(" · الباقي ").append(Math.round(remaining)).append(" ر.س");
-                }
-                TextView row = text(line.toString(), 14, dark, false);
-                row.setPadding(0, dp(6), 0, 0);
-                box.addView(row);
-            }
-            if (firstOrderId == null && orders != null && orders.length() > 0) firstOrderId = orders.optJSONObject(0).optString("id");
-            JSONArray alterations = caller.optJSONArray("alterations");
-            for (int i = 0; alterations != null && i < alterations.length() && i < 2; i++) {
-                JSONObject alteration = alterations.optJSONObject(i);
-                if (alteration == null) continue;
-                String due = shortDate(alteration.optString("dueDate", ""));
-                TextView row = text("تعديل " + alteration.optString("number") + (due.isEmpty() ? "" : " · موعده " + due), 14, dark, false);
-                row.setPadding(0, dp(6), 0, 0);
-                box.addView(row);
-            }
-            String memory = lastCallLine(caller);
-            if (!memory.isEmpty()) {
-                TextView row = text("🗂 " + memory, 13, muted, false);
-                row.setMaxLines(3);
-                row.setEllipsize(TextUtils.TruncateAt.END);
-                row.setPadding(dp(10), dp(8), dp(10), dp(8));
-                GradientDrawable note = new GradientDrawable();
-                note.setColor(Color.parseColor("#F4F7F2"));
-                note.setCornerRadius(dp(10));
-                row.setBackground(note);
-                LinearLayout.LayoutParams spaced = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                spaced.topMargin = dp(8);
-                box.addView(row, spaced);
-            }
+            box.addView(pill("رقم مو بالنظام · ما إلها طلبات", Color.parseColor("#8A5A12"), Color.parseColor("#FFF3DC")), pillParams);
         }
 
+        String memory = caller == null ? "" : lastCallLine(caller);
+        if (!memory.isEmpty()) {
+            TextView row = text("🗂 " + memory, 12.5f, muted, false);
+            row.setMaxLines(2);
+            row.setEllipsize(TextUtils.TruncateAt.END);
+            row.setPadding(0, dp(8), 0, 0);
+            box.addView(row);
+        }
+
+        // الأزرار: المهم فقط
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
         actions.setPadding(0, dp(12), 0, 0);
-        LinearLayout.LayoutParams grow = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        String label = known ? caller.optString("name", "") : contact;
+        View.OnClickListener mute = v -> {
+            prefs.mute(phone, label == null || "null".equals(label) ? "" : label);
+            hideCard();
+            android.widget.Toast.makeText(this, "تمام، ما رح تطلع بطاقة لهالرقم. بترجعها من التطبيق ← الإعدادات.", android.widget.Toast.LENGTH_LONG).show();
+        };
         if (firstOrderId != null) {
             String orderId = firstOrderId;
-            actions.addView(button("افتح طلبها", dark, Color.parseColor("#F1DCB2"), v -> { hideCard(); openPanel(orderId, null); }), grow);
-            View gap = new View(this);
-            actions.addView(gap, new LinearLayout.LayoutParams(dp(8), 1));
+            actions.addView(button("افتح طلبها", dark, Color.parseColor("#F1DCB2"), v -> { hideCard(); openPanel(orderId, null); }),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            TextView quiet = text("🔕 لا تقترح\nلهالرقم", 11.5f, muted, false);
+            quiet.setGravity(Gravity.CENTER);
+            quiet.setPadding(dp(12), dp(4), dp(4), dp(4));
+            quiet.setOnClickListener(mute);
+            actions.addView(quiet);
+        } else if (state != CARD_LOADING) {
+            actions.addView(button("🔕 لا تقترح بطاقة لهذا الرقم", Color.parseColor("#EEF2EC"), dark, mute),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         }
-        actions.addView(button("إخفاء", Color.parseColor("#EEF2EC"), dark, v -> hideCard()),
-                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        box.addView(actions);
+        if (actions.getChildCount() > 0) box.addView(actions);
 
+        if (card != null && cardFrame != null && card == cardFrame) {
+            // نفس المكالمة: نحدّث محتوى البطاقة مكانها بلا وميض
+            cardFrame.removeAllViews();
+            cardFrame.addView(box);
+            return;
+        }
+        hideCard();
+        cardPhone = phone;
+        FrameLayout frame = new FrameLayout(this);
+        frame.addView(box);
         DisplayMetrics metrics = getResources().getDisplayMetrics();
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 Math.min(metrics.widthPixels - dp(24), dp(420)), WindowManager.LayoutParams.WRAP_CONTENT, overlayType(),
@@ -777,15 +973,17 @@ public final class BubbleService extends Service implements CallRecordings.Notif
         params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         params.y = Math.round(metrics.heightPixels * 0.28f);
         try {
-            windows.addView(box, params);
-            card = box;
-            box.setAlpha(0f);
-            box.animate().alpha(1f).setDuration(180).start();
+            windows.addView(frame, params);
+            card = frame;
+            cardFrame = frame;
+            frame.setAlpha(0f);
+            frame.animate().alpha(1f).setDuration(120).start();
         } catch (Exception error) {
             card = null;
+            cardFrame = null;
         }
         // لا تبقى للأبد إن لم تصل نهاية المكالمة
-        main.postDelayed(() -> { if (card == box) hideCard(); }, 15 * 60_000);
+        main.postDelayed(() -> { if (card == frame) hideCard(); }, 15 * 60_000);
     }
 
     private void showError(String message) {
@@ -808,6 +1006,7 @@ public final class BubbleService extends Service implements CallRecordings.Notif
         if (card == null) return;
         try { windows.removeView(card); } catch (Exception ignored) { /* */ }
         card = null;
+        cardFrame = null;
         cardPhone = "";
     }
 
@@ -826,7 +1025,12 @@ public final class BubbleService extends Service implements CallRecordings.Notif
         return PendingIntent.getService(this, (action + mediaId).hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    private PendingIntent panelIntent(String conversationId) { return panelIntent(null, conversationId); }
+    /** الضغط على إشعار: النافذة الصغيرة ومعها نص الإشعار نفسه (ومحادثته إن وُجدت)، لا نافذة فاضية. */
+    private PendingIntent noticeIntent(String key, String kind, String title, String body, String conversationId, String orderId, String phone) {
+        return PendingIntent.getActivity(this, ("notice" + key).hashCode(),
+                Inbox.openIntent(this, key, kind, title, body, conversationId, orderId, phone),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
 
     private PendingIntent panelIntent(String orderId, String conversationId) {
         Intent intent = orderId == null
@@ -917,12 +1121,16 @@ public final class BubbleService extends Service implements CallRecordings.Notif
         String body = TextUtils.isEmpty(text) ? "جاهز الملخص." : text;
         int id = conversationId.hashCode();
         StringBuilder proposed = new StringBuilder();
+        String heading = title.startsWith("أمرك") ? title : title + " · ملخص المساعد";
+        String key = "reply:" + conversationId + ":" + body.hashCode();
+        Inbox.add(this, key, Inbox.KIND_REPLY, heading, body, conversationId, null, null, true);
+        PendingIntent open = noticeIntent(key, Inbox.KIND_REPLY, heading, body, conversationId, null, null);
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_CALLS)
                 .setSmallIcon(R.drawable.ic_sparkle)
-                .setContentTitle(title.startsWith("أمرك") ? title : title + " · ملخص المساعد")
+                .setContentTitle(heading)
                 .setContentText(body)
                 .setAutoCancel(true)
-                .setContentIntent(panelIntent(conversationId));
+                .setContentIntent(open);
         int buttons = 0;
         for (int i = 0; actions != null && i < actions.length(); i++) {
             JSONObject action = actions.optJSONObject(i);
@@ -930,7 +1138,7 @@ public final class BubbleService extends Service implements CallRecordings.Notif
             proposed.append("\n▫️ ").append(action.optString("summary"));
             if (buttons < 2) { builder.addAction(0, actionLabel(action), actionIntent(action, id, conversationId)); buttons++; }
         }
-        if (buttons > 0) builder.addAction(0, "افتح", panelIntent(conversationId));
+        if (buttons > 0) builder.addAction(0, "افتح", open);
         String full = (body.length() > 600 ? body.substring(0, 600) + "…" : body) + (proposed.length() > 0 ? "\n\nاقتراحات:" + proposed : "");
         builder.setStyle(new NotificationCompat.BigTextStyle().bigText(full));
         post(id, builder);
@@ -938,11 +1146,13 @@ public final class BubbleService extends Service implements CallRecordings.Notif
     }
 
     @Override public void failed(String conversationId, String title, String text) {
+        String key = "failed:" + conversationId;
+        Inbox.add(this, key, Inbox.KIND_FAILED, title, text, conversationId, null, null, true);
         post(conversationId.hashCode(), new NotificationCompat.Builder(this, CHANNEL_CALLS)
                 .setSmallIcon(R.drawable.ic_sparkle)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setAutoCancel(true)
-                .setContentIntent(panelIntent(conversationId)));
+                .setContentIntent(noticeIntent(key, Inbox.KIND_FAILED, title, text, conversationId, null, null)));
     }
 }

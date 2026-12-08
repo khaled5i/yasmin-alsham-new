@@ -7,7 +7,7 @@ import { ARABIC_MONTHS, formatOneDecimal } from '@/lib/worker-alteration-stats'
 import type { WorkerMonthPoint, WorkerMonthlyStats } from '@/lib/worker-monthly-stats'
 import { useMyMonthlyStats } from './use-worker-monthly-stats'
 
-type Language = 'ar' | 'en'
+type Language = 'ar' | 'en' | 'hi'
 
 // لونا السلسلتين (تحقّقنا منهما لعمى الألوان والتباين على الأبيض): pink-500 و violet-500
 const DRESSES_COLOR = 'bg-pink-500'
@@ -15,11 +15,13 @@ const ALTERATIONS_COLOR = 'bg-violet-500'
 const PLOT_HEIGHT = 112
 const MIN_COLUMN_WIDTH = 48
 
+const HI_MONTHS = ['जनवरी', 'फ़रवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर']
 const EN_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
 function monthName(key: string, language: Language, short = false): string {
   const index = Number(key.split('-')[1]) - 1
   if (language === 'ar') return ARABIC_MONTHS[index] || key
+  if (language === 'hi') return HI_MONTHS[index] || key
   const name = EN_MONTHS[index] || key
   return short ? name.slice(0, 3) : name
 }
@@ -30,6 +32,7 @@ function monthLabel(key: string, language: Language): string {
 
 function monthsCount(count: number, language: Language): string {
   if (language === 'en') return `${count} ${count === 1 ? 'month' : 'months'}`
+  if (language === 'hi') return `${count} महीने`
   if (count === 1) return 'شهر واحد'
   if (count === 2) return 'شهرين'
   return `${count} ${count <= 10 ? 'أشهر' : 'شهراً'}`
@@ -101,6 +104,39 @@ const TEXT = {
     empty: 'No finished dresses yet.',
     error: 'Could not load the statistics',
     retry: 'Try again',
+  },
+  hi: {
+    title: 'मेरे आँकड़े',
+    since: (month: string) => `${month} से सभी महीने`,
+    total: 'आपकी कुल ड्रेस',
+    during: (months: string) => `${months} में`,
+    average: 'महीने का औसत',
+    averageSub: 'सिर्फ़ पूरे महीने',
+    averageWait: 'पहला पूरा महीना होने के बाद',
+    best: 'सबसे अच्छा महीना',
+    rate: 'हर 10 ड्रेस पर बदलाव',
+    rateSub: (count: number) => `सितंबर 2026 से ${count} बदलाव`,
+    monthCard: 'महीने की जानकारी',
+    chooseMonth: 'महीना चुनें',
+    currentTag: ' (यह महीना)',
+    unit: 'ड्रेस',
+    dresses: 'ड्रेस',
+    soFar: 'अब तक',
+    vsAverage: 'आपके महीने के औसत से',
+    notFinished: 'महीना पूरा नहीं हुआ',
+    yourAverage: (value: string) => `आपका औसत ${value}`,
+    alterations: 'बदलाव',
+    notRecorded: 'अभी दर्ज नहीं',
+    per10: 'हर 10 ड्रेस पर',
+    chartTitle: 'हर महीने आपकी ड्रेस और बदलाव',
+    chartHint: 'चार्ट में किसी भी महीने पर दबाएँ, उसकी जानकारी ऊपर दिखेगी।',
+    showTable: 'नंबर टेबल में दिखाएँ',
+    hideTable: 'टेबल छिपाएँ',
+    month: 'महीना',
+    note: 'बदलाव में आपकी ड्रेस पर हर बदलाव गिना जाता है, कारण कुछ भी हो, और वह उस महीने में गिना जाता है जिसमें ड्रेस पूरी हुई। बदलाव सितंबर 2026 से दर्ज होने शुरू हुए, इसलिए पहले के महीनों में “—” है।',
+    empty: 'अभी कोई ड्रेस पूरी नहीं हुई।',
+    error: 'आँकड़े लोड नहीं हो सके',
+    retry: 'फिर से कोशिश करें',
   },
 } as const
 

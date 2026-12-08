@@ -10,6 +10,12 @@
 //      الاقتراح لا يُنفَّذ هنا أبدًا؛ ينفّذه الخادم بعد ضغطة «تنفيذ».
 //   4. الدروس التي سجّلها المساعد من أخطائه (save_lesson) تُحفظ فورًا في assistant_notes بلا created_by
 //      (= «تعلّمها المساعد»)، وتظهر تحت الرد (meta.lessons). يبقى منها آخر MAX_LESSONS فقط.
+//   4أ. التذكيرات (schedule_reminder / cancel_reminder، src/lib/assistant/reminders.ts): تُحفظ في assistant_reminders
+//      لصاحب الرسالة بلا ضغطة «تنفيذ» (لا تغيّر شيئًا في النظام)، وتظهر تحت الرد (meta.reminders).
+//      فقاعة الجوال تقرؤها وترن في موعدها. لا تُحفظ إن ضغط المدير «إيقاف».
+//   4أ2. ملف الزبونة (remember_customer / forget_customer_fact، src/lib/assistant/customers.ts): معلومات ثابتة عن زبونة
+//      تُحفظ في customer_facts بلا ضغطة «تنفيذ» (meta.customerFacts)، فتظهر في customer_profile في كل المحادثات القادمة.
+//      لا تُحفظ إن ضغط المدير «إيقاف».
 //   4ب. «افتحلي…»: أمر الفتح الذي سجّله المساعد (open_on_screen) يُحفظ في meta.screen، والزر العائم ينفّذه مرة.
 //   4ب2. مكالمات فقاعة الجوال (meta.call، src/lib/assistant/calls.ts): قبل Opus يُفرَّغ التسجيل بـ Soniox (مع ترقيم
 //      المتحدثين)، يُحفظ النص في meta.call.transcript، ويُحذف الصوت من التخزين. السؤال يُبنى من النص (buildCallQuestion).
@@ -42,6 +48,8 @@ const CALL_STALE_MS = 2 * 24 * 60 * 60_000
 const SONIOX_API = 'https://api.soniox.com/v1'
 const SONIOX_MODEL = 'stt-async-v6'
 const CALL_TRANSCRIBE_TIMEOUT_MS = 10 * 60_000
+/** تفريغ فشل (انقطاع النت، Soniox): التسجيل يبقى في التخزين وتُعاد المحاولة بعد هذه المدد، ثم يُترك محفوظًا. */
+const CALL_RETRY_WAITS_MS = [10 * 60_000, 60 * 60_000, 6 * 60 * 60_000, 24 * 60 * 60_000]
 const REPLY_TIMEOUT_MS = 6 * 60_000
 const MAX_PARALLEL = 2
 const PROGRESS_CHECK_MS = 1000
@@ -58,6 +66,8 @@ const DIGEST_CHECK_MS = 30 * 60_000
 export const ASSISTANT_TOOLS = [
   'sales_summary', 'orders_overview', 'order_details', 'customer_profile', 'workload_forecast', 'query_database', 'propose_action', 'save_lesson',
   'whatsapp_inbox', 'whatsapp_conversation', 'open_on_screen', 'call_history',
+  'schedule_reminder', 'list_reminders', 'cancel_reminder',
+  'remember_customer', 'forget_customer_fact', 'call_transcript',
 ].map(name => `mcp__yasmin__${name}`)
 
 export async function loadAssistantLib(root) {
@@ -74,22 +84,26 @@ function prepareRun(workDir) {
   const lessonsFile = path.join(dir, 'lessons.json')
   const progressFile = path.join(dir, 'progress.txt')
   const screenFile = path.join(dir, 'screen.json')
+  const remindersFile = path.join(dir, 'reminders.json')
+  const customerFactsFile = path.join(dir, 'customer-facts.json')
   const mcpConfigFile = path.join(dir, 'mcp.json')
   fs.writeFileSync(mcpConfigFile, JSON.stringify({
     mcpServers: {
       yasmin: {
         command: process.execPath,
         args: ['--no-warnings', '--experimental-strip-types', '--import', pathToFileURL(path.join(HERE, 'register-ts.mjs')).href, path.join(HERE, 'assistant-mcp.mjs')],
-        env: { ASSISTANT_PROPOSALS_FILE: proposalsFile, ASSISTANT_LESSONS_FILE: lessonsFile, ASSISTANT_PROGRESS_FILE: progressFile, ASSISTANT_SCREEN_FILE: screenFile },
+        env: { ASSISTANT_PROPOSALS_FILE: proposalsFile, ASSISTANT_LESSONS_FILE: lessonsFile, ASSISTANT_PROGRESS_FILE: progressFile, ASSISTANT_SCREEN_FILE: screenFile, ASSISTANT_REMINDERS_FILE: remindersFile, ASSISTANT_CUSTOMER_FACTS_FILE: customerFactsFile },
       },
     },
   }))
   const readProposals = () => { try { return JSON.parse(fs.readFileSync(proposalsFile, 'utf8')) } catch { return [] } }
   const readLessons = () => { try { return JSON.parse(fs.readFileSync(lessonsFile, 'utf8')) } catch { return [] } }
   const readScreen = () => { try { return JSON.parse(fs.readFileSync(screenFile, 'utf8')) } catch { return null } }
+  const readReminders = () => { try { const ops = JSON.parse(fs.readFileSync(remindersFile, 'utf8')); return Array.isArray(ops) ? ops : [] } catch { return [] } }
+  const readCustomerFacts = () => { try { const ops = JSON.parse(fs.readFileSync(customerFactsFile, 'utf8')); return Array.isArray(ops) ? ops : [] } catch { return [] } }
   const readProgress = () => { try { return fs.readFileSync(progressFile, 'utf8').trim().slice(0, 80) } catch { return '' } }
   const cleanup = () => { try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* */ } }
-  return { dir, mcpConfigFile, readProposals, readLessons, readProgress, readScreen, cleanup }
+  return { dir, mcpConfigFile, readProposals, readLessons, readProgress, readScreen, readReminders, readCustomerFacts, cleanup }
 }
 
 /**
@@ -159,6 +173,8 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
     .catch(() => {})
   const messages = lib.ASSISTANT_MESSAGES_TABLE
   const actionsTable = lib.ASSISTANT_ACTIONS_TABLE
+  const remindersTable = 'assistant_reminders'
+  const customerFactsTable = 'customer_facts'
   const running = new Set()
   let nextCheck = 0
   let checking = false
@@ -184,7 +200,7 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
         warm: warm?.proc,
         onText,
       })
-      return { text: lib.cleanAssistantReply(reply.text), model: reply.model, toolCalls: reply.toolCalls, trace: reply.trace ?? [], proposals: run.readProposals(), lessons: run.readLessons(), screen: run.readScreen() }
+      return { text: lib.cleanAssistantReply(reply.text), model: reply.model, toolCalls: reply.toolCalls, trace: reply.trace ?? [], proposals: run.readProposals(), lessons: run.readLessons(), screen: run.readScreen(), reminders: run.readReminders(), customerFacts: run.readCustomerFacts() }
     } finally {
       if (watcher) clearInterval(watcher)
       run.cleanup()
@@ -204,6 +220,58 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
       notes: (data ?? []).filter(row => row.created_by).map(text).filter(Boolean),
       lessons: (data ?? []).filter(row => !row.created_by).map(text).filter(Boolean),
     }
+  }
+
+  /**
+   * تذكيرات الرد: add يُحفظ لصاحب الرسالة، cancel يلغي تذكيرًا مجدولًا. يرجع ما تم فعلًا لـ meta.reminders.
+   * الحقول تحقق منها خادم الأدوات (resolveReminder)؛ هنا نحفظ الحقول المعروفة فقط.
+   */
+  async function saveReminders(ops, message) {
+    const done = []
+    const adds = ops.filter(op => op?.op === 'add' && typeof op.title === 'string' && typeof op.due_at === 'string').slice(0, 5)
+    if (adds.length) {
+      const rows = adds.map(op => ({
+        kind: 'reminder', user_id: message.user_id, source_message_id: message.id, status: 'scheduled',
+        title: op.title, body: op.body ?? null, due_at: op.due_at, repeat: op.repeat ?? 'none',
+        phone: op.phone ?? null, customer_name: op.customer_name ?? null, order_id: op.order_id ?? null, order_number: op.order_number ?? null,
+      }))
+      const { data, error } = await db.from(remindersTable).insert(rows).select('id, title, due_at, repeat')
+      if (error) log('assistant: saving reminders failed', error.message.slice(0, 200))
+      for (const row of data ?? []) done.push({ op: 'add', id: row.id, title: row.title, dueAt: row.due_at, repeat: row.repeat })
+    }
+    for (const op of ops.filter(item => item?.op === 'cancel' && typeof item.id === 'string').slice(0, 10)) {
+      const { data, error } = await db.from(remindersTable).update({ status: 'cancelled' })
+        .eq('id', op.id).eq('kind', 'reminder').eq('status', 'scheduled').select('id, title').maybeSingle()
+      if (error) log('assistant: cancelling reminder failed', error.message.slice(0, 200))
+      if (data) done.push({ op: 'cancel', id: data.id, title: data.title })
+    }
+    for (const item of done) log('assistant reminder', item.op, item.title, item.dueAt ?? '')
+    return done
+  }
+
+  /**
+   * ملف الزبونة: add يحفظ معلومة عن زبونة في customer_facts، forget يحذفها حذفًا ناعمًا. يرجع ما تم فعلًا لـ meta.customerFacts.
+   * الحقول تحقق منها خادم الأدوات (resolveCustomerFact)؛ هنا نحفظ الحقول المعروفة فقط. المكرر يتجاهله الفهرس الفريد.
+   */
+  async function saveCustomerFacts(ops, message) {
+    const done = []
+    const adds = ops.filter(op => op?.op === 'add' && typeof op.phone_key === 'string' && typeof op.fact === 'string').slice(0, 6)
+    for (const op of adds) {
+      const { data, error } = await db.from(customerFactsTable).insert({
+        phone_key: op.phone_key, customer_name: op.customer_name ?? null, category: op.category ?? 'other', fact: op.fact,
+        source: op.source ?? 'owner', source_message_id: message.id, created_by: message.user_id,
+      }).select('id').maybeSingle()
+      if (error) { if (error.code !== '23505') log('assistant: saving customer fact failed', error.message.slice(0, 200)); continue }
+      done.push({ op: 'add', id: data?.id ?? null, customer: op.customer_name ?? null, fact: op.fact })
+    }
+    for (const op of ops.filter(item => item?.op === 'forget' && typeof item.id === 'string').slice(0, 10)) {
+      const { data, error } = await db.from(customerFactsTable).update({ deleted_at: new Date().toISOString() })
+        .eq('id', op.id).is('deleted_at', null).select('id, customer_name, fact').maybeSingle()
+      if (error) log('assistant: forgetting customer fact failed', error.message.slice(0, 200))
+      if (data) done.push({ op: 'forget', id: data.id, customer: data.customer_name ?? null, fact: data.fact })
+    }
+    for (const item of done) log('assistant customer fact', item.op, item.customer ?? '', item.fact)
+    return done
   }
 
   /** يحفظ دروس الرد (بلا تكرار) ثم يُبقي أحدث MAX_LESSONS درسًا. يرجع ما حُفظ فعلًا. */
@@ -281,12 +349,18 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
             transcript = await transcribeCall(meta.call, stop.signal)
           } catch (error) {
             if (stop.signal.aborted) return
-            log('assistant call transcription failed', message.id, String(error?.message || error).slice(0, 300))
-            await removeCallAudio(meta.call)
-            await finish({ status: 'failed', error: 'تعذر تفريغ المكالمة.' })
+            const detail = String(error?.message || error).slice(0, 300)
+            // لا نحذف التسجيل: مكالمة لم تُفرَّغ لا تضيع. الملف غير موجود أصلًا ⇒ لا فائدة من الإعادة.
+            const attempts = (Number(meta.call.transcribeAttempts) || 0) + 1
+            const wait = /^call audio:/.test(detail) ? null : CALL_RETRY_WAITS_MS[attempts - 1] ?? null
+            const { retryAt: _old, ...call } = meta.call
+            meta = { ...meta, call: { ...call, transcribeAttempts: attempts, transcriptError: detail.slice(0, 200), ...(wait ? { retryAt: new Date(Date.now() + wait).toISOString() } : {}) } }
+            log('assistant call transcription failed', message.id, `attempt ${attempts}`, wait ? `retry in ${Math.round(wait / 60_000)} min` : 'no more retries (audio kept)', detail)
+            await finish({ status: 'failed', meta, error: wait ? 'تعذر تفريغ المكالمة الآن. التسجيل محفوظ وسأحاول من جديد لحالي.' : 'تعذر تفريغ المكالمة بعد عدة محاولات. التسجيل محفوظ وما انحذف.' })
             return
           }
-          meta = { ...meta, call: { ...meta.call, transcript } }
+          const { transcriptError: _error, retryAt: _retryAt, ...call } = meta.call
+          meta = { ...meta, call: { ...call, transcript } }
           await db.from(messages).update({ meta }).eq('id', message.id)
           await removeCallAudio(meta.call)
           log('assistant call transcribed', message.id, `${transcript.length} chars`)
@@ -324,10 +398,14 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
       if (stop.signal.aborted || !(await stillWanted())) return
       const links = await orderLinks(reply.text)
       const learned = reply.lessons.length ? await saveLessons(reply.lessons, [...notes, ...lessons], message.id) : []
+      const scheduled = reply.reminders?.length ? await saveReminders(reply.reminders, message) : []
+      const remembered = reply.customerFacts?.length ? await saveCustomerFacts(reply.customerFacts, message) : []
       const { data: saved, error } = await db.from(messages).insert({
         conversation_id: message.conversation_id, user_id: message.user_id, role: 'assistant', status: 'done',
         content: reply.text || 'لم أستطع صياغة رد. أعد صياغة السؤال.', reply_to: message.id, model: reply.model,
         meta: { toolCalls: reply.toolCalls, seconds: Math.round((Date.now() - started) / 1000), ...(links.length ? { orderLinks: links } : {}), ...(learned.length ? { lessons: learned } : {}),
+          ...(scheduled.length ? { reminders: scheduled } : {}),
+          ...(remembered.length ? { customerFacts: remembered } : {}),
           ...(reply.screen ? { screen: reply.screen } : {}),
           trace: reply.trace, contextSent: { notes: notes.length, lessons: lessons.length, history: history.length, page: meta.context?.path ?? null } },
         bridge_host: host, finished_at: new Date().toISOString(),
@@ -341,7 +419,7 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
       }
       // النص الجاري وما كان يفعله لا حاجة لهما بعد الرد (الرد محفوظ كاملًا في رسالته).
       await finish({ status: 'done', meta })
-      log('assistant reply', message.id, `${Math.round((Date.now() - started) / 1000)}s`, `${reply.toolCalls} tool call(s)`, `${reply.proposals.length} proposal(s)`, `${learned.length} lesson(s)`, reply.screen ? `screen ${reply.screen.kind}` : '')
+      log('assistant reply', message.id, `${Math.round((Date.now() - started) / 1000)}s`, `${reply.toolCalls} tool call(s)`, `${reply.proposals.length} proposal(s)`, `${learned.length} lesson(s)`, scheduled.length ? `${scheduled.length} reminder op(s)` : '', remembered.length ? `${remembered.length} customer fact op(s)` : '', reply.screen ? `screen ${reply.screen.kind}` : '')
     } catch (error) {
       if (stop.signal.aborted) return
       const detail = String(error?.message || error).slice(0, 300)
@@ -389,6 +467,15 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
         .eq('status', 'pending').eq('role', 'user').lt('created_at', stale).is('meta->call', null).is('meta->digest', null)
       await db.from(messages).update({ status: 'failed', error: 'كمبيوتر المساعد كان مطفأ يومين؛ المكالمة ما انفرّغت.', finished_at: new Date().toISOString() })
         .eq('status', 'pending').eq('role', 'user').lt('created_at', new Date(Date.now() - CALL_STALE_MS).toISOString()).not('meta->call', 'is', null)
+        .is('meta->call->>transcribeAttempts', null)
+      // مكالمات فشل تفريغها وحان موعد إعادة المحاولة (التسجيل ما زال في التخزين): ترجع إلى الطابور.
+      const { data: retries } = await db.from(messages).select('id, meta').eq('status', 'failed').eq('role', 'user')
+        .not('meta->call->>retryAt', 'is', null).lte('meta->call->>retryAt', new Date().toISOString()).limit(5)
+      for (const row of retries ?? []) {
+        const { retryAt: _retryAt, ...call } = row.meta?.call ?? {}
+        await db.from(messages).update({ status: 'pending', error: null, finished_at: null, meta: { ...row.meta, call } }).eq('id', row.id).eq('status', 'failed')
+        log('assistant call transcription retry queued', row.id)
+      }
     }
     // النسخة المسخّنة: تُجدَّد إن ماتت أو طال انتظارها، وتُحضَّر إن لم توجد (مثلًا بعد تشغيل الجسر أو ظهور Opus).
     if (spare && (spare.proc.child.exitCode !== null || Date.now() - spare.at > WARM_MAX_AGE_MS)) dropSpare()

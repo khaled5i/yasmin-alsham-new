@@ -1,5 +1,6 @@
 'use client'
 
+import { toHindi } from '@/hooks/hindi-translations'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
@@ -23,7 +24,7 @@ import {
 
 interface WorkerSalarySummaryProps {
   userId: string
-  language: 'ar' | 'en'
+  language: 'ar' | 'en' | 'hi'
 }
 
 const HIDE_KEY = 'worker-salary-hidden'
@@ -32,7 +33,7 @@ const MONTH_OPTIONS = 12
 
 export default function WorkerSalarySummary({ userId, language }: WorkerSalarySummaryProps) {
   const ar = language === 'ar'
-  const tx = (arabic: string, english: string) => (ar ? arabic : english)
+  const tx = (arabic: string, english: string) => (ar ? arabic : language === 'hi' ? toHindi(english) : english)
   const currentMonth = payrollMonth()
   const [month, setMonth] = useState(currentMonth)
   const [summary, setSummary] = useState<WorkerSalarySummaryData | null>(null)

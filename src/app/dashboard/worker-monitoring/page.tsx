@@ -149,6 +149,7 @@ export default function WorkerMonitoringPage() {
             status: ['pending', 'in_progress'],
             noPagination: true,
             lightweight: true,
+            recentDeletedAssigned: true, // الطلب المحذوف يبقى عند العامل أسبوعاً
           }),
           orderService.getAll({
             status: ['completed', 'delivered'],

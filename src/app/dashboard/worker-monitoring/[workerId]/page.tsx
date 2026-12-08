@@ -264,6 +264,7 @@ export default function WorkerDetailPage() {
         status: ['pending', 'in_progress'],
         page,
         pageSize: PAGE_SIZE,
+        recentDeletedAssigned: true, // الطلب المحذوف يبقى عند العامل أسبوعاً بعلامة «محذوف»
       })
       setActiveOrders(data || [])
       setActiveOrdersTotal(total || 0)
@@ -919,6 +920,9 @@ function OrderRow({
             <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${status.bg} ${status.color}`}>
               {status.label}
             </span>
+            {order.deleted_at && (
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-600 text-white">محذوف من النظام</span>
+            )}
             {(order as any).is_pre_booking && (
               <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700">حجز مسبق</span>
             )}

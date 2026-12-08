@@ -847,6 +847,7 @@ async function assistantRun(question) {
   console.log('\n— الاقتراحات —\n' + (reply.proposals.length ? JSON.stringify(reply.proposals, null, 2) : 'لا شيء'))
   console.log('\n— الفتح على الشاشة —\n' + (reply.screen ? JSON.stringify(reply.screen) : 'لا شيء'))
   console.log('\n— مسار العمل (يُحفظ في meta.trace) —\n' + JSON.stringify(reply.trace, null, 2).slice(0, 4000))
+  console.log('\n— التذكيرات (لا تُحفظ في التجربة) —\n' + (reply.reminders?.length ? JSON.stringify(reply.reminders, null, 2) : 'لا شيء'))
   console.log('\n— الدروس (لا تُحفظ في التجربة) —\n' + (reply.lessons.length ? JSON.stringify(reply.lessons, null, 2) : 'لا شيء'))
   // النسخة المسخّنة التالية تُبقي البرنامج حيًّا؛ الخروج يقتلها (process.on('exit') في assistant-chat.mjs).
   process.exit(0)

@@ -181,7 +181,9 @@ interface LastIncoming { phone_number_id: string; customer_wa_id: string; custom
 async function lastIncomingWhatsApp(client: SupabaseClient, phone: string): Promise<ActionResult<LastIncoming>> {
   const { data, error } = await client.from(WHATSAPP_MESSAGES_TABLE)
     .select('phone_number_id, customer_wa_id, customer_name, sent_at')
-    .eq('customer_wa_id', phone).eq('direction', 'in').order('sent_at', { ascending: false }).limit(1)
+    // 'backup' = مستوردة من نسخة الجوال الاحتياطية: ما بتفتح نافذة رد من رقم المحل.
+    .eq('customer_wa_id', phone).eq('direction', 'in').neq('phone_number_id', 'backup')
+    .order('sent_at', { ascending: false }).limit(1)
   if (error) {
     return fail(/whatsapp_messages/.test(error.message) ? 'واتساب المحل غير مربوط بعد (هجرة 20261206125456).' : `تعذر قراءة رسائل واتساب: ${error.message}`)
   }

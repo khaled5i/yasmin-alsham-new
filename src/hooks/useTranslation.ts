@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import { hiTranslations, toHindi } from './hindi-translations'
 
 // نوع البيانات للترجمات
 type TranslationKey = string
@@ -1387,27 +1388,63 @@ const enTranslations: Translations = {
 }
 
 // Hook للترجمة
-export function useTranslation() {
-  const [language, setLanguage] = useState<'ar' | 'en'>('ar')
+export type DashboardLanguage = 'ar' | 'en' | 'hi'
+const LANGUAGE_STORAGE_KEY = 'dashboard-language'
+const LANGUAGE_EVENT = 'dashboard-language-change'
 
-  // تحميل اللغة المحفوظة عند بدء التطبيق
+function isDashboardLanguage(value: unknown): value is DashboardLanguage {
+  return value === 'ar' || value === 'en' || value === 'hi'
+}
+
+/**
+ * الهندية لغة العمال الخياطين الافتراضية: تُفرض مرة واحدة لكل جهاز (قرار المالك 8 ديسمبر 2026)،
+ * وبعدها يُحترم ما يختاره العامل.
+ */
+const WORKER_HINDI_DEFAULT_KEY = 'worker-hindi-default-v1'
+export function applyWorkerHindiDefaultOnce(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    if (localStorage.getItem(WORKER_HINDI_DEFAULT_KEY)) return false
+    localStorage.setItem(WORKER_HINDI_DEFAULT_KEY, new Date().toISOString())
+    localStorage.setItem(LANGUAGE_STORAGE_KEY, 'hi')
+    window.dispatchEvent(new CustomEvent(LANGUAGE_EVENT, { detail: 'hi' }))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function useTranslation() {
+  const [language, setLanguage] = useState<DashboardLanguage>('ar')
+
+  // تحميل اللغة المحفوظة عند بدء التطبيق + مزامنة كل نسخ الـhook في الصفحة
   useEffect(() => {
-    const savedLanguage = localStorage.getItem('dashboard-language') as 'ar' | 'en'
-    if (savedLanguage) {
+    const savedLanguage = localStorage.getItem(LANGUAGE_STORAGE_KEY)
+    if (isDashboardLanguage(savedLanguage)) {
       setLanguage(savedLanguage)
     }
+    const onChange = (event: Event) => {
+      const next = (event as CustomEvent).detail
+      if (isDashboardLanguage(next)) setLanguage(next)
+    }
+    window.addEventListener(LANGUAGE_EVENT, onChange)
+    return () => window.removeEventListener(LANGUAGE_EVENT, onChange)
   }, [])
 
   // حفظ اللغة عند تغييرها
-  const changeLanguage = (newLanguage: 'ar' | 'en') => {
+  const changeLanguage = (newLanguage: DashboardLanguage) => {
     setLanguage(newLanguage)
-    localStorage.setItem('dashboard-language', newLanguage)
+    localStorage.setItem(LANGUAGE_STORAGE_KEY, newLanguage)
+    window.dispatchEvent(new CustomEvent(LANGUAGE_EVENT, { detail: newLanguage }))
   }
 
-  // دالة الترجمة مع دعم المتغيرات
+  // دالة الترجمة مع دعم المتغيرات (الهندية ترجع للإنجليزية إن غاب المفتاح)
   const t = (key: TranslationKey, variables?: Record<string, any>): string => {
-    const translations = language === 'ar' ? arTranslations : enTranslations
-    const translation = translations[key]
+    const translation = language === 'ar'
+      ? arTranslations[key]
+      : language === 'hi'
+        ? (hiTranslations[key] ?? enTranslations[key])
+        : enTranslations[key]
 
     if (typeof translation === 'string') {
       // استبدال المتغيرات في النص
@@ -1425,15 +1462,23 @@ export function useTranslation() {
     return key
   }
 
+  // نص بثلاث لغات في مكانه: tr('عربي', 'English', 'हिंदी') — الهندية الغائبة ترجع للإنجليزية
+  const tr = (ar: string, en: string, hi?: string): string => (
+    language === 'ar' ? ar : language === 'hi' ? (hi ?? toHindi(en)) : en
+  )
+
   // التحقق من اللغة الحالية
   const isArabic = language === 'ar'
   const isEnglish = language === 'en'
+  const isHindi = language === 'hi'
 
   return {
     language,
     changeLanguage,
     t,
+    tr,
     isArabic,
-    isEnglish
+    isEnglish,
+    isHindi
   }
 }

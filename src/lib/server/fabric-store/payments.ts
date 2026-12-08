@@ -232,6 +232,15 @@ async function recordEvent(
 const noteFailure = (rpc: Rpc, eventId: string, error: string, final: boolean) =>
   call(rpc, 'fabric_store_note_event_failure', { p_event_id: eventId, p_error: error.slice(0, 1000), p_final: final })
 
+/**
+ * إشعارات ميسر الإخبارية: ليست دفعات زبائن ولا تمس طلباً. تُحفظ كما وصلت بحالة «ignored»
+ * فلا تطلع تنبيه «دفعة محجورة». balance_transferred = تحويل رصيد المتجر للحساب البنكي.
+ */
+const INFORMATIONAL_EVENT_TYPES = new Set(['balance_transferred'])
+
+const noteIgnored = (rpc: Rpc, eventId: string, reason: string) =>
+  call(rpc, 'fabric_store_note_event_ignored', { p_event_id: eventId, p_reason: reason.slice(0, 1000) })
+
 /** يجلب الدفعة ويطبّقها لحدث محفوظ؛ الفشل المؤقت يبقي الحدث للمعالجة اللاحقة. */
 async function processEvent(deps: PaymentDeps, eventId: string, paymentId: string): Promise<string> {
   let payment: MoyasarPayment
@@ -311,6 +320,14 @@ export async function handleMoyasarWebhook(deps: PaymentDeps, rawBody: string): 
     await noteFailure(rpc, recorded.event_id, `environment ${environment} does not match the server (${config.environment})`, true)
       .catch(() => {})
     return ok('quarantined')
+  }
+  if (INFORMATIONAL_EVENT_TYPES.has(event.type)) {
+    try {
+      await noteIgnored(rpc, recorded.event_id, `informational event ${event.type} (not a customer payment)`)
+      return ok('ignored')
+    } catch {
+      // الدالة غير متاحة (القاعدة أقدم من الكود): السلوك القديم، يُحجر للمراجعة
+    }
   }
   if (!event.type.startsWith('payment_') || !paymentId) {
     await noteFailure(rpc, recorded.event_id, `unhandled event type ${event.type}`, true).catch(() => {})

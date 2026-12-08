@@ -10,13 +10,13 @@ import {
 
 interface WorkerAttendanceSummaryProps {
   userId: string
-  language: 'ar' | 'en'
+  language: 'ar' | 'en' | 'hi'
   t: (key: string) => string
 }
 
-function formatArrivalTime(value: string | null, language: 'ar' | 'en') {
+function formatArrivalTime(value: string | null, language: 'ar' | 'en' | 'hi') {
   if (!value) return null
-  return new Intl.DateTimeFormat(language === 'ar' ? 'ar-SA' : 'en-US', {
+  return new Intl.DateTimeFormat(language === 'ar' ? 'ar-SA' : language === 'hi' ? 'hi-IN' : 'en-US', {
     timeZone: 'Asia/Riyadh',
     hour: '2-digit',
     minute: '2-digit',

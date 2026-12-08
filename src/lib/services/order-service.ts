@@ -29,6 +29,9 @@ const isDev = process.env.NODE_ENV === 'development'
  *           voice_notes, voice_transcriptions, completed_images
  * This reduces per-row payload from 5-30MB to ~200 bytes.
  */
+/** مدة بقاء الطلب المحذوف ظاهراً (بعلامة «محذوف») عند العامل المسند إليه */
+export const DELETED_ASSIGNED_VISIBLE_MS = 7 * 24 * 60 * 60 * 1000
+
 const ORDER_LIST_COLUMNS = [
   'id',
   // سلة المحذوفات (migration 20261207091350)
@@ -913,6 +916,10 @@ export const orderService = {
     orderBy?: string       // column to order by (default: 'created_at')
     orderAscending?: boolean  // sort direction (default: false = descending)
     trash?: boolean  // true = طلبات سلة المحذوفات فقط؛ غير ذلك تُستبعد المحذوفة دائماً
+    /** صفحة العامل ومتابعة العمال: نُبقي الطلب الجاري المحذوف المسند لعامل ظاهراً أسبوعاً بعد حذفه */
+    recentDeletedAssigned?: boolean
+    /** طلبات محددة بالمعرّف (طلبات العامل المكتملة التي عاد عليها تعديل) */
+    ids?: string[]
   }): Promise<{ data: Order[]; error: string | null; total?: number }> {
     if (!isSupabaseConfigured()) {
       return { data: [], error: 'Supabase is not configured.' }
@@ -931,9 +938,16 @@ export const orderService = {
         .order(filters?.orderBy || 'created_at', { ascending: filters?.orderAscending ?? false, nullsFirst: false })
 
       // سلة المحذوفات: الطلب المحذوف لا يظهر إلا في صفحة السلة
-      query = filters?.trash
-        ? query.not('deleted_at', 'is', null)
-        : query.is('deleted_at', null)
+      if (filters?.trash) {
+        query = query.not('deleted_at', 'is', null)
+      } else if (filters?.recentDeletedAssigned) {
+        const weekAgo = new Date(Date.now() - DELETED_ASSIGNED_VISIBLE_MS).toISOString()
+        query = query.or(
+          `deleted_at.is.null,and(deleted_at.gte.${weekAgo},worker_id.not.is.null,status.in.(pending,in_progress))`
+        )
+      } else {
+        query = query.is('deleted_at', null)
+      }
 
       // تطبيق الفلاتر
       if (filters?.status) {
@@ -946,6 +960,9 @@ export const orderService = {
       }
       if (filters?.worker_id) {
         query = query.eq('worker_id', filters.worker_id)
+      }
+      if (filters?.ids) {
+        query = query.in('id', filters.ids.length ? filters.ids : ['00000000-0000-0000-0000-000000000000'])
       }
       if (filters?.cutter_id) query = query.eq('cutter_id', filters.cutter_id)
       if (filters?.orderBy === 'cut_at') query = query.order('id', { ascending: true })

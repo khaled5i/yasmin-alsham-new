@@ -9,7 +9,9 @@ import Link from 'next/link'
 import { useAuthStore } from '@/store/authStore'
 import { useOrderStore } from '@/store/orderStore'
 import { useWorkerStore } from '@/store/workerStore'
-import { useTranslation } from '@/hooks/useTranslation'
+import { useTranslation, applyWorkerHindiDefaultOnce } from '@/hooks/useTranslation'
+import { useWorkerTasks } from '@/hooks/useWorkerTasks'
+import { orderReturnsToWorker } from '@/lib/worker-tasks'
 import { usePayrollRefresh } from '@/hooks/usePayrollRefresh'
 import { pieceworkAmount, payrollMoney } from '@/lib/payroll-display'
 import { useWorkerPermissions } from '@/hooks/useWorkerPermissions'
@@ -60,7 +62,7 @@ export default function WorkerCompletedOrdersPage() {
   const { user, isLoading: authLoading } = useAuthStore()
   const { orders, loadOrders, updateOrder, deleteOrder } = useOrderStore()
   const { workers, loadWorkers } = useWorkerStore()
-  const { t, isArabic } = useTranslation()
+  const { t, tr, isArabic } = useTranslation()
   const router = useRouter()
   const { workerType, isLoading: permissionsLoading, getDashboardRoute } = useWorkerPermissions()
   // أرشيف الشكّاك = الطلبات التي انتهى فيها عمل الشك، أياً كانت حالة الطلب نفسه
@@ -144,6 +146,14 @@ export default function WorkerCompletedOrdersPage() {
   const currentWorker = workers.find(worker => worker.user_id === user?.id)
   const currentWorkerId = currentWorker?.id
 
+  // الطلب الذي جاءه تعديل بعد إنهائه ينتقل لقائمة الطلبات الحالية حتى يعلّم الخياط «انتهى التعديل»
+  // (عند المدير في متابعة العمال يبقى في المكتملة بتاريخ إنهائه الأول) — 8 ديسمبر 2026
+  const isTailorWorker = user?.role === 'worker' && workerType === 'tailor'
+  const workerTasks = useWorkerTasks(currentWorkerId ?? null, isTailorWorker)
+  useEffect(() => {
+    if (user?.role === 'worker' && (workerType === 'tailor' || workerType === 'shak_worker')) applyWorkerHindiDefaultOnce()
+  }, [user?.role, workerType])
+
   const isArchivedForViewer = (order: any): boolean => {
     // الشكّاك: العبرة بانتهاء الشك لا بحالة الطلب ولا بإسناد العامل
     if (isShakWorker) return order.has_shak_work === true && order.shak_completed === true
@@ -151,6 +161,7 @@ export default function WorkerCompletedOrdersPage() {
     if (user?.role !== 'admin') {
       if (!currentWorkerId) return false
       if (order.worker_id !== currentWorkerId) return false
+      if (isTailorWorker && orderReturnsToWorker(order, workerTasks.alterationsByOrder.get(order.id) ?? [])) return false
     }
     return true
   }
@@ -298,7 +309,7 @@ export default function WorkerCompletedOrdersPage() {
     try {
       const result = await updateOrder(orderId, { shak_completed: false } as any)
       if (!result.success) {
-        alert(result.error || (isArabic ? 'حدث خطأ' : 'An error occurred'))
+        alert(result.error || (tr('حدث خطأ', 'An error occurred')))
       }
     } finally {
       setUndoingShakId(null)
@@ -513,7 +524,7 @@ export default function WorkerCompletedOrdersPage() {
             <div className="min-w-[220px] rounded-2xl border border-emerald-200 bg-white/90 p-4 shadow-sm">
               <div className="flex items-center gap-2 text-xs font-bold text-emerald-700">
                 <Wallet className="h-4 w-4" />
-                {isArabic ? 'قيمة الأعمال المسعّرة المعروضة' : 'Displayed priced work'}
+                {tr('قيمة الأعمال المسعّرة المعروضة', 'Displayed priced work')}
               </div>
               <p className="mt-1 text-2xl font-black text-slate-900">
                 {payrollMoney(visibleSalaryTotal, isArabic)}
@@ -816,7 +827,7 @@ export default function WorkerCompletedOrdersPage() {
                         onClick={() => handleUndoShakCompleted(order.id)}
                         disabled={undoingShakId === order.id}
                         className="p-3 bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 rounded-lg transition-all duration-200 text-center disabled:opacity-50 disabled:cursor-not-allowed"
-                        title={isArabic ? 'التراجع عن إنهاء الشك وإعادة الطلب إلى قائمتي' : 'Undo shak completion and return the order to my list'}
+                        title={tr('التراجع عن إنهاء الشك وإعادة الطلب إلى قائمتي', 'Undo shak completion and return the order to my list')}
                       >
                         {undoingShakId === order.id ? (
                           <div className="w-5 h-5 border-2 border-amber-600 border-t-transparent rounded-full animate-spin mx-auto"></div>

@@ -738,6 +738,20 @@ export default function OrderQualityReviewModal({
 
     const clientName = order.client_name || ''
 
+    // تتبع المراحل (8 ديسمبر 2026): إرسال رسالة البروفا للزبونة = علامة انتهاء البروفا الأولى
+    // (قرار المالك)، ونحفظ الموعد المكتوب فيها. بلا انتظار حتى لا يمنع المتصفح فتح واتساب.
+    if ((stage === 'first_proof' || stage === 'second_proof') && (withoutAppointment || (appointmentDate && appointmentTime))) {
+      const appointmentIso = !withoutAppointment && appointmentDate && appointmentTime
+        ? `${appointmentDate}T${appointmentTime.length === 5 ? `${appointmentTime}:00` : appointmentTime}+03:00`
+        : null
+      void orderService.update(order.id, {
+        [`${stage}_customer_notified_at`]: new Date().toISOString(),
+        [`${stage}_customer_appointment`]: appointmentIso,
+      } as any).then(result => {
+        if (result.error) console.error('Could not record proof message time:', result.error)
+      })
+    }
+
     // رسالة بلا موعد: نفس النص دون سطري التاريخ والالتزام بالموعد
     if (withoutAppointment) {
       const message = isArabic
