@@ -7,25 +7,14 @@ import { parseDateForDisplay, shiftDate } from '@/lib/date-utils'
 import { MEASUREMENT_ORDER, MEASUREMENT_LABELS } from '@/types/measurements'
 import { finalDesignImages } from '@/lib/final-design'
 
-// نوع snapshot التعليق للطباعة
-interface DesignCommentSnapshot {
-  id: string
-  title: string
-  imageDataUrl: string
-  transcriptions: string[] // النصوص المرئية على الصورة
-  hiddenTranscriptions: Array<{ number: number; text: string; translation?: string }> // النصوص المخفية مع ترجماتها ورقم العلامة
-  translatedTexts: Array<{ number: number; text: string; translation: string }> // النصوص المترجمة (المرئية) مع رقم العلامة
-}
-
 interface OrderPrintLayoutProps {
   order: Order
   printableImages: string[]
-  designCommentsSnapshots?: DesignCommentSnapshot[] // قائمة التعليقات المتعددة
-  selectedSummaryNoteIds?: string[] // معرّفات نصوص ملخص التصميم المحددة للطباعة (إن لم تُمرّر تُطبع الكل)
+  sketches: { front: string | null; back: string | null }
 }
 
 const OrderPrintLayout = forwardRef<HTMLDivElement, OrderPrintLayoutProps>(
-  ({ order, printableImages, designCommentsSnapshots = [], selectedSummaryNoteIds }, ref) => {
+  ({ order, printableImages, sketches }, ref) => {
 
     // التصميم النهائي (migration 20261128120000): المركّبة مع التعديلات وإلا نصف الصورة المولّدة
     const finalImages = finalDesignImages(order.final_design_comments)
@@ -90,56 +79,16 @@ const OrderPrintLayout = forwardRef<HTMLDivElement, OrderPrintLayoutProps>(
       return allNotes
     }
 
-    // تحديد الصورة التي ستظهر في الصفحة الأولى (الخلف)
-    const getFirstPageImage = () => {
-      // البحث عن صورة الخلف
-      const backSnapshot = designCommentsSnapshots.find(s =>
-        s.title.includes('الخلف') || s.title.includes('خلف') || s.title.toLowerCase().includes('back')
-      )
-      if (backSnapshot) return backSnapshot.imageDataUrl
-
-      // إذا لم توجد صورة خلف، نستخدم الصورة الأولى من القائمة العامة (بشرط ألا تكون هي صورة الأمام)
-      const frontSnapshot = designCommentsSnapshots.find(s =>
-        s.title.includes('أمام') || s.title.includes('امام') || s.title.toLowerCase().includes('front')
-      )
-
-      const firstAvailable = printableImages.find(img => img !== frontSnapshot?.imageDataUrl)
-      return firstAvailable || printableImages[0] || null
-    }
-
-    // تحديد صورة الأمام للصفحة الثانية
-    const getFrontPageImage = () => {
-      // البحث عن صورة الأمام بشكل صريح
-      const frontSnapshot = designCommentsSnapshots.find(s =>
-        s.title.includes('أمام') || s.title.includes('امام') || s.title.toLowerCase().includes('front')
-      )
-      if (frontSnapshot) return frontSnapshot.imageDataUrl
-
-      // إذا لم توجد صورة أمام صريحة، نستخدم أول صورة تعليق ليست "خلف"
-      const backSnapshot = designCommentsSnapshots.find(s =>
-        s.title.includes('الخلف') || s.title.includes('خلف') || s.title.toLowerCase().includes('back')
-      )
-
-      const candidate = designCommentsSnapshots.find(s => s !== backSnapshot)
-      return candidate?.imageDataUrl || null
-    }
-
-    // تصفية تعليقات التصميم لاستبعاد الخلف والأمام المستخدمين
-    const getFilteredDesignComments = () => {
-      const frontImgUrl = getFrontPageImage()
-      const backImgUrl = getFirstPageImage()
-
-      return designCommentsSnapshots.filter(snapshot =>
-        snapshot.imageDataUrl !== frontImgUrl && snapshot.imageDataUrl !== backImgUrl
-      )
-    }
-
     const allNotes = getAllNotes()
 
-    const selectedNotes = printableSummaryNotes(order).filter(
-      note => !selectedSummaryNoteIds || selectedSummaryNoteIds.includes(note.id)
-    )
-    const refinedNotes = selectedNotes.filter(hasRefinedSummary)
+    const summaryNotes = printableSummaryNotes(order)
+    const refinedNotes = summaryNotes.filter(hasRefinedSummary)
+    const generatedGallery = order.ai_generated_images ?? order.measurements?.ai_generated_images
+    const combinedImage: string | undefined = Array.isArray(generatedGallery) && !finalImages.front && !finalImages.back
+      ? generatedGallery.filter((url): url is string => typeof url === 'string' && !!url).at(-1)
+      : undefined
+    const hasDesign = Boolean(finalImages.front || finalImages.back || combinedImage)
+    const needsDetailsPage = Boolean(refinedNotes.length || hasDesign || printableImages.length)
     const printText = (value: string) => value.replace(/<end>/gi, '\n').trim()
 
     // دالة لرسم الصفحة الأولى (مع إمكانية تمرير صورة خلف بديلة)
@@ -308,11 +257,11 @@ const OrderPrintLayout = forwardRef<HTMLDivElement, OrderPrintLayoutProps>(
               </div>
             </div>
 
-            {selectedNotes.length > 0 && (
+            {summaryNotes.length > 0 && (
               <section className="print-design-summary" lang="ar" dir="rtl">
                 <h3 className="section-title section-title-compact">ملخص التصميم الأصلي</h3>
                 <div className="design-summary-list">
-                  {selectedNotes.map((note, index) => (
+                  {summaryNotes.map((note, index) => (
                     <div key={note.id} className="design-summary-item">
                       <span className="note-number">{index + 1}.</span>
                       <span className="note-text">{printText(originalSummary(note))}</span>
@@ -339,17 +288,17 @@ const OrderPrintLayout = forwardRef<HTMLDivElement, OrderPrintLayoutProps>(
 
     // دالة لرسم صفحة الأمام (مع إمكانية تمرير صورة أمام بديلة)
     const renderFrontPage = (frontImageUrl: string | null) => {
-      if (!frontImageUrl) return null
+      if (!frontImageUrl && !needsDetailsPage) return null
       return (
         <div className="print-page page-front-image">
           <h3 className="section-title section-title-compact" style={{ textAlign: 'center', marginBottom: '10px' }}>Front</h3>
           <div className="design-comment-full">
             <div className="design-comment-image-wrapper">
-              <img
+              {frontImageUrl && <img
                 src={frontImageUrl}
                 alt="صورة الأمام"
                 className="design-comment-full-image"
-              />
+              />}
             </div>
           </div>
         </div>
@@ -359,12 +308,12 @@ const OrderPrintLayout = forwardRef<HTMLDivElement, OrderPrintLayoutProps>(
     return (
       <div ref={ref} className="print-layout" dir="rtl">
         {/* ========== الصفحة الأولى - معلومات + مقاسات + صورة الخلف ========== */}
-        {renderMainPage(getFirstPageImage())}
+        {renderMainPage(sketches.back)}
 
         {/* ========== الصفحة الثانية - صورة الأمام (إن وجدت) ========== */}
-        {renderFrontPage(getFrontPageImage())}
+        {renderFrontPage(sketches.front)}
 
-        {(refinedNotes.length > 0 || printableImages.length > 0) && (
+        {needsDetailsPage && (
           <div className="print-page design-details-page">
             {refinedNotes.length > 0 && (
               <div className="bilingual-summary" dir="rtl">
@@ -385,55 +334,36 @@ const OrderPrintLayout = forwardRef<HTMLDivElement, OrderPrintLayoutProps>(
                 ))}
               </div>
             )}
-            {printableImages.length > 0 && (
-              <section>
-                <h2 className="section-title">صور التصميم الإضافية</h2>
-                <div className="images-grid">
-                  {printableImages.map((image, index) => (
-                    <div key={image} className="image-container">
-                      <img src={image} alt={`صورة التصميم ${index + 1}`} className="design-image" />
-                    </div>
-                  ))}
-                </div>
-              </section>
+            {hasDesign && (
+              <div className="final-design-grid">
+                {(['front', 'back'] as const).map(view => {
+                  const src = finalImages[view] || combinedImage
+                  if (!src) return null
+                  const label = view === 'front' ? 'أمام · Front' : 'خلف · Back'
+                  return (
+                    <figure key={view}>
+                      <div className="final-design-photo">
+                        <img src={src} alt={label} className={combinedImage ? `combined ${view}` : undefined} />
+                      </div>
+                      <figcaption>{label}</figcaption>
+                    </figure>
+                  )
+                })}
+              </div>
             )}
           </div>
         )}
-
-        {/* ========== صفحات تعليقات التصميم (كل تعليق في صفحة منفصلة) ========== */}
-        {getFilteredDesignComments().map((snapshot) => (
-          <div key={snapshot.id} className="print-page design-comment-page">
-            <div className="design-comment-full">
-              <div className="design-comment-image-wrapper">
-                <img
-                  src={snapshot.imageDataUrl}
-                  alt={snapshot.title}
-                  className="design-comment-full-image"
-                />
-              </div>
+        {printableImages.length > 0 && (
+          <section className="print-page reference-page">
+            <h2 className="section-title">صور التصميم الإضافية</h2>
+            <div className="reference-grid" style={{
+              gridTemplateColumns: `repeat(${Math.ceil(Math.sqrt(printableImages.length * 2 / 3))}, minmax(0, 1fr))`
+            }}>
+              {printableImages.map((image, index) => (
+                <img key={image} src={image} alt={`صورة مرجعية ${index + 1}`} />
+              ))}
             </div>
-          </div>
-        ))}
-
-        {/* ========== الصفحة الأخيرة - التصميم النهائي (أمام وخلف مع تعديلاتهما) ========== */}
-        {(finalImages.front || finalImages.back) && (
-          <div className="print-page final-design-page">
-            <h3 className="section-title section-title-compact" style={{ textAlign: 'center' }}>التصميم النهائي · Final design</h3>
-            <div className="final-design-grid">
-              {finalImages.front && (
-                <figure>
-                  <img src={finalImages.front} alt="التصميم النهائي - أمام" />
-                  <figcaption>أمام · Front</figcaption>
-                </figure>
-              )}
-              {finalImages.back && (
-                <figure>
-                  <img src={finalImages.back} alt="التصميم النهائي - خلف" />
-                  <figcaption>خلف · Back</figcaption>
-                </figure>
-              )}
-            </div>
-          </div>
+          </section>
         )}
       </div>
     )
