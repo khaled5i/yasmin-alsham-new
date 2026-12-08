@@ -13,7 +13,6 @@ Disallow: /test-supabase
 Disallow: /testimonials
 Disallow: /partners
 Disallow: /my-appointments
-Disallow: /queue
 Disallow: /fabrics/cart
 Disallow: /fabrics/checkout
 Disallow: /fabrics/payment

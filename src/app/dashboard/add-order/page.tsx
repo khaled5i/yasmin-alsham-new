@@ -54,11 +54,12 @@ import { openWhatsApp } from '@/utils/whatsapp'
 import PrintOrderModal from '@/components/PrintOrderModal'
 import OrderTakenByModal from '@/components/OrderTakenByModal'
 import DesignSummarySection from '@/components/DesignSummarySection'
-import DressImageGenerator from '@/components/DressImageGenerator'
+import DressImageGenerator, { linkDressJobsToOrder, type BridgeJobState } from '@/components/DressImageGenerator'
 import FinalDesignEditor, { DesignLayer, DesignModeToggle, type FinalDesignEditorRef } from '@/components/FinalDesignEditor'
 import { hasFinalDesign, type DesignMode, type FinalDesignComment } from '@/lib/final-design'
 import { designImagesFromComments } from '@/lib/design-summary-images'
 import { latestDesignEdit } from '@/lib/dress-image-meta'
+import { designSummaryIsClear } from '@/lib/design-summary-words'
 import { Order } from '@/lib/services/order-service'
 import { generateAnnotationCompositeImage } from '@/lib/canvas-renderer'
 import { issueOrderPaymentReceipt } from '@/lib/services/order-payment-receipt'
@@ -68,8 +69,6 @@ import { computePaymentBreakdown } from '@/lib/payment-breakdown'
 const FORM_STORAGE_KEY = 'add-order-form-draft'
 const DESIGN_COMMENTS_STORAGE_KEY = 'add-order-design-comments-v1'
 const DESIGN_SUMMARY_STORAGE_KEY = 'add-order-design-summary-v1'
-/** ملخص التصميم يجب أن يتجاوز هذا العدد من الكلمات المنطوقة (لا يظهر للمستخدمة). */
-const MIN_DESIGN_SUMMARY_WORDS = 10
 const DESIGN_ACTIVE_VIEW_STORAGE_KEY = 'add-order-design-active-view'
 
 // نسبة ضريبة القيمة المضافة (15%)
@@ -599,17 +598,12 @@ function AddOrderContent() {
   ])
 
   // ملخص التصميم إجباري عند وجود تعليقات على التصميم أو تسجيل ملخص (عدا الحجز المسبق)،
-  // ويجب أن يتجاوز الكلام المنطوق فيه 10 كلمات حتى لا يكفي تسجيل فارغ.
+  // ويجب أن يتجاوز الكلام المنطوق فيه حدًّا من الكلمات حتى لا يكفي تسجيل فارغ (design-summary-words.ts).
   // حد الكلمات سرّي: الرسالة لا تذكره (قرار المالك 2026-12-05).
   const requireDesignSummary = useCallback((): boolean => {
     const notes = formData.designSummaryNotes
     if (!hasDesignComments && notes.length === 0) return true
-    const words = notes.reduce((count, note) => {
-      if (note.transcription === '') return count // ملخص مُسح عمدًا
-      const text = (note.sourceTranscription || note.transcription || '').trim()
-      return count + text.split(/\s+/).filter(word => /[\p{L}\p{N}]/u.test(word)).length
-    }, 0)
-    if (words > MIN_DESIGN_SUMMARY_WORDS) return true
+    if (designSummaryIsClear(notes)) return true
     setSaveError('الرجاء تسجيل ملخص واضح للطلب حتى يتمكن الذكاء الاصطناعي من توليد صور واضحة وصحيحة للتصميم')
     summaryErrorPendingRef.current = true
     return false
@@ -744,6 +738,35 @@ function AddOrderContent() {
     drawings: formData.imageDrawings,
     notes: formData.designSummaryNotes,
   }), [formData.savedDesignComments, formData.imageAnnotations, formData.imageDrawings, formData.designSummaryNotes])
+  // «رسمة فعلًا» (شرط لتوليد صورة الفستان): خط مرسوم على الأمام أو الخلف، الظاهر الآن أو المحفوظ، أو صورة تصميم مرفوعة.
+  const hasDesignDrawing = useMemo(() => (
+    formData.imageDrawings.length > 0 ||
+    formData.savedDesignComments.some(comment => (comment.drawings?.length ?? 0) > 0 || !!comment.image) ||
+    !!customDesignImageFile || !!formData.customDesignImage
+  ), [formData.imageDrawings.length, formData.savedDesignComments, customDesignImageFile, formData.customDesignImage])
+
+  // مهام صورة الفستان على الكمبيوتر التي لم تصل صورتها إلى النموذج بعد. إن حُفظ الطلب قبل انتهائها تُربط به،
+  // فيضيف الجسر الصورة والتصميم النهائي إليه (كانت الصورة تضيع). المهمة التي وصلت صورها تُنسى بعد أن يُرسم
+  // النموذج بها، فالحفظ في تلك اللحظة يحمل الصورة أو يربط المهمة (والإضافة إلى الطلب لا تتكرر).
+  const dressJobsRef = useRef(new Map<string, 'running' | 'delivered'>())
+  const savedOrderIdRef = useRef<string | null>(null)
+  const handleDressJob = useCallback((jobId: string, state: BridgeJobState) => {
+    if (state === 'failed') { dressJobsRef.current.delete(jobId); return }
+    // مهمة بدأت بعد حفظ الطلب (التوليد التلقائي يبدأ مع الحفظ): تُربط فورًا.
+    if (state === 'started' && savedOrderIdRef.current) { void linkDressJobsToOrder([jobId], savedOrderIdRef.current); return }
+    dressJobsRef.current.set(jobId, state === 'started' ? 'running' : 'delivered')
+  }, [])
+  useEffect(() => {
+    for (const [jobId, state] of dressJobsRef.current) if (state === 'delivered') dressJobsRef.current.delete(jobId)
+  }, [formData.aiGeneratedImages])
+  /** لحظة الحفظ: المهام التي لم تصل صورتها إلى بيانات هذا الحفظ. */
+  const takeDressJobs = () => [...dressJobsRef.current.keys()]
+  /** بعد حفظ الطلب: تلك المهام، والمهام التي بدأت أثناء الحفظ. */
+  const linkDressJobs = (atSave: string[], orderId: string) => {
+    savedOrderIdRef.current = orderId
+    const running = [...dressJobsRef.current].filter(([, state]) => state === 'running').map(([jobId]) => jobId)
+    void linkDressJobsToOrder([...new Set([...atSave, ...running])], orderId)
+  }
   const showFinalDesign = designMode === 'final' && hasFinalDesign(formData.finalDesignComments)
 
   const handleDesignModeChange = useCallback(async (mode: DesignMode) => {
@@ -921,6 +944,7 @@ function AddOrderContent() {
   // إرسال النموذج
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault()
+    const dressJobs = takeDressJobs()
 
     if (isSubmittingRef.current) return
 
@@ -1160,6 +1184,8 @@ function AddOrderContent() {
         setSaveError(result.error || t('order_add_error') || 'حدث خطأ أثناء إضافة الطلب')
         return
       }
+      // صورة الفستان التي ما زالت تُولَّد على الكمبيوتر تُضاف إلى هذا الطلب حين تنتهي.
+      if (result.data?.id) linkDressJobs(dressJobs, result.data.id)
 
       console.log('✅ Order created successfully:', result.data?.id)
 
@@ -1194,6 +1220,7 @@ function AddOrderContent() {
   // حفظ الطلب وإرسال رسالة واتساب
   const handleSubmitAndSendWhatsApp = async (e: React.FormEvent) => {
     e.preventDefault()
+    const dressJobs = takeDressJobs()
 
     if (isSubmittingRef.current) return
 
@@ -1323,6 +1350,8 @@ function AddOrderContent() {
         setSaveError(result.error || t('order_add_error') || 'حدث خطأ أثناء إضافة الطلب')
         return
       }
+      // صورة الفستان التي ما زالت تُولَّد على الكمبيوتر تُضاف إلى هذا الطلب حين تنتهي.
+      if (result.data?.id) linkDressJobs(dressJobs, result.data.id)
 
       console.log('✅ Order created successfully:', result.data?.id)
 
@@ -1382,6 +1411,7 @@ function AddOrderContent() {
   // حفظ الطلب كحجز مسبق
   const handleSubmitAsPreBooking = async (e?: React.MouseEvent) => {
     e?.preventDefault()
+    const dressJobs = takeDressJobs()
     if (!requireTranscriptionDone()) return
 
     if (isSubmittingRef.current) return
@@ -1477,6 +1507,8 @@ function AddOrderContent() {
         setSaveError(result.error || t('order_add_error') || 'حدث خطأ أثناء إضافة الطلب')
         return
       }
+      // صورة الفستان التي ما زالت تُولَّد على الكمبيوتر تُضاف إلى هذا الطلب حين تنتهي.
+      if (result.data?.id) linkDressJobs(dressJobs, result.data.id)
 
       if (result.data) {
         await printNewOrderPreliminaryReceipt(result.data)
@@ -1506,6 +1538,7 @@ function AddOrderContent() {
   // حفظ الطلب وفتح صفحة الطباعة
   const handleSubmitAndPrint = async (e: React.MouseEvent) => {
     e.preventDefault()
+    const dressJobs = takeDressJobs()
 
     if (isSubmittingRef.current) return
 
@@ -1605,6 +1638,8 @@ function AddOrderContent() {
         setSaveError(result.error || t('order_add_error') || 'حدث خطأ أثناء إضافة الطلب')
         return
       }
+      // صورة الفستان التي ما زالت تُولَّد على الكمبيوتر تُضاف إلى هذا الطلب حين تنتهي.
+      if (result.data?.id) linkDressJobs(dressJobs, result.data.id)
 
       if (result.data) {
         await printNewOrderPreliminaryReceipt(result.data)
@@ -2263,6 +2298,8 @@ function AddOrderContent() {
               photos={formData.images}
               autoGenerateSignal={designUploadSignal}
               designChangedAt={designChangedAt}
+              hasDrawing={hasDesignDrawing}
+              onBridgeJob={handleDressJob}
               getDesignImages={getDesignImagesForSummary}
               summaryNotes={formData.designSummaryNotes}
               fabric={formData.fabric}

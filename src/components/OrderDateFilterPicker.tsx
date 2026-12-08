@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, type ReactNode } from 'react'
 import DatePicker from 'react-datepicker'
 import { shift } from '@floating-ui/dom'
 import 'react-datepicker/dist/react-datepicker.css'
@@ -18,6 +18,10 @@ interface OrderDateFilterPickerProps {
   onFilterTypeChange: (type: DateFilterType) => void
   orders?: unknown[]
   className?: string
+  /** يستبدل تنسيق حقل الإدخال الافتراضي (ليتطابق مع بقية حقول الفلترة) */
+  inputClassName?: string
+  /** أيقونة داخل الحقل في بدايته (يمين بالعربي) */
+  leadingIcon?: ReactNode
 }
 
 const hijriMonths = [
@@ -63,7 +67,9 @@ export default function OrderDateFilterPicker({
   onDateChange,
   filterType,
   onFilterTypeChange,
-  className = ''
+  className = '',
+  inputClassName,
+  leadingIcon,
 }: OrderDateFilterPickerProps) {
   const { t, isArabic } = useTranslation()
   const [stats, setStats] = useState<Record<string, number>>({})
@@ -264,6 +270,10 @@ export default function OrderDateFilterPicker({
 
   return (
     <div className={`date-picker-wrapper relative ${className}`}>
+      <div className="relative">
+      {leadingIcon ? (
+        <span className="pointer-events-none absolute right-3 top-1/2 z-10 -translate-y-1/2">{leadingIcon}</span>
+      ) : null}
       <DatePicker
         selected={dateValue}
         onChange={(date: Date | null) => {
@@ -279,7 +289,7 @@ export default function OrderDateFilterPicker({
         }}
         isClearable
         dateFormat="yyyy-MM-dd"
-        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-500 focus:border-transparent transition-all duration-300"
+        className={inputClassName || 'w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-500 focus:border-transparent transition-all duration-300'}
         calendarClassName="custom-calendar-hijri"
         renderDayContents={renderDayContents}
         dayClassName={getDayClassName}
@@ -302,6 +312,7 @@ export default function OrderDateFilterPicker({
         onFocus={(e) => e.target.blur()}
         onKeyDown={(e) => e.preventDefault()}
       />
+      </div>
 
       {dateValue && selectedDateKey && (stats[selectedDateKey] || 0) > 5 && (
         <div className="mt-2 p-2 bg-red-50 border border-red-200 rounded-lg">
@@ -441,6 +452,11 @@ export default function OrderDateFilterPicker({
             width: 3.375rem;
             font-size: 0.9rem;
           }
+        }
+
+        .date-picker-wrapper .react-datepicker-wrapper {
+          display: block;
+          width: 100%;
         }
 
         .date-picker-wrapper .react-datepicker__close-icon {

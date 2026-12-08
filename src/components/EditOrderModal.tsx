@@ -167,6 +167,12 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
     drawings: formData.imageDrawings,
     notes: formData.designSummaryNotes,
   }), [formData.savedDesignComments, formData.imageAnnotations, formData.imageDrawings, formData.designSummaryNotes])
+  // «رسمة فعلًا» (شرط لتوليد صورة الفستان): خط مرسوم على الأمام أو الخلف أو صورة تصميم مرفوعة.
+  const hasDesignDrawing = useMemo(() => (
+    formData.imageDrawings.length > 0 ||
+    formData.savedDesignComments.some(comment => (comment.drawings?.length ?? 0) > 0 || !!comment.image) ||
+    !!formData.customDesignImage
+  ), [formData.imageDrawings.length, formData.savedDesignComments, formData.customDesignImage])
   const showFinalDesign = designMode === 'final' && hasFinalDesign(formData.finalDesignComments)
 
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -1658,6 +1664,7 @@ export default function EditOrderModal({ order: initialOrder, isOpen, onClose, o
                   photos={formData.images}
                   autoGenerateSignal={designUploadSignal}
                   designChangedAt={designChangedAt}
+                  hasDrawing={hasDesignDrawing}
                   getDesignImages={() => designImagesFromComments(formData.savedDesignComments)}
                   summaryNotes={formData.designSummaryNotes}
                   fabric={formData.fabric}

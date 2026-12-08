@@ -3,7 +3,8 @@
 // الموقع (من أي جهاز) ينشئ مهمة في جدول ai_dress_jobs، وهذا البرنامج يستلمها ويولّد الصورة باشتراكات المالك:
 //   1. الوصف: Opus عبر Claude Code (claude -p) بحساب المالك، وإن تعذّر فـ Codex (اشتراك ChatGPT).
 //   2. الصورة: Codex (codex exec + أداة توليد الصور) باشتراك ChatGPT.
-//   3. رفع الصورة إلى Storage وإضافتها إلى الطلب، وتحديث المهمة.
+//   3. رفع الصورة إلى Storage وتحديث المهمة، ثم إضافتها إلى الطلب مع «التصميم النهائي» إن لم يكن له واحد
+//      (والطلب الجديد الذي حُفظ أثناء التوليد يربطه الموقع بالمهمة بعد حفظه، فلا تضيع صورته).
 // ويرسل نبضة كل 30 ثانية إلى ai_bridge_status حتى يعرف الموقع أن الكمبيوتر متصل.
 //
 // التشغيل: run-bridge.cmd (يعيد التشغيل تلقائيًا)، والتشغيل مع الويندوز: install-autostart.cmd.
@@ -872,6 +873,107 @@ async function uploadImage(db, file, suffix = '') {
   return db.storage.from(BUCKET).getPublicUrl(data.path).data.publicUrl
 }
 
+// ---------------------------------------------------------------- إرفاق الصورة بالطلب
+
+const FINAL_FOLDER = 'ai-dress/final'
+const ATTACH_SWEEP_MS = 10_000
+
+/** مهمة طلب جديد: رقم الطلب يصلها بعد حفظه (PATCH من الموقع)، فيُقرأ من جديد عند الانتهاء. */
+async function jobOrderId(db, jobId) {
+  const { data } = await db.from('ai_dress_jobs').select('order_id').eq('id', jobId).maybeSingle()
+  return data?.order_id ?? null
+}
+
+/** روابط صور مهمة منتهية: input_meta.images، وإلا image_url. */
+function jobUrls(job) {
+  const list = Array.isArray(job.input_meta?.images)
+    ? job.input_meta.images.map(item => item?.url).filter(url => typeof url === 'string' && url.startsWith('https://'))
+    : []
+  return list.length ? list : (job.image_url ? [job.image_url] : [])
+}
+
+/** يقصّ الصورة العرضية (اليسار = الخلف واليمين = الأمام، مثل splitDressImage في src/lib/final-design.ts) ويرفع النصفين. */
+async function uploadFinalHalves(db, url) {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`download ${response.status}`)
+  const buffer = Buffer.from(await response.arrayBuffer())
+  const { width = 0, height = 0 } = await sharp(buffer).metadata()
+  const half = Math.floor(width / 2)
+  if (!half || !height) throw new Error('image has no size')
+  const month = new Date().toISOString().slice(0, 7)
+  const put = async (view, left) => {
+    const jpeg = await sharp(buffer).extract({ left, top: 0, width: half, height }).flatten({ background: '#ffffff' }).jpeg({ quality: 92 }).toBuffer()
+    const { data, error } = await db.storage.from(BUCKET).upload(`${FINAL_FOLDER}/${month}/${randomUUID()}-${view}.jpg`, jpeg, { contentType: 'image/jpeg', upsert: false })
+    if (error || !data) throw new Error(`upload ${view}: ${error?.message}`)
+    return db.storage.from(BUCKET).getPublicUrl(data.path).data.publicUrl
+  }
+  const [front, back] = await Promise.all([put('front', width - half), put('back', 0)])
+  return { front, back }
+}
+
+const hasFinalDesign = comments => Array.isArray(comments) && comments.some(comment => comment && (comment.compositeImage || comment.image))
+
+/**
+ * «التصميم النهائي» (أمام وخلف) من الصورة حين لا يكون للطلب تصميم نهائي، فبدونه لا تظهر الصورة في طباعة الورشة.
+ * لا يستبدل تصميمًا اعتمدته الموظفة، ولا يضيف تصميمًا لصورة حُذفت من الطلب. نفس بنية createFinalDesignFromImages.
+ */
+async function setFinalDesignIfMissing(db, orderId, url) {
+  const readOrder = async () => {
+    const { data, error } = await db.from('orders').select('final_design_comments, ai_generated_images, updated_at').eq('id', orderId).maybeSingle()
+    if (error || !data) throw new Error(`read order: ${error?.message ?? 'not found'}`)
+    return data
+  }
+  const wanted = order => !hasFinalDesign(order.final_design_comments)
+    && Array.isArray(order.ai_generated_images) && order.ai_generated_images.includes(url)
+  if (!wanted(await readOrder())) return false
+  const { front, back } = await uploadFinalHalves(db, url)
+  const now = Date.now()
+  const comments = [['front', front, 'أمام'], ['back', back, 'خلف']].map(([view, image, title], index) => ({
+    id: `final_${view}_${now}_${index}`, timestamp: now, annotations: [], drawings: [], image, title, view, compositeImage: image, sourceImage: url,
+  }))
+  // updated_at: لا نكتب فوق تغيير حصل أثناء القصّ والرفع (تصميم اعتمدته موظفة من جهاز آخر)؛ نعيد القراءة ونحاول.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const order = await readOrder()
+    if (!wanted(order)) return false
+    const { data, error } = await db.from('orders').update({ final_design_comments: comments })
+      .eq('id', orderId).eq('updated_at', order.updated_at).select('id').maybeSingle()
+    if (error) throw new Error(`save final design: ${error.message}`)
+    if (data) return true
+  }
+  return false
+}
+
+/**
+ * يضيف صور المهمة إلى الطلب (بلا تكرار)، ومن صورة التصميم الأولى «التصميم النهائي» إن لم يكن للطلب واحد.
+ * ثم يمسح علامة stage = 'attach' التي يضعها الموقع حين يربط طلبًا بمهمة انتهت قبل حفظه. لا يرمي أخطاء.
+ */
+async function attachToOrder(db, jobId, orderId, urls, { finalDesign }) {
+  for (const url of urls) {
+    const { error } = await db.rpc('ai_dress_job_append_image', { p_order_id: orderId, p_url: url })
+    if (error) log('append to order failed', orderId, error.message)
+  }
+  if (finalDesign && urls[0]) {
+    try {
+      if (await setFinalDesignIfMissing(db, orderId, urls[0])) log('final design set', orderId, 'job', jobId)
+    } catch (error) {
+      log('final design failed', orderId, String(error?.message || error).slice(0, 300))
+    }
+  }
+  const { error } = await db.from('ai_dress_jobs').update({ stage: null }).eq('id', jobId).eq('stage', 'attach')
+  if (error) log('attach mark clear failed', jobId, error.message)
+}
+
+/** مهام انتهت قبل حفظ طلبها ثم رُبطت به (stage = 'attach'): الموقع أضاف الصور، والجسر يكمل التصميم النهائي. */
+async function attachLinkedJobs(db) {
+  const { data, error } = await db.from('ai_dress_jobs').select('id, order_id, image_url, input_meta')
+    .eq('status', 'done').eq('stage', 'attach').not('order_id', 'is', null).limit(5)
+  if (error) { log('attach sweep failed', error.message); return }
+  for (const job of data ?? []) {
+    log('attach linked job', job.id, 'order', job.order_id)
+    await attachToOrder(db, job.id, job.order_id, jobUrls(job), { finalDesign: job.input_meta?.edit !== true })
+  }
+}
+
 async function processJob(db, job) {
   const started = Date.now()
   const update = patch => db.from('ai_dress_jobs').update(patch).eq('id', job.id)
@@ -903,7 +1005,7 @@ async function processJob(db, job) {
     })
     if (!result) { log('job cancelled', job.id); return }
     await update({ stage: 'upload' })
-    // كل صورة ناجحة تُرفع وتُضاف إلى صور الطلب؛ الأولى هي الأساسية (تُقصّ إلى «التصميم النهائي»).
+    // كل صورة ناجحة تُرفع ثم تُضاف إلى صور الطلب؛ الأولى هي الأساسية (تُقصّ إلى «التصميم النهائي»).
     meta.images = []
     // اسم الملف يحمل لحظة قراءة التصميم (من جهاز الموظفة، وإلا وقت إنشاء المهمة) وعلامة «بلا صورة قماش».
     // التعديل بالذكاء الاصطناعي: وقته هو وقت طلب التعديل، ويرث علامة القماش من صورته الأصلية.
@@ -915,19 +1017,23 @@ async function processJob(db, job) {
       if (!drawing.file) { meta.images.push({ engine: drawing.engine, error: drawing.error.slice(0, 300), seconds: drawing.seconds }); continue }
       const url = await uploadImage(db, drawing.file, suffix)
       meta.images.push({ engine: drawing.engine, url, seconds: drawing.seconds })
-      if (job.order_id) {
-        const { error } = await db.rpc('ai_dress_job_append_image', { p_order_id: job.order_id, p_url: url })
-        if (error) log('append to order failed', job.order_id, error.message)
-      }
     }
-    const imageUrl = meta.images.find(item => item.url)?.url
+    const urls = meta.images.filter(item => item.url).map(item => item.url)
     await update({
-      status: 'done', stage: null, image_url: imageUrl, prompt: result.prompt, input_meta: meta,
+      status: 'done', stage: null, image_url: urls[0], prompt: result.prompt, input_meta: meta,
       prompt_engine: result.promptEngine, image_engine: meta.images.filter(item => item.url).map(item => item.engine).join('+'),
       input: null, finished_at: new Date().toISOString(),
     })
     log('job done', job.id, `${Math.round((Date.now() - started) / 1000)}s`, result.promptEngine,
       meta.images.map(item => `${item.engine}:${item.url ? 'ok' : 'failed'}:${item.seconds}s`).join(' '))
+    // رقم الطلب يُقرأ بعد إنهاء المهمة: طلب جديد حُفظ أثناء التوليد يربطه الموقع بها (PATCH). إن ربطه بعد هذه القراءة
+    // فالمهمة «منتهية» عنده، فيضيف الصور بنفسه ويترك التصميم النهائي لـ attachLinkedJobs. خطأ هنا لا يُفشل مهمة انتهت.
+    try {
+      const orderId = (await jobOrderId(db, job.id)) ?? job.order_id
+      if (orderId && urls.length) await attachToOrder(db, job.id, orderId, urls, { finalDesign: !lib.isDressEditInput(input) })
+    } catch (error) {
+      log('attach to order failed', job.id, String(error?.message || error).slice(0, 300))
+    }
   } catch (error) {
     log('job failed', job.id, String(error?.message || error).slice(0, 500))
     await update({ status: 'failed', stage: null, error: friendlyError(error), input: null, finished_at: new Date().toISOString() })
@@ -1079,6 +1185,7 @@ async function main() {
   const running = new Set()
   const startStamp = codeStamp()
   let lastCodeCheck = Date.now()
+  let lastAttachSweep = 0
   let restartPending = false
   // رسائل المساعد تُلتقط كل ثانية (لا تنتظر دورة الرسم كل 3 ثوانٍ): استعلام صغير على فهرس الرسائل المنتظرة.
   setInterval(() => { if (!restartPending) void assistant?.tick() }, 1000)
@@ -1094,6 +1201,10 @@ async function main() {
     if (restartPending && running.size === 0 && !reporter?.isBusy() && !assistant?.isBusy()) process.exit(0)
     if (!restartPending) { void reporter?.tick(); void assistant?.tick() }
     try {
+      if (!restartPending && Date.now() - lastAttachSweep > ATTACH_SWEEP_MS) {
+        lastAttachSweep = Date.now()
+        await attachLinkedJobs(db)
+      }
       if (!restartPending && engines.imageEngine && running.size < concurrency) {
         const job = await claimNext(db)
         if (job) {

@@ -1,7 +1,8 @@
 /**
  * شريط مراحل الطلب (نافذة تفاصيل الطلب الحديثة) — 8 ديسمبر 2026.
  *
- * المراحل: الاستلام ← القص ← البروفا الأولى ← البروفا الثانية (إن وُجدت) ← إنهاء الفستان ← التسليم.
+ * المراحل: الاستلام ← البروفا الأولى ← القص ← البروفا الثانية (إن وُجدت) ← إنهاء الفستان ← التسليم.
+ * (قرار المدير: البروفا الأولى تسبق القص؛ بعد انتهائها وانتهاء تعديلاتها يبدأ قص الفستان.)
  * علامة انتهاء كل مرحلة (قرار المدير):
  *   • القص: cut_at.
  *   • البروفا الأولى (يقوم بها غير الخياط): أول وقت من اختبار الجودة أو إرسال رسالة البروفا للزبونة.
@@ -103,13 +104,13 @@ export function buildOrderProgress(order: OrderProgressInput, todayKey: string =
   type Draft = { key: ProgressStepKey; doneAt: string | null; done: boolean; planned: string | null | undefined }
   const drafts: Draft[] = [
     { key: 'received', doneAt: order.order_received_date || order.created_at || null, done: true, planned: null },
-    { key: 'cut', doneAt: order.cut_at ?? null, done: Boolean(order.cut_at), planned: null },
   ]
 
   const firstProofAt = earliest(order.first_proof_reviewed_at, order.first_proof_customer_notified_at)
   if (order.proof_delivery_date || firstProofAt) {
     drafts.push({ key: 'first_proof', doneAt: firstProofAt, done: Boolean(firstProofAt), planned: order.proof_delivery_date })
   }
+  drafts.push({ key: 'cut', doneAt: order.cut_at ?? null, done: Boolean(order.cut_at), planned: null })
   if (order.has_second_proof) {
     const secondProofAt = earliest(order.second_proof_completed_at, order.second_proof_reviewed_at, order.second_proof_customer_notified_at)
     drafts.push({ key: 'second_proof', doneAt: secondProofAt, done: Boolean(secondProofAt), planned: secondProofPlanned })

@@ -41,7 +41,7 @@ import {
   AlertCircle,
   Plus,
   User,
-  Users,
+  ChevronDown,
   X,
   Languages,
   Trash2,
@@ -73,6 +73,8 @@ import {
 import { sendInvoiceToAlostaz } from '@/lib/services/alostaz-client'
 import { printOrderMeasurementInvoice } from '@/lib/services/women-workshop-print'
 import type { MeasurementSaveMetadata } from '@/types/measurements'
+import OrderProgressMini from '@/components/order-progress/OrderProgressMini'
+import { OrderPaymentStrip, OrderPrepRing, prepTone } from '@/components/order-card/order-card-parts'
 import type { OrderQualityReview, OrderQualityReviewStage, OrderQualityReviewStatus } from '@/types/order-quality-review'
 
 const PAGE_SIZE = 50
@@ -1308,113 +1310,102 @@ function OrdersPageInner() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-rose-50 via-pink-50 to-purple-50">
       <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* التنقل */}
+        {/* رأس الصفحة: رجوع + العنوان + الأزرار */}
         <motion.div
-          initial={{ opacity: 0, y: 20 }}
+          initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6 }}
-          className="mb-8"
+          transition={{ duration: 0.5 }}
+          className="mb-5"
         >
           <button
             onClick={() => router.push(getDashboardRoute())}
-            className="inline-flex items-center space-x-2 space-x-reverse text-pink-600 hover:text-pink-700 transition-colors duration-300"
+            className="mb-4 inline-flex items-center gap-1.5 rounded-full bg-white/70 px-3 py-1.5 text-sm font-semibold text-pink-700 ring-1 ring-pink-100 transition-colors hover:bg-white hover:text-pink-800"
           >
-            <ArrowRight className="w-4 h-4" />
+            <ArrowRight className="h-4 w-4" />
             <span>{t('back_to_dashboard')}</span>
           </button>
-        </motion.div>
 
-        {/* العنوان والأزرار */}
-        <motion.div
-          initial={{ opacity: 0, y: 30 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.8 }}
-          className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 mb-8"
-        >
-          <div>
-            <h1 className="text-3xl sm:text-4xl font-bold mb-2">
-              <span className="bg-gradient-to-r from-pink-600 to-purple-600 bg-clip-text text-transparent">
-                {t('orders')}
-              </span>
-            </h1>
-            <p className="text-lg text-gray-600">
-              {isWorkerView ? t('view_update_orders') : t('view_manage_orders')}
-            </p>
-          </div>
-          {isWorkerView && (workerType === 'tailor' || workerType === 'shak_worker') && (
-            <WorkerLanguageSwitcher language={language} onChange={changeLanguage} />
-          )}
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div className="min-w-0">
+              <h1 className="text-3xl font-extrabold leading-tight sm:text-4xl">
+                <span className="bg-gradient-to-l from-pink-600 to-purple-600 bg-clip-text text-transparent">
+                  {t('orders')}
+                </span>
+              </h1>
+              <p className="mt-1 text-[15px] text-slate-500">
+                {isWorkerView ? t('view_update_orders') : t('view_manage_orders')}
+              </p>
+            </div>
 
-          <div className="flex items-center gap-3">
-            {isManagerView && can('orders.delete') && (
-              <Link
-                href="/dashboard/orders/trash"
-                className="inline-flex items-center justify-center gap-2 px-4 py-3 bg-red-50 hover:bg-red-100 text-red-700 rounded-xl font-medium transition-colors"
-              >
-                <Trash2 className="w-5 h-5" />
-                <span>سلة المحذوفات</span>
-              </Link>
+            {isWorkerView && (workerType === 'tailor' || workerType === 'shak_worker') && (
+              <WorkerLanguageSwitcher language={language} onChange={changeLanguage} />
             )}
-            {isManagerView && can('orders.create') && (
-              <>
-                <Link
-                  href="/dashboard/queue-management"
-                  className="inline-flex items-center justify-center space-x-2 space-x-reverse px-4 py-3 bg-purple-100 hover:bg-purple-200 text-purple-700 rounded-xl font-medium transition-colors gap-2"
-                >
-                  <Users className="w-5 h-5" />
-                  <span>إدارة الدور</span>
-                </Link>
-                <Link
-                  href="/dashboard/add-order"
-                  className="btn-primary inline-flex items-center justify-center space-x-2 space-x-reverse px-6 py-3 group"
-                >
-                  <Plus className="w-5 h-5 group-hover:scale-110 transition-transform duration-300" />
-                  <span>{t('add_new_order')}</span>
-                </Link>
-              </>
+
+            {isManagerView && (can('orders.create') || can('orders.delete')) && (
+              <div className="flex items-center gap-2.5">
+                {can('orders.create') && (
+                  <Link
+                    href="/dashboard/add-order"
+                    className="inline-flex h-11 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-l from-pink-500 to-rose-500 px-4 text-sm font-bold sm:px-5 sm:text-[15px] text-white shadow-md shadow-pink-500/25 transition hover:shadow-lg hover:shadow-pink-500/30 hover:brightness-105 sm:flex-none"
+                  >
+                    <Plus className="h-5 w-5" />
+                    <span>{t('add_new_order')}</span>
+                  </Link>
+                )}
+                {can('orders.delete') && (
+                  <Link
+                    href="/dashboard/orders/trash"
+                    className="inline-flex h-11 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-white/80 px-3.5 text-sm font-semibold sm:px-4 sm:text-[15px] text-slate-600 ring-1 ring-slate-200 transition hover:bg-white hover:text-red-600 hover:ring-red-200"
+                  >
+                    <Trash2 className="h-[18px] w-[18px]" />
+                    <span>سلة المحذوفات</span>
+                  </Link>
+                )}
+              </div>
             )}
           </div>
         </motion.div>
 
-        {/* البحث والفلاتر - تصميم محسّن */}
+        {/* البحث والفلاتر: البحث بسطر كامل على الجوال، والحالة والتاريخ جنب بعض */}
         <motion.div
-          initial={{ opacity: 0, y: 20 }}
+          initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6, delay: 0.2 }}
-          className="bg-white rounded-xl p-4 shadow-sm border border-gray-200 mb-6"
+          transition={{ duration: 0.5, delay: 0.1 }}
+          className="mb-6 rounded-2xl bg-white/90 p-3 shadow-[0_1px_3px_rgba(15,23,42,0.06)] ring-1 ring-slate-900/[0.05] sm:p-4"
         >
-          {/* صف واحد: حقل البحث والفلاتر - عرض أفقي حتى في الجوال */}
-          <div className="grid grid-cols-3 gap-2 sm:gap-3 overflow-x-auto">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
             {/* حقل البحث الشامل */}
-            <div className="relative min-w-0">
+            <div className="relative col-span-2 min-w-0 sm:col-span-1">
               {isSearching
-                ? <Loader className="absolute right-2 sm:right-3 top-1/2 transform -translate-y-1/2 w-3 h-3 sm:w-4 sm:h-4 text-pink-400 animate-spin" />
-                : <Search className="absolute right-2 sm:right-3 top-1/2 transform -translate-y-1/2 w-3 h-3 sm:w-4 sm:h-4 text-gray-400" />
+                ? <Loader className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-pink-400" />
+                : <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               }
               <input
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pr-7 sm:pr-10 pl-7 sm:pl-8 py-1.5 sm:py-2 text-xs sm:text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-400 focus:border-pink-400 transition-all"
+                className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-10 text-sm text-slate-800 transition placeholder:text-slate-400 focus:border-pink-300 focus:bg-white focus:outline-none focus:ring-4 focus:ring-pink-100"
                 placeholder={tr('بحث (اسم، هاتف، رقم طلب، قماش...)', 'Search (name, phone, order#, fabric...)')}
               />
               {searchTerm && (
                 <button
                   type="button"
                   onClick={() => setSearchTerm('')}
-                  className="absolute left-2 sm:left-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors"
+                  className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
+                  aria-label={tr('مسح البحث', 'Clear search')}
                 >
-                  <X className="w-3 h-3 sm:w-4 sm:h-4" />
+                  <X className="h-4 w-4" />
                 </button>
               )}
             </div>
 
             {/* فلتر الحالة */}
             <div className="relative min-w-0">
+              <Filter className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="w-full px-2 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-pink-400 focus:border-pink-400 transition-all appearance-none bg-white"
+                className="h-11 w-full cursor-pointer appearance-none truncate rounded-xl border border-slate-200 bg-slate-50/70 pl-8 pr-9 text-sm font-medium text-slate-700 transition focus:border-pink-300 focus:bg-white focus:outline-none focus:ring-4 focus:ring-pink-100"
               >
                 <option value="all">{t('all_orders')}</option>
                 <option value="needs_review">{tr('يحتاج مراجعة', 'Needs Review')}</option>
@@ -1425,22 +1416,21 @@ function OrdersPageInner() {
                 <option value="has_alterations">{tr('يوجد تعديل', 'Has Alteration')}</option>
                 <option value="incomplete_progress">{tr('غير مكتملة (أقل من 100%)', 'Incomplete (< 100%)')}</option>
               </select>
-              <Filter className="absolute left-2 sm:left-3 top-1/2 transform -translate-y-1/2 w-3 h-3 sm:w-4 sm:h-4 text-gray-400 pointer-events-none" />
+              <ChevronDown className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             </div>
 
             {/* فلتر التاريخ */}
-            <div className="min-w-0 relative">
-              {isDateFiltering && (
-                <div className="absolute left-3 top-1/2 -translate-y-1/2 z-10 pointer-events-none">
-                  <Loader className="w-3 h-3 sm:w-4 sm:h-4 text-pink-400 animate-spin" />
-                </div>
-              )}
+            <div className="min-w-0">
               <OrderDateFilterPicker
                 selectedDate={dateFilter}
                 onDateChange={setDateFilter}
                 filterType={dateFilterType}
                 onFilterTypeChange={setDateFilterType}
                 orders={orders}
+                inputClassName="h-11 w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-10 text-sm font-medium text-slate-700 transition placeholder:font-normal placeholder:text-slate-400 focus:border-pink-300 focus:bg-white focus:outline-none focus:ring-4 focus:ring-pink-100"
+                leadingIcon={isDateFiltering
+                  ? <Loader className="h-4 w-4 animate-spin text-pink-400" />
+                  : <CalendarDays className="h-4 w-4 text-slate-400" />}
               />
             </div>
           </div>
@@ -1474,20 +1464,26 @@ function OrdersPageInner() {
             </div>
           ) : (
             filteredOrders.map((order, index) => {
-              const statusInfo = getStatusInfo(order.status)
-              const StatusIcon = statusInfo.icon
-
+              // تجهيز الطلب (مقاسات + طباعة + واتساب): يلوّن البطاقة ويملأ الدائرة بجانب الاسم — بدل شريط النسبة
+              const prepItems = isManagerView && order.status !== 'completed' && order.status !== 'delivered'
+                ? [
+                    { label: tr('المقاسات', 'Measurements'), done: hasMeasurementsBadge(order) },
+                    { label: tr('الطباعة', 'Printed'), done: isOrderPrinted(order) },
+                    { label: tr('الواتساب', 'WhatsApp'), done: isWhatsAppSent(order) },
+                  ]
+                : null
+              const cardTone = prepItems ? prepTone(prepItems.filter(item => item.done).length, prepItems.length).card : 'bg-white border-slate-200'
               return (
                 <motion.div
                   key={order.id}
                   initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.5, delay: Math.min(index, 5) * 0.1 }}
-                  className={`relative bg-white rounded-2xl border border-gray-200 hover:shadow-lg transition-all ${isWorkerView
+                  className={`relative rounded-2xl border transition-all duration-500 hover:shadow-lg ${isWorkerView
                     ? workerType === 'workshop_manager'
-                      ? 'py-5 pr-5 pl-20 shadow-md'
-                      : 'p-5 shadow-md'
-                    : 'p-6 shadow-sm rounded-xl'
+                      ? 'bg-white border-gray-200 py-5 pr-5 pl-20 shadow-md'
+                      : 'bg-white border-gray-200 p-5 shadow-md'
+                    : `${cardTone} p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.06)]`
                   }`}
                 >
                   {workerType === 'workshop_manager' ? (
@@ -1571,10 +1567,6 @@ function OrdersPageInner() {
                         <div className="flex-1 min-w-0">
                           {/* الحالة والشارات */}
                           <div className="flex flex-wrap gap-2 mb-3">
-                            <div className={`flex items-center gap-1.5 px-3 py-1 rounded-full ${statusInfo.bgColor}`}>
-                              <StatusIcon className={`w-4 h-4 ${statusInfo.color}`} />
-                              <span className={`text-sm font-semibold ${statusInfo.color}`}>{statusInfo.label}</span>
-                            </div>
                             {isNeedsReview(order) && (
                               <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-100">
                                 <AlertCircle className="w-4 h-4 text-orange-600" />
@@ -1626,13 +1618,12 @@ function OrdersPageInner() {
                             {order.client_phone && (
                               <p><span className="font-semibold">{tr('الهاتف:', 'Phone:')}</span> <span dir="ltr">{order.client_phone}</span></p>
                             )}
-                            {order.has_second_proof && order.due_date && (
-                              <p className="text-yellow-700"><span className="font-semibold">{tr('البروفا الثانية:', 'Second Proof:')}</span> {formatDate(order.second_proof_date || shiftDate(order.due_date, -1))}</p>
-                            )}
-                            <p><span className="font-semibold">{tr('التسليم:', 'Delivery:')}</span> {formatDate(order.due_date)}</p>
                           </div>
                         </div>
                       </div>
+
+                      {/* مراحل الطلب ومواعيده (بدل شارة الحالة وأسطر المواعيد) */}
+                      <OrderProgressMini order={order as any} tr={tr} className="mb-4" onClick={() => handleViewOrder(order)} />
 
                       {/* زر الشكّاك — إنهاء عمل الشك وحده، حالة الطلب تبقى كما هي */}
                       {isShakWorker && order.has_shak_work && (
@@ -1748,34 +1739,17 @@ function OrdersPageInner() {
                     <div className="flex items-start justify-between mb-2">
                       {/* Left Side: Info & Details */}
                       <div className="flex-1 cursor-pointer" onClick={() => handleViewOrder(order)}>
-                        {/* Basic Info */}
-                        <h3 className="font-semibold text-gray-900 mb-1">
-                          {order.client_name}
-                        </h3>
+                        {/* Basic Info — الاسم + دائرة تجهيز الطلب */}
+                        <div className="mb-1 flex items-center gap-2">
+                          <h3 className="min-w-0 break-words text-[17px] font-bold leading-6 text-gray-900">
+                            {order.client_name}
+                          </h3>
+                          {prepItems && <OrderPrepRing items={prepItems} tr={tr} />}
+                        </div>
                         <OrderTakerLabel name={order.taken_by} isArabic={isArabic} />
                         <p className="text-sm text-gray-500 mb-2">
                           <span className="font-medium">{t('order_number') || (tr('رقم الطلب:', 'Order #'))}</span> {order.order_number || order.id}
                         </p>
-
-                        {/* شارة موعد البروفا - لمدير الورشة فقط */}
-                        {workerType === 'workshop_manager' && order.proof_delivery_date && (
-                          <div className="flex items-center gap-1.5 px-3 py-1.5 mb-2 rounded-lg bg-violet-50 border border-violet-200 w-fit">
-                            <CalendarDays className="w-3.5 h-3.5 text-violet-600 flex-shrink-0" />
-                            <span className="text-xs font-semibold text-violet-700">
-                              {(order.has_second_proof ? tr('البروفا الأولى:', 'First Proof:') : tr('البروفا:', 'Proof:'))}{' '}{formatDate(order.proof_delivery_date)}
-                            </span>
-                          </div>
-                        )}
-
-                        {/* شارة موعد البروفا الثانية - لمدير الورشة فقط */}
-                        {workerType === 'workshop_manager' && order.has_second_proof && order.due_date && (
-                          <div className="flex items-center gap-1.5 px-3 py-1.5 mb-2 rounded-lg bg-yellow-50 border border-yellow-200 w-fit">
-                            <CalendarDays className="w-3.5 h-3.5 text-yellow-600 flex-shrink-0" />
-                            <span className="text-xs font-semibold text-yellow-700">
-                              {tr('البروفا الثانية:', 'Second Proof:')}{' '}{formatDate(order.second_proof_date || shiftDate(order.due_date, -1))}
-                            </span>
-                          </div>
-                        )}
 
                         {/* Fabric Label */}
                         {order.fabric && (
@@ -1796,24 +1770,6 @@ function OrdersPageInner() {
                               <span className="font-medium">{t('description') || (tr('الوصف:', 'Description:'))}</span> {order.description}
                             </p>
                           )}
-                          <div className="flex flex-col gap-1">
-                            {order.proof_delivery_date && (
-                              <p className="text-sm text-gray-700">
-                                <span className="font-semibold">{(order.has_second_proof ? tr('البروفا الأولى:', 'First Proof:') : tr('البروفا:', 'Proof:'))}</span>{' '}
-                                {formatDate(order.proof_delivery_date)}
-                              </p>
-                            )}
-                            {order.has_second_proof && order.due_date && (
-                              <p className="text-sm text-yellow-700">
-                                <span className="font-semibold">{tr('البروفا الثانية:', 'Second Proof:')}</span>{' '}
-                                {formatDate(order.second_proof_date || shiftDate(order.due_date, -1))}
-                              </p>
-                            )}
-                            <p className="text-sm text-gray-700">
-                              <span className="font-semibold">{tr('التسليم:', 'Delivery:')}</span>{' '}
-                              {formatDate(order.due_date)}
-                            </p>
-                          </div>
                           {order.worker_id && (
                             <p className="text-sm text-gray-600">
                               <span className="font-medium">{t('worker') || (tr('العامل:', 'Worker:'))}</span>{' '}
@@ -1825,12 +1781,6 @@ function OrdersPageInner() {
 
                       {/* Right Side: Status & Buttons */}
                       <div className="flex flex-col items-end gap-3 ml-4">
-                        <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full ${statusInfo.bgColor}`}>
-                          <StatusIcon className={`w-3.5 h-3.5 ${statusInfo.color}`} />
-                          <span className={`text-xs font-medium ${statusInfo.color}`}>
-                            {statusInfo.label}
-                          </span>
-                        </div>
                         {isNeedsReview(order) && (
                           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-100">
                             <AlertCircle className="w-3.5 h-3.5 text-orange-600" />
@@ -2061,44 +2011,22 @@ function OrdersPageInner() {
                     </div>
                   )}
 
-                  {/* Progress Bar - Print / Measurements / WhatsApp (للطلبات العادية فقط) */}
-                  {isManagerView && order.status !== 'completed' && order.status !== 'delivered' && (() => {
-                    const done = [isOrderPrinted(order), hasMeasurementsBadge(order), isWhatsAppSent(order)].filter(Boolean).length
-                    const pct = done === 0 ? 0 : done === 1 ? 33 : done === 2 ? 66 : 100
-                    const barColor = done === 1 ? 'bg-red-400' : done === 2 ? 'bg-orange-400' : done === 3 ? 'bg-green-400' : 'bg-gray-200'
-                    return (
-                      <div className="mt-3 mb-1 px-1">
-                        <div className="flex items-center gap-2">
-                          <div className="relative flex-1 h-2 bg-gray-200 rounded-full overflow-hidden">
-                            <div
-                              className={`absolute inset-y-0 right-0 rounded-full transition-all duration-500 ${barColor}`}
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                          <span className={`text-xs font-semibold w-8 text-left transition-colors duration-500 ${done === 1 ? 'text-red-400' : done === 2 ? 'text-orange-400' : done === 3 ? 'text-green-500' : 'text-gray-300'}`}>
-                            {pct}%
-                          </span>
-                        </div>
-                      </div>
-                    )
-                  })()}
-
-                  {/* Footer - Price (Full Width) */}
+                  {/* الدفع: السعر / المدفوع / المتبقي (فوق شريط المراحل) */}
                   {can('orders.payments') && (
-                    <div className="flex items-center justify-between pt-4 border-t border-gray-200 mt-4 cursor-pointer" onClick={() => handleViewOrder(order)}>
-                      <div>
-                        <p className="text-xs text-gray-500">{t('price_label') || (tr('السعر', 'Price'))}</p>
-                        <p className="text-lg font-bold text-gray-900">
-                          {order.price?.toFixed(2)} {t('sar') || (tr('ر.س', 'SAR'))}
-                        </p>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-xs text-gray-500">{t('paid') || (tr('المدفوع', 'Paid'))}</p>
-                        <p className="text-sm font-semibold text-green-600">
-                          {(order.paid_amount || 0).toFixed(2)} {t('sar') || (tr('ر.س', 'SAR'))}
-                        </p>
-                      </div>
-                    </div>
+                    <OrderPaymentStrip
+                      price={order.price}
+                      paid={order.paid_amount}
+                      remainingAmount={order.remaining_amount}
+                      currency={t('sar') || tr('ر.س', 'SAR')}
+                      tr={tr}
+                      className="mt-4"
+                      onClick={() => handleViewOrder(order)}
+                    />
+                  )}
+
+                  {/* مراحل الطلب ومواعيده — آخر شي على البطاقة */}
+                  {!isWorkerView && (
+                    <OrderProgressMini order={order as any} tr={tr} surface="white" className="mt-2.5" onClick={() => handleViewOrder(order)} />
                   )}
                 </motion.div>
               )
