@@ -45,7 +45,8 @@ import {
   WalletCards,
   ReceiptText,
   MessageCircle,
-  ShieldCheck
+  ShieldCheck,
+  Bot
 } from 'lucide-react'
 import { orderService } from '@/lib/services/order-service'
 import { fetchStoreAlerts } from '@/components/fabric-store/StoreAlertsPanel'
@@ -773,6 +774,16 @@ function DashboardContent() {
                   </Link>
                   )}
 
+                  {can('assistant.agents') && (
+                  <Link
+                    href="/dashboard/agents/"
+                    className="p-4 bg-gradient-to-r from-lime-50 to-emerald-100 rounded-lg border border-emerald-300 hover:shadow-md transition-all duration-300 text-center block"
+                  >
+                    <Bot className="w-6 h-6 text-emerald-800 mx-auto mb-2" />
+                    <span className="text-sm font-medium text-emerald-950">مساعد ياسمين الشام</span>
+                  </Link>
+                  )}
+
                   {can('reports.view') && (
                   <Link
                     href="/dashboard/daily-report"
@@ -1015,6 +1026,16 @@ function DashboardContent() {
                   >
                     <Users className="w-6 h-6 text-teal-600 mx-auto mb-2" />
                     <span className="text-sm font-medium text-teal-800">متابعة العمال</span>
+                  </Link>
+                  )}
+
+                  {can('assistant.agents') && (
+                  <Link
+                    href="/dashboard/agents/"
+                    className="p-4 bg-gradient-to-r from-lime-50 to-emerald-100 rounded-lg border border-emerald-300 hover:shadow-md transition-all duration-300 text-center block"
+                  >
+                    <Bot className="w-6 h-6 text-emerald-800 mx-auto mb-2" />
+                    <span className="text-sm font-medium text-emerald-950">مساعد ياسمين الشام</span>
                   </Link>
                   )}
 

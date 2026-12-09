@@ -77,6 +77,7 @@ export type StaffPermissionKey =
   // التقارير
   | 'reports.view'
   | 'reports.whatsapp'
+  | 'assistant.agents'
   // الإعدادات
   | 'settings.print_stations'
 
@@ -210,6 +211,7 @@ export const STAFF_PERMISSION_SECTIONS: StaffPermissionSection[] = [
     permissions: [
       { key: 'reports.view', label: 'التقارير' },
       { key: 'reports.whatsapp', label: 'ضغطات واتساب' },
+      { key: 'assistant.agents', label: 'لوحة الوكلاء «مساعد ياسمين الشام»', description: 'تقارير الوكلاء والمدير، أوامرهم وذاكرتهم وتشغيلهم', ownerOnly: true },
     ],
   },
   {
