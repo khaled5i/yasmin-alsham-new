@@ -1,8 +1,12 @@
 import { ensureValidSession, isSupabaseConfigured, supabase } from '@/lib/supabase'
+import { readStoredDevice } from '@/lib/workshop-device-client'
+import { DEFAULT_MEASURE_TOLERANCE_IN } from '@/lib/quality/quick-test'
 import type {
   OrderQualityReview,
   OrderQualityReviewStage,
+  QualityTestPrecheck,
   SubmitOrderQualityReviewInput,
+  SubmitQuickQualityReviewInput,
 } from '@/types/order-quality-review'
 
 const REVIEW_SELECT = `
@@ -22,6 +26,30 @@ const REVIEW_SELECT = `
   reviewer:users!order_quality_review_attempts_reviewed_by_fkey(full_name)
 `
 
+/** أعمدة الاختبار القصير (هجرة quality_quick_test). */
+const QUICK_COLUMNS = `,
+  test_version,
+  measured_values,
+  checklist_results,
+  fail_reasons,
+  signals
+`
+
+/**
+ * هل أعمدة الاختبار القصير موجودة في القاعدة؟ null = لم نعرف بعد.
+ * الكود يتحمّل غياب الهجرة: يقرأ بالأعمدة القديمة ويبقى على الاختبار القديم.
+ */
+let quickColumnsAvailable: boolean | null = null
+
+function isMissingColumnError(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code
+  return code === '42703' || code === 'PGRST204'
+}
+
+function reviewSelect(): string {
+  return quickColumnsAvailable === false ? REVIEW_SELECT : REVIEW_SELECT + QUICK_COLUMNS
+}
+
 function normalizeReview(data: unknown): OrderQualityReview {
   const review = data as Omit<OrderQualityReview, 'reviewer'> & {
     reviewer?: OrderQualityReview['reviewer'] | Array<NonNullable<OrderQualityReview['reviewer']>>
@@ -31,6 +59,12 @@ function normalizeReview(data: unknown): OrderQualityReview {
     // الأعمدة أُضيفت في migration 20260906120000؛ نضمن القيم الافتراضية للسجلات الأقدم.
     previous_alterations_applied: review.previous_alterations_applied ?? null,
     reviewed_alterations: Array.isArray(review.reviewed_alterations) ? review.reviewed_alterations : [],
+    // أعمدة الاختبار القصير (هجرة quality_quick_test): غائبة عن السجلات والقواعد الأقدم.
+    test_version: review.test_version === 2 ? 2 : 1,
+    measured_values: Array.isArray(review.measured_values) ? review.measured_values : null,
+    checklist_results: Array.isArray(review.checklist_results) ? review.checklist_results : null,
+    fail_reasons: Array.isArray(review.fail_reasons) ? review.fail_reasons : [],
+    signals: review.signals && typeof review.signals === 'object' ? review.signals : null,
     reviewer: Array.isArray(review.reviewer) ? (review.reviewer[0] || null) : (review.reviewer || null),
   }
 }
@@ -95,14 +129,23 @@ export const orderQualityReviewService = {
 
     try {
       await ensureValidSession()
-      const { data, error } = await supabase
+      const load = () => supabase
         .from('order_quality_review_attempts')
-        .select(REVIEW_SELECT)
+        .select(reviewSelect())
         .eq('order_id', orderId)
         .eq('stage', stage)
         .order('attempt_number', { ascending: false })
         .limit(1)
         .maybeSingle()
+
+      let { data, error } = await load()
+      if (error && quickColumnsAvailable !== false && isMissingColumnError(error)) {
+        // الهجرة لم تُطبَّق بعد: نقرأ بالأعمدة القديمة.
+        quickColumnsAvailable = false
+        ;({ data, error } = await load())
+      } else if (!error && quickColumnsAvailable === null) {
+        quickColumnsAvailable = true
+      }
 
       if (error) throw error
       return { data: data ? normalizeReview(data) : null, error: null }
@@ -135,7 +178,7 @@ export const orderQualityReviewService = {
           discrepancy_text: input.discrepancyText?.trim() || null,
           voice_notes: input.voiceNotes || [],
         })
-        .select(REVIEW_SELECT)
+        .select(reviewSelect())
         .single()
 
       if (error) throw error
@@ -145,6 +188,86 @@ export const orderQualityReviewService = {
         data: null,
         error: getErrorMessage(error, 'تعذّر حفظ المراجعة'),
       }
+    }
+  },
+
+  /**
+   * حفظ الاختبار القصير (النسخة 2): نرسل الأرقام المقاسة والأجوبة فقط.
+   * النتيجة ومقارنة المقاس وأسباب الفشل يحسبها الخادم من مقاس الطلب.
+   */
+  async submitQuickReview(
+    input: SubmitQuickQualityReviewInput
+  ): Promise<{ data: OrderQualityReview | null; error: string | null }> {
+    if (!isSupabaseConfigured()) {
+      return { data: null, error: 'Supabase is not configured.' }
+    }
+
+    try {
+      await ensureValidSession()
+      const { data, error } = await supabase
+        .from('order_quality_review_attempts')
+        .insert({
+          order_id: input.orderId,
+          stage: input.stage,
+          test_version: 2,
+          // يعيد الخادم بناء هذين الحقلين؛ يُرسلان فقط لأن العمودين إلزاميان.
+          measurement_checks: [],
+          design_matches: input.checklistResults.every(item => item.ok),
+          measured_values: input.measuredValues,
+          checklist_results: input.checklistResults,
+          reviewed_alterations: input.reviewedAlterations,
+          discrepancy_text: input.discrepancyText?.trim() || null,
+          voice_notes: input.voiceNotes || [],
+        })
+        .select(REVIEW_SELECT + QUICK_COLUMNS)
+        .single()
+
+      if (error) throw error
+      return { data: normalizeReview(data), error: null }
+    } catch (error: unknown) {
+      return {
+        data: null,
+        error: getErrorMessage(error, 'تعذّر حفظ المراجعة'),
+      }
+    }
+  },
+
+  /**
+   * الفحص قبل بدء الاختبار: هل مسموح الآن؟ (البروفا الثانية تنتظر تعليم الخياط)،
+   * وهل المرحلة على الاختبار القصير، وما هامش السماح.
+   * data = null إن كانت الدالة غير موجودة (الهجرة لم تُطبَّق) ⇒ يبقى الاختبار القديم بلا قفل.
+   * log = false عند مجرد عرض نتيجة سابقة، حتى لا تُسجَّل «محاولة ممنوعة».
+   */
+  async precheck(
+    orderId: string,
+    stage: OrderQualityReviewStage,
+    log: boolean
+  ): Promise<{ data: QualityTestPrecheck | null; error: string | null }> {
+    if (!isSupabaseConfigured()) return { data: null, error: 'Supabase is not configured.' }
+    try {
+      await ensureValidSession()
+      const { data, error } = await supabase.rpc('quality_test_precheck', {
+        p_order_id: orderId,
+        p_stage: stage,
+        p_device_id: readStoredDevice()?.id ?? null,
+        p_log: log,
+      })
+      if (error) throw error
+      const raw = (data || {}) as Partial<QualityTestPrecheck>
+      const tolerance = Number(raw.tolerance)
+      return {
+        data: {
+          allowed: raw.allowed !== false,
+          reason: raw.reason ?? null,
+          tailor: raw.tailor ?? null,
+          quick: raw.quick === true,
+          quick_required: raw.quick_required === true,
+          tolerance: Number.isFinite(tolerance) && tolerance >= 0 ? tolerance : DEFAULT_MEASURE_TOLERANCE_IN,
+        },
+        error: null,
+      }
+    } catch (error: unknown) {
+      return { data: null, error: getErrorMessage(error, 'تعذّر فحص الاختبار') }
     }
   },
 }

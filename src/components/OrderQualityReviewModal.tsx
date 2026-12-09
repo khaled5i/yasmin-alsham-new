@@ -11,9 +11,11 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Eye,
   ImageIcon,
   Images,
   Loader2,
+  Lock,
   MessageCircle,
   Mic,
   RefreshCw,
@@ -40,9 +42,22 @@ import type {
   OrderQualityReview,
   OrderQualityReviewedAlteration,
   OrderQualityReviewStage,
+  QualityTestPrecheck,
 } from '@/types/order-quality-review'
+import { useTranslation } from '@/hooks/useTranslation'
+import { toHindi } from '@/hooks/hindi-translations'
+import {
+  DEFAULT_MEASURE_TOLERANCE_IN,
+  formatMeasureDiff,
+  getQuickChecklist,
+  getQuickMeasureRows,
+  isQuickTestStage,
+  isWithinTolerance,
+  parseMeasuredInput,
+} from '@/lib/quality/quick-test'
 import { getAuthHeader } from '@/lib/client-auth'
 import { extractDateKey, formatGregorianDate, shiftDate } from '@/lib/date-utils'
+import { QualityTestSessionTracker } from '@/lib/quality/test-session'
 
 interface ReviewOrderSummary {
   id: string
@@ -65,9 +80,14 @@ interface Props {
   onClose: () => void
   onReviewSaved: (review: OrderQualityReview) => Promise<void> | void
   onReadyWhatsAppSent?: (orderId: string) => void
+  /**
+   * هل يملك الداخل الآن صلاحية إجراء اختبار هذه المرحلة؟ (كل مرحلة لها صاحبها)
+   * false ⇒ يرى نتيجة آخر اختبار فقط، بلا بدء ولا إعادة. القاعدة ترفض الحفظ على كل حال.
+   */
+  canTest?: boolean
 }
 
-type Screen = 'loading' | 'test' | 'summary' | 'success'
+type Screen = 'loading' | 'blocked' | 'test' | 'summary' | 'success'
 type TestStep = 'measurements' | 'design' | 'discrepancy'
 
 const REVIEW_EXCLUDED_MEASUREMENT_KEYS = new Set([
@@ -381,6 +401,10 @@ function getPreviousAlterationType(
 
 /** رسائل أخطاء triggers قاعدة البيانات كما تصل حرفياً من Postgres. */
 const REVIEW_ERROR_MESSAGES: Record<string, { ar: string; en: string }> = {
+  quality_test_stage_not_allowed: {
+    ar: 'هذا الاختبار مو من مسؤوليتك.',
+    en: 'This test is not assigned to you.',
+  },
   passed_review_cannot_be_retested: {
     ar: 'هذا الاختبار نجح سابقاً ولا يمكن إعادته إلا بعد تسجيل تعديل جديد.',
     en: 'This test already passed and can only be repeated after a new alteration is recorded.',
@@ -401,11 +425,42 @@ const REVIEW_ERROR_MESSAGES: Record<string, { ar: string; en: string }> = {
     ar: 'اكتب الاختلاف أو سجل ملاحظة صوتية واضحة.',
     en: 'Type the difference or record a clear voice note.',
   },
+  second_proof_not_marked_ready: {
+    ar: 'الخياط لم يعلّم البروفا الثانية كمنتهية. اطلب منه أن يعلّمها أولاً.',
+    en: 'The tailor has not marked the second proof as finished. Ask him to mark it first.',
+  },
+  quality_test_outdated: {
+    ar: 'هذا الاختبار تغيّر. حدّث الصفحة ثم أعد الاختبار.',
+    en: 'This test has changed. Refresh the page and repeat the test.',
+  },
+  measured_values_required: {
+    ar: 'اكتب كل الأرقام المقاسة قبل الحفظ.',
+    en: 'Type every measured number before saving.',
+  },
+  order_measurements_required: {
+    ar: 'لا توجد مقاسات مسجلة لهذا الطلب. أضف المقاسات أولاً.',
+    en: 'This order has no saved measurements. Add the measurements first.',
+  },
+  checklist_results_required: {
+    ar: 'أجب عن كل بنود النظرة قبل الحفظ.',
+    en: 'Answer every look item before saving.',
+  },
+  alteration_results_required: {
+    ar: 'حدّد لكل تعديل: تم أو لم يتم.',
+    en: 'Mark every alteration as done or not done.',
+  },
 }
 
-function translateReviewError(error: string, language: 'ar' | 'en') {
+type TranslateFn = (ar: string, en: string) => string
+
+function translateReviewError(error: string, tr: TranslateFn) {
   const match = Object.keys(REVIEW_ERROR_MESSAGES).find(key => error.includes(key))
-  return match ? REVIEW_ERROR_MESSAGES[match][language] : error
+  return match ? tr(REVIEW_ERROR_MESSAGES[match].ar, REVIEW_ERROR_MESSAGES[match].en) : error
+}
+
+/** الاختبار ممنوع الآن لأن الخياط لم يعلّم البروفا الثانية جاهزة (جواب القاعدة). */
+function isBlockedUntilTailorMarks(check: QualityTestPrecheck | null) {
+  return Boolean(check && !check.allowed && check.reason === 'second_proof_not_marked_ready')
 }
 
 /** الموعد المحدد مسبقاً للبروفا — القيمة الافتراضية لتاريخ موعد الزبونة */
@@ -444,8 +499,20 @@ export default function OrderQualityReviewModal({
   onClose,
   onReviewSaved,
   onReadyWhatsAppSent,
+  canTest = true,
 }: Props) {
-  const copy = COPY[language]
+  // النصوص الجديدة عبر tr(عربي، إنجليزي) والهندية من HI_PHRASES؛ والنصوص الأقدم في COPY
+  // تُعرض بالهندية لمن لغته هندية (الإنجليزي مفتاح الترجمة، والغائب يبقى إنجليزياً).
+  const { tr, language: uiLanguage } = useTranslation()
+  const trRef = useRef(tr)
+  trRef.current = tr
+  const copy = useMemo<Record<keyof typeof COPY.en, string>>(() => (
+    uiLanguage === 'hi'
+      ? Object.fromEntries(
+          Object.entries(COPY.en).map(([key, text]) => [key, toHindi(text)])
+        ) as Record<keyof typeof COPY.en, string>
+      : COPY[language]
+  ), [language, uiLanguage])
   const isArabic = language === 'ar'
   const currentUser = useAuthStore(state => state.user)
   const [screen, setScreen] = useState<Screen>('loading')
@@ -467,10 +534,24 @@ export default function OrderQualityReviewModal({
   // موعد حضور الزبونة للبروفا — يدخل في رسالة واتساب فقط ولا يُحفظ في الطلب
   const [appointmentDate, setAppointmentDate] = useState('')
   const [appointmentTime, setAppointmentTime] = useState('')
+  // جواب القاعدة قبل البدء: هل مسموح الآن، وهل المرحلة على الاختبار القصير، وهامش السماح
+  const [precheck, setPrecheck] = useState<QualityTestPrecheck | null>(null)
+  const [isRechecking, setIsRechecking] = useState(false)
+  // الاختبار القصير بالأرقام (النسخة 2): المختبِر يكتب ما قاسه، والخادم يحسب النتيجة
+  const [measuredInputs, setMeasuredInputs] = useState<Record<string, string>>({})
+  const [numbersRevealed, setNumbersRevealed] = useState(false)
+  const [intendedAnswers, setIntendedAnswers] = useState<Record<string, boolean | null>>({})
+  const [alterationDone, setAlterationDone] = useState<Record<string, boolean | null>>({})
+  const [lookAnswers, setLookAnswers] = useState<Record<string, boolean | null>>({})
   const loadRequestRef = useRef(0)
+  const trackerRef = useRef<QualityTestSessionTracker | null>(null)
 
   const measurementRows = useMemo(() => getMeasurementRows(measurementsData), [measurementsData])
   const designImages = useMemo(() => resolveDesignImages(measurementsData), [measurementsData])
+  const isQuick = precheck?.quick === true && isQuickTestStage(stage)
+  const tolerance = precheck?.tolerance ?? DEFAULT_MEASURE_TOLERANCE_IN
+  const quickRows = useMemo(() => getQuickMeasureRows(measurementsData), [measurementsData])
+  const quickChecklist = useMemo(() => (stage ? getQuickChecklist(stage) : []), [stage])
   const additionalDesignImages = useMemo(
     () => (order?.images || []).filter(image => typeof image === 'string' && image.trim().length > 0),
     [order?.images]
@@ -527,13 +608,25 @@ export default function OrderQualityReviewModal({
     setVoiceNotes([])
     setTranscriptionError(null)
     setIsTranscribing(false)
+    setMeasuredInputs({})
+    setNumbersRevealed(false)
+    setIntendedAnswers({})
+    setAlterationDone({})
+    setLookAnswers({})
     setStep('measurements')
     setScreen('test')
   }, [])
 
+  const orderIdForCheck = order?.id ?? null
   const resetTest = useCallback(() => {
+    if (orderIdForCheck && stage && isBlockedUntilTailorMarks(precheck)) {
+      // محاولة اختبار قبل تعليم الخياط: تُسجَّل وتظهر رسالة المنع بدل الاختبار.
+      void orderQualityReviewService.precheck(orderIdForCheck, stage, true)
+      setScreen('blocked')
+      return
+    }
     startTestWithRows(measurementRows)
-  }, [measurementRows, startTestWithRows])
+  }, [measurementRows, orderIdForCheck, precheck, stage, startTestWithRows])
 
   useEffect(() => {
     if (!isOpen || !order || !stage) return
@@ -543,6 +636,7 @@ export default function OrderQualityReviewModal({
     setLoadError(null)
     setLatestReview(null)
     setPreviousAlterations([])
+    setPrecheck(null)
     setIsWhatsAppSent(order.admin_confirmed === true)
     setAppointmentDate(getScheduledProofDate(order, stage))
     setAppointmentTime('')
@@ -556,7 +650,9 @@ export default function OrderQualityReviewModal({
       alterationTypeToReview
         ? alterationService.getByOriginalOrderId(order.id)
         : Promise.resolve({ data: [], error: null }),
-    ]).then(([measurementsResult, reviewResult, alterationsResult]) => {
+      // بلا تسجيل هنا: قد يكون الفتح لمجرد عرض نتيجة سابقة. فشله (هجرة غير مطبّقة) ⇒ الاختبار القديم.
+      orderQualityReviewService.precheck(order.id, stage, false),
+    ]).then(([measurementsResult, reviewResult, alterationsResult, precheckResult]) => {
       if (loadRequestRef.current !== requestId) return
       if (measurementsResult.error || reviewResult.error) {
         setLoadError(measurementsResult.error || reviewResult.error || copy.loadError)
@@ -576,12 +672,22 @@ export default function OrderQualityReviewModal({
           )
         : [])
       setLatestReview(reviewResult.data)
+      setPrecheck(precheckResult.data)
+      if (!canTest && !reviewResult.data) {
+        // ليس صاحب هذه المرحلة ولا يوجد اختبار سابق يُعرض.
+        setLoadError(translateReviewError('quality_test_stage_not_allowed', trRef.current))
+        return
+      }
       if (reviewResult.data) {
         setScreen(
-          stage === 'final_dress' && reviewResult.data.status === 'passed' && order.admin_confirmed !== true
+          canTest && stage === 'final_dress' && reviewResult.data.status === 'passed' && order.admin_confirmed !== true
             ? 'success'
             : 'summary'
         )
+      } else if (isBlockedUntilTailorMarks(precheckResult.data)) {
+        // اختبار بروفا ثانية قبل أن يعلّمها الخياط جاهزة: تُسجَّل المحاولة وتظهر رسالة المنع.
+        void orderQualityReviewService.precheck(order.id, stage, true)
+        setScreen('blocked')
       } else {
         startTestWithRows(rows)
       }
@@ -590,7 +696,7 @@ export default function OrderQualityReviewModal({
         setLoadError(error instanceof Error ? error.message : copy.loadError)
       }
     })
-  }, [copy.loadError, isOpen, order, stage, startTestWithRows])
+  }, [canTest, copy.loadError, isOpen, order, stage, startTestWithRows])
 
   useEffect(() => {
     if (!isOpen) return
@@ -640,8 +746,28 @@ export default function OrderQualityReviewModal({
 
   const handleRecordingComplete = useCallback((note: DesignSummaryNote) => {
     setVoiceNotes([note])
+    trackerRef.current?.touchField('voice_note')
     void transcribeNote(note)
   }, [transcribeNote])
+
+  // قياس الاختبار: جلسة لكل بدء اختبار (من فتحه، كم أخذ، حُفظ أم تُرك). الحفظ يُقفلها في القاعدة؛
+  // الإغلاق بلا حفظ أو إعادة فتح النافذة يسجّلها «متروكة». لا أثر له على الاختبار نفسه.
+  const trackedOrderId = order?.id ?? null
+  const testActive = isOpen && screen === 'test' && canTest && Boolean(trackedOrderId) && Boolean(stage)
+  useEffect(() => {
+    if (!testActive || !trackedOrderId || !stage) return
+    const tracker = new QualityTestSessionTracker()
+    trackerRef.current = tracker
+    tracker.start(trackedOrderId, stage, 'measurements', isQuick ? 2 : 1)
+    return () => {
+      tracker.abandon()
+      if (trackerRef.current === tracker) trackerRef.current = null
+    }
+  }, [testActive, trackedOrderId, stage, isQuick])
+
+  useEffect(() => {
+    trackerRef.current?.enterStep(step)
+  }, [step])
 
   if (!isOpen || !order || !stage) return null
 
@@ -649,14 +775,128 @@ export default function OrderQualityReviewModal({
     row => typeof answers[row.key] === 'boolean'
   )
   const alterationsAnswered = !hasPreviousAlterations || typeof previousAlterationsApplied === 'boolean'
-  const designStepAnswered = designMatches !== null && alterationsAnswered
-  // أي إجابة سلبية (تصميم غير مطابق أو تعديلات غير مطبقة) توجب تسجيل التفاصيل.
-  const needsFailureDetails = designMatches === false || previousAlterationsApplied === false
+
+  // ----- الاختبار القصير: المقارنة هنا للعرض فقط؛ الخادم يعيد حسابها من مقاس الطلب -----
+  const quickView = quickRows.map(row => {
+    const measured = parseMeasuredInput(measuredInputs[row.key])
+    return {
+      ...row,
+      measured,
+      within: measured !== null && isWithinTolerance(measured, row.expected, tolerance),
+    }
+  })
+  const allNumbersTyped = quickView.length > 0 && quickView.every(row => row.measured !== null)
+  const quickOutRows = numbersRevealed ? quickView.filter(row => !row.within) : []
+  const numbersStepDone = numbersRevealed && quickOutRows.every(row => typeof intendedAnswers[row.key] === 'boolean')
+  const quickAlterationsAnswered = previousAlterations.every(alteration => typeof alterationDone[alteration.id] === 'boolean')
+  const quickLookAnswered = quickChecklist.every(item => typeof lookAnswers[item.key] === 'boolean')
+  const quickWrongNumber = quickOutRows.some(row => intendedAnswers[row.key] === false)
+  const quickIntendedNumber = quickOutRows.some(row => intendedAnswers[row.key] === true)
+  const quickAlterationNotDone = previousAlterations.some(alteration => alterationDone[alteration.id] === false)
+  const quickLookFailed = quickChecklist.some(item => lookAnswers[item.key] === false)
+
+  const designStepAnswered = isQuick
+    ? quickAlterationsAnswered && quickLookAnswered
+    : designMatches !== null && alterationsAnswered
+  // أي إجابة سلبية (أو رقم «مقصود» في الاختبار القصير) توجب تسجيل التفاصيل.
+  const needsFailureDetails = isQuick
+    ? quickWrongNumber || quickIntendedNumber || quickAlterationNotDone || quickLookFailed
+    : designMatches === false || previousAlterationsApplied === false
   const hasDiscrepancyDetails = discrepancyText.trim().length > 0 || voiceNotes.some(
     note => Boolean(note.transcription?.trim())
   )
 
+  const touch = (key: string) => trackerRef.current?.touchField(key)
+
+  const recheckTailorMark = async () => {
+    setIsRechecking(true)
+    const result = await orderQualityReviewService.precheck(order.id, stage, false)
+    setIsRechecking(false)
+    if (result.data) setPrecheck(result.data)
+    if (result.error || isBlockedUntilTailorMarks(result.data)) {
+      toast.error(result.error
+        ? tr('تعذّر التحقق. حاول مرة ثانية.', 'Could not check. Try again.')
+        : tr('لسا ما علّمها الخياط جاهزة', 'The tailor has still not marked it ready'))
+      return
+    }
+    startTestWithRows(measurementRows)
+  }
+
+  const finishSavedReview = async (saved: OrderQualityReview) => {
+    trackerRef.current?.markSaved()
+    setLatestReview(saved)
+    try {
+      await onReviewSaved(saved)
+    } catch (refreshError) {
+      console.error('Review saved but order list refresh failed:', refreshError)
+    } finally {
+      setIsSaving(false)
+      setScreen(saved.status === 'passed' ? 'success' : 'summary')
+    }
+  }
+
+  const handleSaveError = (error: string | null) => {
+    setIsSaving(false)
+    if (error?.includes('second_proof_not_marked_ready')) {
+      // القاعدة رفضت الحفظ: الخياط تراجع عن التعليم أثناء الاختبار، أو الواجهة قديمة.
+      setPrecheck(current => ({
+        quick: current?.quick ?? false,
+        quick_required: current?.quick_required,
+        tolerance: current?.tolerance ?? DEFAULT_MEASURE_TOLERANCE_IN,
+        tailor: current?.tailor ?? null,
+        allowed: false,
+        reason: 'second_proof_not_marked_ready',
+      }))
+      setScreen('blocked')
+      return
+    }
+    toast.error(error ? translateReviewError(error, tr) : copy.loadError)
+  }
+
+  const submitQuickReview = async () => {
+    if (!numbersStepDone || !designStepAnswered) return
+    if (needsFailureDetails && !hasDiscrepancyDetails) {
+      toast.error(copy.detailsRequired)
+      return
+    }
+
+    setIsSaving(true)
+    // الخط الزمني يصل قبل الحفظ، لأن القاعدة تُقفل الجلسة لحظة حفظ الاختبار.
+    await trackerRef.current?.flush()
+    const result = await orderQualityReviewService.submitQuickReview({
+      orderId: order.id,
+      stage,
+      measuredValues: quickView.map(row => ({
+        key: row.key,
+        measured: row.measured as number,
+        intended: !row.within && intendedAnswers[row.key] === true,
+      })),
+      checklistResults: quickChecklist.map(item => ({
+        key: item.key,
+        label_ar: item.ar,
+        label_en: item.en,
+        ok: lookAnswers[item.key] === true,
+      })),
+      reviewedAlterations: reviewedAlterationsPayload.map(alteration => ({
+        ...alteration,
+        done: alterationDone[alteration.id] === true,
+      })),
+      discrepancyText,
+      voiceNotes,
+    })
+
+    if (result.error || !result.data) {
+      handleSaveError(result.error)
+      return
+    }
+    await finishSavedReview(result.data)
+  }
+
   const submitReview = async () => {
+    if (isQuick) {
+      await submitQuickReview()
+      return
+    }
     if (!allMeasurementsAnswered || designMatches === null || !alterationsAnswered) return
     if (needsFailureDetails && !hasDiscrepancyDetails) {
       toast.error(copy.detailsRequired)
@@ -672,6 +912,8 @@ export default function OrderQualityReviewModal({
     }))
 
     setIsSaving(true)
+    // الخط الزمني يصل قبل الحفظ، لأن القاعدة تُقفل الجلسة لحظة حفظ الاختبار.
+    await trackerRef.current?.flush()
     const result = await orderQualityReviewService.submitReview({
       orderId: order.id,
       stage,
@@ -684,20 +926,11 @@ export default function OrderQualityReviewModal({
     })
 
     if (result.error || !result.data) {
-      setIsSaving(false)
-      toast.error(result.error ? translateReviewError(result.error, language) : copy.loadError)
+      handleSaveError(result.error)
       return
     }
 
-    setLatestReview(result.data)
-    try {
-      await onReviewSaved(result.data)
-    } catch (refreshError) {
-      console.error('Review saved but order list refresh failed:', refreshError)
-    } finally {
-      setIsSaving(false)
-      setScreen(result.data.status === 'passed' ? 'success' : 'summary')
-    }
+    await finishSavedReview(result.data)
   }
 
   const openWhatsAppReminder = async (withoutAppointment = false) => {
@@ -856,15 +1089,66 @@ export default function OrderQualityReviewModal({
               </div>
             ) : null}
 
+            {screen === 'blocked' ? (
+              <div className="flex min-h-[420px] flex-col items-center justify-center px-5 py-10 text-center">
+                <span className="flex h-20 w-20 items-center justify-center rounded-full bg-amber-100 text-amber-700 ring-8 ring-amber-50">
+                  <Lock className="h-9 w-9" />
+                </span>
+                <h3 className="mt-6 max-w-xl text-2xl font-black leading-9 text-slate-900">
+                  {tr('الخياط لم يعلّم البروفا الثانية كمنتهية', 'The tailor has not marked the second proof as finished')}
+                </h3>
+                {precheck?.tailor ? (
+                  <p className="mt-3 rounded-full border border-amber-200 bg-amber-50 px-4 py-1.5 text-sm font-black text-amber-900">
+                    {tr('الخياط', 'Tailor')}: {precheck.tailor}
+                  </p>
+                ) : null}
+                <p className="mt-4 max-w-xl text-base leading-8 text-slate-700">
+                  {tr(
+                    'الاختبار لا يبدأ قبل أن يضغط الخياط «البروفا الثانية جاهزة» من صفحته. اطلب منه الآن أن يعلّمها، ثم اضغط «تحقّق من جديد».',
+                    'The test cannot start until the tailor presses "Second proof ready" on his page. Ask him to mark it now, then press "Check again".'
+                  )}
+                </p>
+                <div className="mt-5 flex max-w-xl items-start gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-start text-sm font-bold leading-7 text-red-800">
+                  <AlertTriangle className="mt-1 h-5 w-5 flex-none" />
+                  <span>
+                    {tr(
+                      'لا تتساهل في هذا في المرات القادمة: كل محاولة اختبار قبل تعليم الخياط تُسجَّل وتظهر للإدارة.',
+                      'Do not let this slide next time: every test attempt before the tailor marks it is recorded and shown to management.'
+                    )}
+                  </span>
+                </div>
+                <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => void recheckTailorMark()}
+                    disabled={isRechecking}
+                    className="flex items-center gap-2 rounded-xl bg-[#6f2034] px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-rose-950/10 transition hover:bg-[#541827] disabled:cursor-not-allowed disabled:bg-stone-300"
+                  >
+                    {isRechecking ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+                    {tr('تحقّق من جديد', 'Check again')}
+                  </button>
+                  <button type="button" onClick={onClose} className="rounded-xl border border-stone-300 bg-white px-6 py-3.5 text-sm font-bold text-slate-700 transition hover:bg-stone-50">
+                    {copy.close}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             {screen === 'test' ? (
               <div className="px-4 py-5 sm:px-7 sm:py-7">
                 <div className="mb-7 grid grid-cols-2 gap-2 rounded-2xl bg-stone-100 p-1.5">
                   {[
-                    { id: 'measurements', label: copy.stepMeasurements, icon: Ruler },
+                    {
+                      id: 'measurements',
+                      label: isQuick ? tr('الأرقام', 'Numbers') : copy.stepMeasurements,
+                      icon: Ruler,
+                    },
                     {
                       id: 'design',
-                      label: hasPreviousAlterations ? copy.stepDesignWithAlterations : copy.stepDesign,
-                      icon: hasPreviousAlterations ? Wrench : Images,
+                      label: isQuick
+                        ? (hasPreviousAlterations ? tr('التعديلات والنظرة', 'Alterations & look') : tr('النظرة', 'Look'))
+                        : hasPreviousAlterations ? copy.stepDesignWithAlterations : copy.stepDesign,
+                      icon: isQuick ? Eye : hasPreviousAlterations ? Wrench : Images,
                     },
                   ].map((item, index) => {
                     const active = item.id === step || (item.id === 'design' && step === 'discrepancy')
@@ -884,7 +1168,155 @@ export default function OrderQualityReviewModal({
                   })}
                 </div>
 
-                {step === 'measurements' ? (
+                {step === 'measurements' && isQuick ? (
+                  <motion.div initial={{ opacity: 0, x: isArabic ? 16 : -16 }} animate={{ opacity: 1, x: 0 }}>
+                    <div className="mb-5">
+                      <h3 className="text-xl font-black text-slate-900">
+                        {tr('اكتب الرقم اللي قسته', 'Type the number you measured')}
+                      </h3>
+                      <p className="mt-1 text-sm leading-6 text-slate-600">
+                        {tr(
+                          'قِس الفستان بالمتر واكتب كل رقم بالإنش. مقاس الطلب يظهر بعد ما تكتب كل الأرقام.',
+                          'Measure the dress with the tape and type each number in inches. The order measurement shows after you type all the numbers.'
+                        )}
+                      </p>
+                    </div>
+
+                    {quickView.length === 0 ? (
+                      <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm leading-6 text-amber-800">
+                        <AlertTriangle className="mb-2 h-6 w-6" />
+                        {copy.noMeasurements}
+                      </div>
+                    ) : (
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        {quickView.map(row => {
+                          const choice = intendedAnswers[row.key]
+                          const tone = !numbersRevealed
+                            ? 'border-stone-200'
+                            : row.within
+                              ? 'border-emerald-300 bg-emerald-50/40'
+                              : choice === true
+                                ? 'border-amber-300 bg-amber-50/50'
+                                : 'border-red-300 bg-red-50/40'
+                          return (
+                            <div key={row.key} className={`rounded-2xl border-2 bg-white p-4 shadow-[0_8px_30px_rgba(59,23,33,.04)] ${tone}`}>
+                              <label htmlFor={`quick-measure-${row.key}`} className="flex items-center justify-between gap-2">
+                                <span className="text-base font-black text-slate-800">{tr(row.labelAr, row.labelEn)}</span>
+                                <span className="text-xs font-medium text-stone-400">{copy.inches}</span>
+                              </label>
+                              <input
+                                id={`quick-measure-${row.key}`}
+                                type="text"
+                                inputMode="decimal"
+                                autoComplete="off"
+                                dir="ltr"
+                                readOnly={numbersRevealed}
+                                value={measuredInputs[row.key] ?? ''}
+                                onChange={event => {
+                                  touch(`q:${row.key}`)
+                                  setMeasuredInputs(current => ({ ...current, [row.key]: event.target.value }))
+                                }}
+                                placeholder="—"
+                                className={`mt-3 h-16 w-full rounded-xl border-2 text-center text-3xl font-black outline-none transition ${
+                                  numbersRevealed
+                                    ? 'border-transparent bg-transparent text-slate-900'
+                                    : measuredInputs[row.key] && row.measured === null
+                                      ? 'border-red-300 bg-red-50 text-red-700 focus:border-red-500'
+                                      : 'border-stone-300 bg-stone-50 text-[#6f2034] focus:border-[#8c3048] focus:bg-white focus:ring-4 focus:ring-rose-100'
+                                }`}
+                              />
+                              {numbersRevealed && row.measured !== null ? (
+                                <div className="mt-2 flex items-center justify-between gap-2 text-sm">
+                                  <span className="font-semibold text-slate-600">
+                                    {tr('مقاس الطلب', 'Order measurement')}: <b className="text-slate-900">{row.expected}</b>
+                                  </span>
+                                  <span dir="ltr" className={`flex items-center gap-1 font-black ${row.within ? 'text-emerald-700' : 'text-red-700'}`}>
+                                    {row.within ? <Check className="h-4 w-4" /> : <X className="h-4 w-4" />}
+                                    {formatMeasureDiff(row.measured, row.expected)}
+                                  </span>
+                                </div>
+                              ) : null}
+                              {numbersRevealed && !row.within ? (
+                                <div className="mt-3 grid grid-cols-2 gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => { touch(`intent:${row.key}`); setIntendedAnswers(current => ({ ...current, [row.key]: false })) }}
+                                    className={`rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
+                                      choice === false
+                                        ? 'border-red-600 bg-red-600 text-white shadow-sm'
+                                        : 'border-red-200 bg-white text-red-700 hover:border-red-400'
+                                    }`}
+                                  >
+                                    {tr('خطأ: يرجع للخياط', 'Wrong: back to the tailor')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => { touch(`intent:${row.key}`); setIntendedAnswers(current => ({ ...current, [row.key]: true })) }}
+                                    className={`rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
+                                      choice === true
+                                        ? 'border-amber-600 bg-amber-500 text-white shadow-sm'
+                                        : 'border-amber-200 bg-white text-amber-800 hover:border-amber-400'
+                                    }`}
+                                  >
+                                    {tr('مقصود (طلب الزبونة)', 'Intended (customer request)')}
+                                  </button>
+                                </div>
+                              ) : null}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+
+                    <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+                      {numbersRevealed ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            touch('remeasure')
+                            setMeasuredInputs({})
+                            setIntendedAnswers({})
+                            setNumbersRevealed(false)
+                          }}
+                          className="flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-slate-600 transition hover:bg-stone-100"
+                        >
+                          <RotateCcw className="h-4 w-4" /> {tr('أعد القياس من جديد', 'Measure again from the start')}
+                        </button>
+                      ) : <span />}
+                      <div className="flex flex-wrap items-center justify-end gap-3">
+                        {!numbersRevealed && !allNumbersTyped && quickView.length > 0 ? (
+                          <p className="text-xs font-medium text-amber-700">{tr('اكتب كل الأرقام أولاً', 'Type all the numbers first')}</p>
+                        ) : null}
+                        {numbersRevealed && !numbersStepDone ? (
+                          <p className="text-xs font-medium text-amber-700">
+                            {tr('حدّد لكل رقم مختلف: خطأ أم مقصود', 'For every different number choose: wrong or intended')}
+                          </p>
+                        ) : null}
+                        {!numbersRevealed ? (
+                          <button
+                            type="button"
+                            onClick={() => { touch('reveal'); setNumbersRevealed(true) }}
+                            disabled={!allNumbersTyped}
+                            className="flex items-center gap-2 rounded-xl bg-[#6f2034] px-5 py-3 text-sm font-bold text-white shadow-lg shadow-rose-950/10 transition hover:bg-[#541827] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:shadow-none"
+                          >
+                            <Ruler className="h-4 w-4" /> {tr('قارن مع مقاس الطلب', 'Compare with the order measurement')}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setStep('design')}
+                            disabled={!numbersStepDone}
+                            className="flex items-center gap-2 rounded-xl bg-[#6f2034] px-5 py-3 text-sm font-bold text-white shadow-lg shadow-rose-950/10 transition hover:bg-[#541827] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:shadow-none"
+                          >
+                            {copy.next} <NextIcon className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </motion.div>
+                ) : null}
+
+                {step === 'measurements' && !isQuick ? (
                   <motion.div initial={{ opacity: 0, x: isArabic ? 16 : -16 }} animate={{ opacity: 1, x: 0 }}>
                     <div className="mb-5">
                       <h3 className="text-xl font-black text-slate-900">{copy.stepMeasurements}</h3>
@@ -912,7 +1344,10 @@ export default function OrderQualityReviewModal({
                             <div className="grid grid-cols-2 gap-2">
                               <button
                                 type="button"
-                                onClick={() => setAnswers(current => ({ ...current, [row.key]: true }))}
+                                onClick={() => {
+                                  trackerRef.current?.touchField(`m:${row.key}`)
+                                  setAnswers(current => ({ ...current, [row.key]: true }))
+                                }}
                                 className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
                                   answers[row.key] === true
                                     ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
@@ -923,7 +1358,10 @@ export default function OrderQualityReviewModal({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setAnswers(current => ({ ...current, [row.key]: false }))}
+                                onClick={() => {
+                                  trackerRef.current?.touchField(`m:${row.key}`)
+                                  setAnswers(current => ({ ...current, [row.key]: false }))
+                                }}
                                 className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
                                   answers[row.key] === false
                                     ? 'border-red-600 bg-red-600 text-white shadow-sm'
@@ -1066,11 +1504,39 @@ export default function OrderQualityReviewModal({
                                     </div>
                                   </div>
                                 ) : null}
+
+                                {isQuick ? (
+                                  <div className="mt-3 grid grid-cols-2 gap-2 border-t border-amber-100 pt-3">
+                                    <button
+                                      type="button"
+                                      onClick={() => { touch(`alt:${alteration.id}`); setAlterationDone(current => ({ ...current, [alteration.id]: true })) }}
+                                      className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2.5 text-sm font-bold transition ${
+                                        alterationDone[alteration.id] === true
+                                          ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
+                                          : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:border-emerald-400'
+                                      }`}
+                                    >
+                                      <Check className="h-4 w-4" /> {tr('تم', 'Done')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => { touch(`alt:${alteration.id}`); setAlterationDone(current => ({ ...current, [alteration.id]: false })) }}
+                                      className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2.5 text-sm font-bold transition ${
+                                        alterationDone[alteration.id] === false
+                                          ? 'border-red-600 bg-red-600 text-white shadow-sm'
+                                          : 'border-red-200 bg-red-50 text-red-700 hover:border-red-400'
+                                      }`}
+                                    >
+                                      <X className="h-4 w-4" /> {tr('لم يتم', 'Not done')}
+                                    </button>
+                                  </div>
+                                ) : null}
                               </article>
                             )
                           })}
                         </div>
 
+                        {isQuick ? null : (
                         <div className="border-t border-amber-200 bg-white/70 p-4">
                           <h3 className="text-center text-base font-black leading-7 text-slate-900 sm:text-lg">
                             {copy.alterationsQuestion}
@@ -1078,7 +1544,7 @@ export default function OrderQualityReviewModal({
                           <div className="mt-4 grid gap-3 sm:grid-cols-2">
                             <button
                               type="button"
-                              onClick={() => setPreviousAlterationsApplied(true)}
+                              onClick={() => { trackerRef.current?.touchField('alterations'); setPreviousAlterationsApplied(true) }}
                               className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 font-bold transition ${
                                 previousAlterationsApplied === true
                                   ? 'border-emerald-600 bg-emerald-600 text-white'
@@ -1089,7 +1555,7 @@ export default function OrderQualityReviewModal({
                             </button>
                             <button
                               type="button"
-                              onClick={() => setPreviousAlterationsApplied(false)}
+                              onClick={() => { trackerRef.current?.touchField('alterations'); setPreviousAlterationsApplied(false) }}
                               className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 font-bold transition ${
                                 previousAlterationsApplied === false
                                   ? 'border-red-600 bg-red-600 text-white'
@@ -1100,9 +1566,49 @@ export default function OrderQualityReviewModal({
                             </button>
                           </div>
                         </div>
+                        )}
                       </section>
                     ) : null}
 
+                    {isQuick ? (
+                      <div className="mt-5 rounded-2xl border border-[#ddbf85]/60 bg-[#fffaf0] p-5">
+                        <h3 className="flex items-center gap-2 text-lg font-black leading-7 text-slate-900">
+                          <Eye className="h-5 w-5 flex-none text-[#6f2034]" />
+                          {tr('نظرة على الفستان', 'Look at the dress')}
+                        </h3>
+                        <div className="mt-4 space-y-3">
+                          {quickChecklist.map(item => (
+                            <div key={item.key} className="flex flex-col gap-3 rounded-xl border border-stone-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+                              <p className="text-sm font-bold leading-6 text-slate-800">{tr(item.ar, item.en)}</p>
+                              <div className="grid flex-none grid-cols-2 gap-2 sm:w-56">
+                                <button
+                                  type="button"
+                                  onClick={() => { touch(`look:${item.key}`); setLookAnswers(current => ({ ...current, [item.key]: true })) }}
+                                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-bold transition ${
+                                    lookAnswers[item.key] === true
+                                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                                      : 'border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50'
+                                  }`}
+                                >
+                                  <CheckCircle2 className="h-4 w-4" /> {tr('نعم', 'Yes')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => { touch(`look:${item.key}`); setLookAnswers(current => ({ ...current, [item.key]: false })) }}
+                                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-bold transition ${
+                                    lookAnswers[item.key] === false
+                                      ? 'border-red-600 bg-red-600 text-white'
+                                      : 'border-red-200 bg-white text-red-700 hover:bg-red-50'
+                                  }`}
+                                >
+                                  <XCircle className="h-4 w-4" /> {tr('لا', 'No')}
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
                     <div className="mt-5 rounded-2xl border border-[#ddbf85]/60 bg-[#fffaf0] p-5">
                       <h3 className="text-center text-lg font-black leading-7 text-slate-900">
                         {copy.designQuestion.replace('{stage}', stageNoun)}
@@ -1110,7 +1616,7 @@ export default function OrderQualityReviewModal({
                       <div className="mt-4 grid gap-3 sm:grid-cols-2">
                         <button
                           type="button"
-                          onClick={() => setDesignMatches(true)}
+                          onClick={() => { trackerRef.current?.touchField('design'); setDesignMatches(true) }}
                           className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 font-bold transition ${
                             designMatches === true
                               ? 'border-emerald-600 bg-emerald-600 text-white'
@@ -1121,7 +1627,7 @@ export default function OrderQualityReviewModal({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDesignMatches(false)}
+                          onClick={() => { trackerRef.current?.touchField('design'); setDesignMatches(false) }}
                           className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3.5 font-bold transition ${
                             designMatches === false
                               ? 'border-red-600 bg-red-600 text-white'
@@ -1132,13 +1638,19 @@ export default function OrderQualityReviewModal({
                         </button>
                       </div>
                     </div>
+                    )}
 
                     <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
                       <button type="button" onClick={() => setStep('measurements')} className="flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-slate-600 transition hover:bg-stone-100">
                         <PreviousIcon className="h-4 w-4" /> {copy.previous}
                       </button>
                       <div className="flex flex-wrap items-center justify-end gap-3">
-                        {hasPreviousAlterations && !alterationsAnswered ? (
+                        {isQuick && !designStepAnswered ? (
+                          <p className="text-xs font-medium text-amber-700">
+                            {tr('أجب عن كل البنود قبل المتابعة', 'Answer every item before continuing')}
+                          </p>
+                        ) : null}
+                        {!isQuick && hasPreviousAlterations && !alterationsAnswered ? (
                           <p className="text-xs font-medium text-amber-700">{copy.answerAlterations}</p>
                         ) : null}
                         {/* أي إجابة سلبية تنقل إلى خطوة تسجيل الخطأ بدل الإنهاء مباشرة. */}
@@ -1155,7 +1667,7 @@ export default function OrderQualityReviewModal({
                           <button
                             type="button"
                             onClick={submitReview}
-                            disabled={designMatches !== true || !alterationsAnswered || isSaving}
+                            disabled={!designStepAnswered || needsFailureDetails || isSaving}
                             className="flex items-center gap-2 rounded-xl bg-[#6f2034] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#541827] disabled:cursor-not-allowed disabled:bg-stone-300"
                           >
                             {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <ClipboardCheck className="h-4 w-4" />}
@@ -1189,13 +1701,33 @@ export default function OrderQualityReviewModal({
                                 {copy.failureAlterations}
                               </span>
                             ) : null}
+                            {isQuick && quickWrongNumber ? (
+                              <span className="rounded-full bg-red-100 px-3 py-1 text-[11px] font-bold text-red-800">
+                                {tr('رقم خارج المقاس', 'A number is off the measurement')}
+                              </span>
+                            ) : null}
+                            {isQuick && quickIntendedNumber ? (
+                              <span className="rounded-full bg-amber-100 px-3 py-1 text-[11px] font-bold text-amber-900">
+                                {tr('رقم مختلف مقصود: اذكر السبب', 'Intended difference: say why')}
+                              </span>
+                            ) : null}
+                            {isQuick && quickAlterationNotDone ? (
+                              <span className="rounded-full bg-amber-100 px-3 py-1 text-[11px] font-bold text-amber-900">
+                                {tr('تعديل لم يتم', 'An alteration was not done')}
+                              </span>
+                            ) : null}
+                            {isQuick && quickLookFailed ? (
+                              <span className="rounded-full bg-red-100 px-3 py-1 text-[11px] font-bold text-red-800">
+                                {tr('بند نظرة غير مطابق', 'A look item does not match')}
+                              </span>
+                            ) : null}
                           </div>
                         </div>
                       </div>
 
                       <textarea
                         value={discrepancyText}
-                        onChange={event => setDiscrepancyText(event.target.value)}
+                        onChange={event => { trackerRef.current?.touchField('discrepancy'); setDiscrepancyText(event.target.value) }}
                         rows={4}
                         placeholder={copy.discrepancyPlaceholder}
                         className="w-full resize-y rounded-2xl border border-stone-300 bg-stone-50 px-4 py-3 text-sm leading-6 text-slate-800 outline-none transition focus:border-[#8c3048] focus:bg-white focus:ring-4 focus:ring-rose-100"
@@ -1269,7 +1801,11 @@ export default function OrderQualityReviewModal({
                         {latestReview.status === 'passed' ? copy.passed : copy.failed}
                       </h3>
                       <p className={`mt-1 text-sm leading-6 ${latestReview.status === 'passed' ? 'text-emerald-800' : 'text-red-800'}`}>
-                        {latestReview.status === 'passed' ? copy.passedHelp : copy.failedHelp}
+                        {latestReview.test_version === 2
+                          ? (latestReview.status === 'passed'
+                            ? tr('الأرقام والبنود مطابقة. تم تحديث مرحلة الجاهزية.', 'The numbers and items match. The readiness stage was updated.')
+                            : tr('يوجد رقم أو بند غير مطابق. الفستان يرجع للخياط، ثم يُعاد الاختبار بعد التصحيح.', 'A number or item does not match. The dress goes back to the tailor, then the test is repeated after the fix.'))
+                          : latestReview.status === 'passed' ? copy.passedHelp : copy.failedHelp}
                       </p>
                     </div>
                   </div>
@@ -1282,7 +1818,24 @@ export default function OrderQualityReviewModal({
                       <span className="rounded-full bg-stone-100 px-3 py-1 text-xs font-bold text-stone-600">{copy.attempt} {latestReview.attempt_number}</span>
                     </div>
                     <div className="grid gap-2 sm:grid-cols-2">
-                      {latestReview.measurement_checks.map(check => (
+                      {latestReview.measured_values?.length ? latestReview.measured_values.map(value => {
+                        const labels = latestReview.measurement_checks.find(check => check.key === value.key)
+                        const accepted = value.within || value.intended
+                        return (
+                          <div key={value.key} className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${value.within ? 'border-emerald-100 bg-emerald-50/60' : value.intended ? 'border-amber-200 bg-amber-50/70' : 'border-red-100 bg-red-50/70'}`}>
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-bold text-slate-800">
+                                {labels ? tr(labels.label_ar, labels.label_en) : value.key}
+                              </p>
+                              <p className="text-xs leading-5 text-slate-500">
+                                {tr('مقاس الطلب', 'Order measurement')} {value.expected} · {tr('المقاس الفعلي', 'Measured')} <b className="text-slate-800">{value.measured}</b>
+                                {value.intended ? ` · ${tr('مقصود', 'Intended')}` : ''}
+                              </p>
+                            </div>
+                            {accepted ? <Check className="h-5 w-5 flex-none text-emerald-700" /> : <X className="h-5 w-5 flex-none text-red-700" />}
+                          </div>
+                        )
+                      }) : latestReview.measurement_checks.map(check => (
                         <div key={check.key} className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${check.matched ? 'border-emerald-100 bg-emerald-50/60' : 'border-red-100 bg-red-50/70'}`}>
                           <div className="min-w-0">
                             <p className="truncate text-sm font-bold text-slate-800">{isArabic ? check.label_ar : check.label_en}</p>
@@ -1295,6 +1848,19 @@ export default function OrderQualityReviewModal({
                   </section>
 
                   <section className="space-y-4 rounded-2xl border border-stone-200 bg-white p-5">
+                    {latestReview.checklist_results?.length ? (
+                      <div>
+                        <p className="text-xs font-bold text-stone-500">{tr('نظرة على الفستان', 'Look at the dress')}</p>
+                        <ul className="mt-2 space-y-1.5">
+                          {latestReview.checklist_results.map(item => (
+                            <li key={item.key} className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs font-bold leading-5 ${item.ok ? 'border-emerald-100 bg-emerald-50/60 text-emerald-900' : 'border-red-100 bg-red-50/70 text-red-900'}`}>
+                              {item.ok ? <CheckCircle2 className="mt-0.5 h-4 w-4 flex-none" /> : <XCircle className="mt-0.5 h-4 w-4 flex-none" />}
+                              <span>{tr(item.label_ar || item.key, item.label_en || item.key)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : (
                     <div>
                       <p className="text-xs font-bold text-stone-500">{copy.designResult}</p>
                       <p className={`mt-1 flex items-center gap-2 font-black ${latestReview.design_matches ? 'text-emerald-700' : 'text-red-700'}`}>
@@ -1302,6 +1868,7 @@ export default function OrderQualityReviewModal({
                         {latestReview.design_matches ? copy.yes : copy.no}
                       </p>
                     </div>
+                    )}
                     {latestReview.reviewed_alterations.length > 0 ? (
                       <div>
                         <p className="text-xs font-bold text-stone-500">{copy.alterationsResult}</p>
@@ -1312,7 +1879,15 @@ export default function OrderQualityReviewModal({
                         <ul className="mt-2 space-y-1.5">
                           {latestReview.reviewed_alterations.map(reviewedAlteration => (
                             <li key={reviewedAlteration.id} className="rounded-xl border border-amber-100 bg-amber-50/70 px-3 py-2">
-                              <p className="text-[10px] font-bold text-amber-700">{reviewedAlteration.alteration_number}</p>
+                              <p className="flex items-center justify-between gap-2 text-[10px] font-bold text-amber-700">
+                                <span>{reviewedAlteration.alteration_number}</span>
+                                {typeof reviewedAlteration.done === 'boolean' ? (
+                                  <span className={`flex items-center gap-1 ${reviewedAlteration.done ? 'text-emerald-700' : 'text-red-700'}`}>
+                                    {reviewedAlteration.done ? <Check className="h-3.5 w-3.5" /> : <X className="h-3.5 w-3.5" />}
+                                    {reviewedAlteration.done ? tr('تم', 'Done') : tr('لم يتم', 'Not done')}
+                                  </span>
+                                ) : null}
+                              </p>
                               <p className="whitespace-pre-wrap text-xs leading-5 text-slate-700">
                                 {reviewedAlteration.text || copy.alterationTextMissing}
                               </p>
@@ -1348,7 +1923,7 @@ export default function OrderQualityReviewModal({
                 </div>
 
                 <div className="mt-6 flex justify-end gap-3">
-                  {latestReview.status === 'failed' || hasAlterationNewerThanReview ? (
+                  {canTest && (latestReview.status === 'failed' || hasAlterationNewerThanReview) ? (
                     <button type="button" onClick={resetTest} className="flex items-center gap-2 rounded-xl bg-red-700 px-5 py-3 text-sm font-bold text-white transition hover:bg-red-800">
                       <RotateCcw className="h-4 w-4" /> {copy.retest}
                     </button>
@@ -1366,7 +1941,11 @@ export default function OrderQualityReviewModal({
                   <CheckCircle2 className="h-12 w-12" />
                 </motion.div>
                 <h3 className="mt-7 text-3xl font-black text-slate-900">{copy.passed}</h3>
-                <p className="mt-3 max-w-xl text-sm leading-7 text-slate-600">{copy.passedHelp}</p>
+                <p className="mt-3 max-w-xl text-sm leading-7 text-slate-600">
+                  {latestReview.test_version === 2
+                    ? tr('الأرقام والبنود مطابقة. تم تحديث مرحلة الجاهزية.', 'The numbers and items match. The readiness stage was updated.')
+                    : copy.passedHelp}
+                </p>
 
                 <div className="mt-8 w-full max-w-xl rounded-3xl border border-[#ddbf85]/70 bg-[#fffaf0] p-6">
                   <MessageCircle className="mx-auto h-8 w-8 text-[#6f2034]" />

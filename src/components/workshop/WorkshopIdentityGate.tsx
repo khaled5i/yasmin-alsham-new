@@ -16,10 +16,12 @@ import {
   endWorkshopIdentitySwitch,
   fetchDeviceStatus,
   readIdentity,
+  readMemberLanguage,
   readStoredDevice,
   reportWorkshopLock,
   requestIdentitySwitch,
   writeIdentity,
+  writeMemberLanguage,
   writeStoredDevice,
   type StoredWorkshopDevice,
   type WorkshopLockReason,
@@ -67,7 +69,9 @@ const CARD_COLORS = [
 interface CurrentIdentity { id: string; name: string }
 
 export default function WorkshopIdentityGate({ children }: { children: React.ReactNode }) {
-  const { tr, language } = useTranslation()
+  const { tr, language, changeLanguage } = useTranslation()
+  const languageRef = useRef(language)
+  languageRef.current = language
 
   const [device, setDevice] = useState<StoredWorkshopDevice | null>(null)
   const [locked, setLocked] = useState(false)
@@ -104,6 +108,8 @@ export default function WorkshopIdentityGate({ children }: { children: React.Rea
   const lock = useCallback((reason: WorkshopLockReason, awaySeconds?: number) => {
     const stored = deviceRef.current
     if (!stored || lockedRef.current) return
+    // اللغة التي كان يستعملها من يغادر الآن تبقى له عند رجوعه
+    if (currentRef.current) writeMemberLanguage(currentRef.current.id, languageRef.current)
     lockedRef.current = true
     lockReasonRef.current = reason
     clearIdentity()
@@ -211,6 +217,17 @@ export default function WorkshopIdentityGate({ children }: { children: React.Rea
       window.removeEventListener(WORKSHOP_LOCK_EVENT, onLockRequest)
     }
   }, [applyDevice, lock, releaseDevice])
+
+  // ── تغيير اللغة أثناء العمل يُحفظ لصاحبه فوراً ───────────────────────────────
+  useEffect(() => {
+    const onLanguageChange = (event: Event) => {
+      const who = currentRef.current
+      if (!deviceRef.current || !who || lockedRef.current) return
+      writeMemberLanguage(who.id, (event as CustomEvent).detail)
+    }
+    window.addEventListener('dashboard-language-change', onLanguageChange)
+    return () => window.removeEventListener('dashboard-language-change', onLanguageChange)
+  }, [])
 
   // ── الخمول والخلفية ──────────────────────────────────────────────────────────
   const idleMinutes = device?.idleMinutes ?? 0
@@ -369,6 +386,9 @@ export default function WorkshopIdentityGate({ children }: { children: React.Rea
       lastPersistRef.current = Date.now()
       writeIdentity({ userId: identity.id, name: identity.name, lastActiveAt: Date.now() })
       lockedRef.current = false
+      // لكل واحد لغته على هذا التابلت: آخر لغة استعملها ترجع له
+      const savedLanguage = readMemberLanguage(member.id)
+      if (savedLanguage && savedLanguage !== languageRef.current) changeLanguage(savedLanguage)
       setPinFor(null)
       setPin('')
       if (needSession || needRemount) setEpoch(value => value + 1)

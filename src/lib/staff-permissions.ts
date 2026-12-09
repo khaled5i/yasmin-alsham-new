@@ -74,6 +74,12 @@ export type StaffPermissionKey =
   | 'workers.attendance'
   | 'workers.quality_report'
   | 'workers.manage'
+  // اختبارات الجودة (كل مرحلة لها صاحبها)
+  | 'quality.test_first_proof'
+  | 'quality.test_second_proof'
+  | 'quality.test_final_dress'
+  | 'quality.test_post_delivery'
+  | 'quality.monitor'
   // التقارير
   | 'reports.view'
   | 'reports.whatsapp'
@@ -202,6 +208,18 @@ export const STAFF_PERMISSION_SECTIONS: StaffPermissionSection[] = [
       { key: 'workers.attendance', label: 'الحضور والانصراف', defaultFor: ['workshop_manager'] },
       { key: 'workers.quality_report', label: 'تقييم الجودة في متابعة العمال' },
       { key: 'workers.manage', label: 'إدارة العمال ومنح الصلاحيات', ownerOnly: true },
+    ],
+  },
+  {
+    id: 'quality',
+    title: 'اختبارات الجودة',
+    description: 'من يُجري اختبار كل مرحلة. القاعدة ترفض حفظ الاختبار ممن لا يملك مرحلته',
+    permissions: [
+      { key: 'quality.test_first_proof', label: 'اختبار البروفا الأولى', defaultFor: ['workshop_manager'] },
+      { key: 'quality.test_second_proof', label: 'اختبار البروفا الثانية', defaultFor: ['workshop_manager'] },
+      { key: 'quality.test_final_dress', label: 'اختبار الفستان النهائي', defaultFor: ['workshop_manager'] },
+      { key: 'quality.test_post_delivery', label: 'اختبار تعديلات ما بعد التسليم', defaultFor: ['workshop_manager'] },
+      { key: 'quality.monitor', label: 'صفحة مراقبة الجودة', description: 'من اختبر، كم أخذ الاختبار، وما لم يُختبر بعد', ownerOnly: true },
     ],
   },
   {

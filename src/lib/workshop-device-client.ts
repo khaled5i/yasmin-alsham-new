@@ -119,6 +119,40 @@ export function clearIdentity(): void {
   } catch { /* ignore */ }
 }
 
+// ── لغة كل شخص على هذا الجهاز ────────────────────────────────────────────────
+// لغة لوحة التحكم محفوظة للجهاز كله (dashboard-language). على التابلت المشترك نحفظ هنا آخر لغة
+// استعملها كل واحد، ونرجّعها له عند اختيار اسمه.
+const MEMBER_LANGUAGES_KEY = 'yasmin-workshop-languages-v1'
+export type WorkshopLanguage = 'ar' | 'en' | 'hi'
+
+function isWorkshopLanguage(value: unknown): value is WorkshopLanguage {
+  return value === 'ar' || value === 'en' || value === 'hi'
+}
+
+function readMemberLanguages(): Record<string, WorkshopLanguage> {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(MEMBER_LANGUAGES_KEY) || '{}')
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+export function readMemberLanguage(userId: string): WorkshopLanguage | null {
+  const value = readMemberLanguages()[userId]
+  return isWorkshopLanguage(value) ? value : null
+}
+
+export function writeMemberLanguage(userId: string, language: unknown): void {
+  if (!isWorkshopLanguage(language)) return
+  try {
+    const all = readMemberLanguages()
+    if (all[userId] === language) return
+    all[userId] = language
+    window.localStorage.setItem(MEMBER_LANGUAGES_KEY, JSON.stringify(all))
+  } catch { /* ignore */ }
+}
+
 // ── التبديل الجاري ───────────────────────────────────────────────────────────
 // أثناء التبديل يخرج الحساب السابق من هذا الجهاز (SIGNED_OUT) قبل دخول التالي. AuthProvider
 // يحوّل عادةً إلى /login عند هذا الحدث؛ هذه العلامة تخبره أن الخروج مقصود.

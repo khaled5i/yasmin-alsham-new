@@ -64,6 +64,7 @@ import {
 } from 'lucide-react'
 import PrintOrderModal from '@/components/PrintOrderModal'
 import OrderQualityReviewModal from '@/components/OrderQualityReviewModal'
+import QualityAlertsStrip from '@/components/quality/QualityAlertsStrip'
 import RemainingPaymentWarningModal, { type RemainingPaymentDetails } from '@/components/RemainingPaymentWarningModal'
 import {
   autoSendOnDelivery,
@@ -76,6 +77,15 @@ import type { MeasurementSaveMetadata } from '@/types/measurements'
 import OrderProgressMini from '@/components/order-progress/OrderProgressMini'
 import { OrderPaymentStrip, OrderPrepRing, prepTone } from '@/components/order-card/order-card-parts'
 import type { OrderQualityReview, OrderQualityReviewStage, OrderQualityReviewStatus } from '@/types/order-quality-review'
+import type { StaffPermissionKey } from '@/lib/staff-permissions'
+
+/** صلاحية إجراء اختبار كل مرحلة — نفس المفاتيح التي يفحصها trigger القاعدة عند الحفظ. */
+const QUALITY_TEST_PERMISSION: Record<OrderQualityReviewStage, StaffPermissionKey> = {
+  first_proof: 'quality.test_first_proof',
+  second_proof: 'quality.test_second_proof',
+  final_dress: 'quality.test_final_dress',
+  post_delivery: 'quality.test_post_delivery',
+}
 
 const PAGE_SIZE = 50
 
@@ -297,6 +307,8 @@ function OrdersPageInner() {
     order: Order
     stage: OrderQualityReviewStage
   } | null>(null)
+  // يتغيّر بعد حفظ أي اختبار ⇒ شريط «اختبارات تنتظرك» يعيد التحميل
+  const [qualityAlertsRefresh, setQualityAlertsRefresh] = useState(0)
 
   // إغلاق قائمة تغيير الحالة عند النقر خارجها
   useEffect(() => {
@@ -596,11 +608,35 @@ function OrdersPageInner() {
     }
   }
 
+  // كل مرحلة اختبار لها صاحبها (صلاحيات «اختبارات الجودة»). من ليست مرحلته يرى نتيجة آخر
+  // اختبار فقط؛ وإن لم يُجرَ اختبار بعد فلا تُفتح النافذة.
   const handleOpenQualityReview = (order: Order, stage: OrderQualityReviewStage) => {
+    if (!can(QUALITY_TEST_PERMISSION[stage]) && getQualityReviewStatus(order, stage) === 'pending') {
+      toast.error(tr('هذا الاختبار مو من مسؤوليتك', 'This test is not assigned to you'), { icon: '🔒' })
+      return
+    }
     setQualityReviewTarget({ order, stage })
   }
 
+  // من شريط «اختبارات تنتظرك»: الطلب قد لا يكون في القائمة (الفستان المنتهي يخرج منها)، فيُجلب.
+  const handleStartQualityTestFromAlert = async (orderId: string, stage: OrderQualityReviewStage) => {
+    if (!can(QUALITY_TEST_PERMISSION[stage])) return
+    const listed = orders.find(candidate => candidate.id === orderId)
+      ?? searchResults?.find(candidate => candidate.id === orderId)
+    if (listed) {
+      setQualityReviewTarget({ order: listed, stage })
+      return
+    }
+    const result = await orderService.getById(orderId)
+    if (!result.data) {
+      toast.error(tr('تعذّر فتح الطلب', 'Could not open the order'))
+      return
+    }
+    setQualityReviewTarget({ order: result.data, stage })
+  }
+
   const handleQualityReviewSaved = (review: OrderQualityReview) => {
+    setQualityAlertsRefresh(value => value + 1)
     const patch = review.stage === 'first_proof'
       ? { first_proof_review_status: review.status, first_proof_reviewed_at: review.created_at }
       : review.stage === 'second_proof'
@@ -1442,6 +1478,15 @@ function OrdersPageInner() {
         {/* تفعيل تنبيهات الجوال للخياط (يختفي حين تكون مفعّلة) */}
         {isTailorView && <WorkerPushBanner language={language} compact />}
 
+        {/* اختبارات تنتظر صاحب المرحلة (مدير الورشة): مرتبة بالأهم مع «اختبر الآن» */}
+        {isWorkerView && Object.values(QUALITY_TEST_PERMISSION).some(key => can(key)) && (
+          <QualityAlertsStrip
+            onStartTest={handleStartQualityTestFromAlert}
+            refreshKey={qualityAlertsRefresh}
+            className="mb-6"
+          />
+        )}
+
         {/* قائمة الطلبات */}
         <motion.div
           initial={{ opacity: 0, y: 30 }}
@@ -1505,6 +1550,8 @@ function OrdersPageInner() {
                           : []),
                       ]).map(reviewButton => {
                         const reviewStatus = getQualityReviewStatus(order, reviewButton.stage)
+                        // مرحلة ليست من مسؤولية الداخل الآن: تبقى ظاهرة كحالة، باهتة وبلا بدء.
+                        const notMine = !can(QUALITY_TEST_PERMISSION[reviewButton.stage])
                         const statusLabel = reviewStatus === 'passed'
                           ? (tr('ناجح', 'Passed'))
                           : reviewStatus === 'failed'
@@ -1520,8 +1567,10 @@ function OrdersPageInner() {
                                 ? 'border-emerald-600 bg-emerald-600 text-white focus:ring-emerald-200'
                                 : reviewStatus === 'failed'
                                   ? 'border-red-600 bg-red-600 text-white focus:ring-red-200'
-                                  : 'border-stone-300 bg-stone-50 text-stone-700 hover:border-[#7f263b] hover:text-[#7f263b] focus:ring-rose-100'
-                            }`}
+                                  : notMine
+                                    ? 'border-dashed border-stone-200 bg-stone-50 text-stone-300 focus:ring-stone-100'
+                                    : 'border-stone-300 bg-stone-50 text-stone-700 hover:border-[#7f263b] hover:text-[#7f263b] focus:ring-rose-100'
+                            } ${notMine && reviewStatus !== 'pending' ? 'opacity-60' : ''}`}
                             aria-label={`${isArabic ? reviewButton.ar : reviewButton.en}: ${statusLabel}`}
                             title={`${isArabic ? reviewButton.ar : reviewButton.en} — ${statusLabel}`}
                           >
@@ -2070,6 +2119,7 @@ function OrdersPageInner() {
           onClose={() => setQualityReviewTarget(null)}
           onReviewSaved={handleQualityReviewSaved}
           onReadyWhatsAppSent={handleReadyWhatsAppSent}
+          canTest={qualityReviewTarget ? can(QUALITY_TEST_PERMISSION[qualityReviewTarget.stage]) : true}
         />
 
         < OrderModal

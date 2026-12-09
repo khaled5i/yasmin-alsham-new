@@ -774,6 +774,16 @@ function DashboardContent() {
                   </Link>
                   )}
 
+                  {can('quality.monitor') && (
+                  <Link
+                    href="/dashboard/quality-monitor"
+                    className="p-4 bg-gradient-to-r from-emerald-50 to-teal-100 rounded-lg border border-teal-200 hover:shadow-md transition-all duration-300 text-center block"
+                  >
+                    <ShieldCheck className="w-6 h-6 text-teal-700 mx-auto mb-2" />
+                    <span className="text-sm font-medium text-teal-900">مراقبة الجودة</span>
+                  </Link>
+                  )}
+
                   {can('assistant.agents') && (
                   <Link
                     href="/dashboard/agents/"
@@ -1026,6 +1036,16 @@ function DashboardContent() {
                   >
                     <Users className="w-6 h-6 text-teal-600 mx-auto mb-2" />
                     <span className="text-sm font-medium text-teal-800">متابعة العمال</span>
+                  </Link>
+                  )}
+
+                  {can('quality.monitor') && (
+                  <Link
+                    href="/dashboard/quality-monitor"
+                    className="p-4 bg-gradient-to-r from-emerald-50 to-teal-100 rounded-lg border border-teal-200 hover:shadow-md transition-all duration-300 text-center block"
+                  >
+                    <ShieldCheck className="w-6 h-6 text-teal-700 mx-auto mb-2" />
+                    <span className="text-sm font-medium text-teal-900">مراقبة الجودة</span>
                   </Link>
                   )}
 

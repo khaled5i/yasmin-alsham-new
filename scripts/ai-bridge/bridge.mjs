@@ -22,6 +22,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createDailyReporter } from './daily-report.mjs'
 import { createAssistantChat } from './assistant-chat.mjs'
+import { createAgentsRunner, fileStore, loadAgentsLib } from './agents-runner.mjs'
 
 const BRIDGE_VERSION = '1.0.0'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -57,6 +58,12 @@ const WATCHED_FILES = [
   path.join(ROOT, 'src', 'lib', 'assistant', 'tools.ts'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'screen.ts'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'calls.ts'),
+  // نظام الوكلاء: المشغّل، خادم أدواته، والتعليمات والاستعلامات.
+  path.join(HERE, 'agents-runner.mjs'),
+  path.join(HERE, 'agents-mcp.mjs'),
+  ...['types.ts', 'facts.ts', 'prompts.ts', 'tools.ts', 'specialists/index.ts', 'specialists/reception.ts', 'specialists/first-proof.ts', 'specialists/second-proof.ts',
+    'specialists/final-dress.ts', 'specialists/alterations.ts', 'specialists/workers.ts', 'specialists/finance.ts', 'specialists/system.ts']
+    .map(file => path.join(ROOT, 'src', 'lib', 'agents', file)),
 ]
 const CODE_CHECK_MS = 30_000
 const codeStamp = () => WATCHED_FILES.map(file => { try { return fs.statSync(file).mtimeMs } catch { return 0 } }).join(':')
@@ -344,9 +351,11 @@ function agentTrace(events) {
   return trace
 }
 
-const agentArgs = ({ system, mcpConfigFile, allowedTools }) => [
+// model و maxTurns و effort: لنظام الوكلاء (كل وكيل بموديله ومستوى تفكيره). المحادثة العادية لا تمررها.
+const agentArgs = ({ system, mcpConfigFile, allowedTools, model, maxTurns, effort }) => [
   '-p',
-  '--model', ENV.AI_BRIDGE_CLAUDE_MODEL || 'opus',
+  '--model', model || ENV.AI_BRIDGE_CLAUDE_MODEL || 'opus',
+  ...(effort ? ['--effort', effort] : []),
   '--system-prompt', system,
   '--tools', '',
   '--mcp-config', mcpConfigFile,
@@ -357,7 +366,7 @@ const agentArgs = ({ system, mcpConfigFile, allowedTools }) => [
   // نص الرد كلمة بكلمة (stream_event) ليظهر للمدير وهو يُكتب؛ لا يغيّر ما يراه Opus.
   '--include-partial-messages',
   '--verbose',
-  '--max-turns', '30',
+  '--max-turns', String(maxTurns || 30),
   '--no-session-persistence',
 ]
 
@@ -396,14 +405,32 @@ function partialTextReader(onText) {
   }
 }
 
-async function agentViaClaude({ system, text, mcpConfigFile, allowedTools, cwd, timeoutMs = PROMPT_TIMEOUT_MS, signal, warm, onText }) {
+/** استهلاك رد Claude Code (للوحة الوكلاء): التوكن من modelUsage (تراكمي لكل الأدوار)، والتكلفة كما لو كانت عبر API. */
+function claudeUsage(final) {
+  if (!final) return null
+  const num = value => (Number.isFinite(Number(value)) ? Number(value) : 0)
+  const perModel = Object.values(final.modelUsage || {})
+  const sum = key => perModel.reduce((total, item) => total + num(item?.[key]), 0)
+  const usage = final.usage || {}
+  return {
+    input: perModel.length ? sum('inputTokens') : num(usage.input_tokens),
+    output: perModel.length ? sum('outputTokens') : num(usage.output_tokens),
+    cache_read: perModel.length ? sum('cacheReadInputTokens') : num(usage.cache_read_input_tokens),
+    cache_write: perModel.length ? sum('cacheCreationInputTokens') : num(usage.cache_creation_input_tokens),
+    cost_usd: num(final.total_cost_usd),
+    turns: num(final.num_turns),
+    models: Object.keys(final.modelUsage || {}),
+  }
+}
+
+async function agentViaClaude({ system, text, mcpConfigFile, allowedTools, cwd, timeoutMs = PROMPT_TIMEOUT_MS, signal, warm, onText, model, maxTurns, effort }) {
   if (!engines.claude) { discardAgent(warm); throw new Error('Opus غير متاح على هذا الكمبيوتر الآن') }
   const message = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })
   const key = JSON.stringify([engines.claude, system, mcpConfigFile, allowedTools])
   // النسخة المسخّنة تُستعمل فقط إن كانت حيّة وبنفس الإعدادات بالضبط؛ وإلا تشغيل عادي.
-  const ready = warm && warm.warmKey === key && processAlive(warm) ? warm : null
+  const ready = warm && !model && !maxTurns && !effort && warm.warmKey === key && processAlive(warm) ? warm : null
   if (warm && !ready) discardAgent(warm)
-  const proc = ready ?? startClaude(engines.claude, agentArgs({ system, mcpConfigFile, allowedTools }), { cwd: cwd ?? WORK_DIR })
+  const proc = ready ?? startClaude(engines.claude, agentArgs({ system, mcpConfigFile, allowedTools, model, maxTurns, effort }), { cwd: cwd ?? WORK_DIR })
   const result = await finishProcess(proc, { input: `${message}\n`, timeoutMs, signal, onStdout: onText ? partialTextReader(onText) : undefined })
   if (result.aborted) throw new Error('claude: stopped')
   if (result.timedOut) throw new Error('claude: timed out')
@@ -414,7 +441,7 @@ async function agentViaClaude({ system, text, mcpConfigFile, allowedTools, cwd, 
   const init = events.find(event => event.type === 'system' && event.subtype === 'init')
   const toolCalls = events.filter(event => event.type === 'assistant')
     .flatMap(event => event.message?.content ?? []).filter(block => block.type === 'tool_use')
-  return { text: reply, model: init?.model || Object.keys(final.modelUsage || {})[0] || null, toolCalls: toolCalls.length, tools: init?.tools ?? [], calls: toolCalls, trace: agentTrace(events).filter(step => !step.say || !reply.startsWith(step.say.slice(0, 200))) }
+  return { text: reply, model: init?.model || Object.keys(final.modelUsage || {})[0] || null, toolCalls: toolCalls.length, tools: init?.tools ?? [], calls: toolCalls, trace: agentTrace(events).filter(step => !step.say || !reply.startsWith(step.say.slice(0, 200))), usage: claudeUsage(final) }
 }
 
 /** Codex يقرأ النتيجة النهائية من أحداث --json: آخر رسالة للوكيل، ومعرّف المحادثة. */
@@ -426,6 +453,196 @@ function readCodexEvents(stdout) {
     .map(event => event.message || event.error?.message || JSON.stringify(event)).join(' | ')
   return { threadId, lastMessage: messages.pop() ?? '', errors }
 }
+
+// ---------------------------------------------------------------- وكلاء بمحركات غير Claude (نظام الوكلاء)
+// نفس خادم الأدوات (agents-mcp.mjs) ونفس التعليمات؛ التعليمات تُرسل في أول الرسالة لأن هذه البرامج لا تقبل
+// «تعليمات نظام» منفصلة. لا أدوات تكتب أو تشغّل أوامر: Codex بلا shell وفي وضع قراءة فقط، وGemini يُرفض له
+// كل طلب إذن إلا أدوات خادم yasmin.
+
+const agentPrompt = (system, text) => `<instructions>\n${system}\n</instructions>\n\n${text}`
+const traceText = (value, max) => {
+  const full = typeof value === 'string' ? value : JSON.stringify(value ?? '')
+  return full.length > max ? `${full.slice(0, max)}… (${full.length} حرف)` : full
+}
+const mcpResultText = result => {
+  if (typeof result === 'string') return result
+  const content = result?.content ?? result?.Content
+  if (Array.isArray(content)) return content.map(part => part?.text ?? '').join(' ')
+  return JSON.stringify(result ?? '')
+}
+
+/** Codex (اشتراك ChatGPT) كوكيل: exec بلا shell ولا تطبيقات، وخادم yasmin وحده، والأدوات تُقبل بلا سؤال. */
+async function agentViaCodex({ system, text, mcpServer, cwd, timeoutMs = PROMPT_TIMEOUT_MS, model, effort }) {
+  if (!engines.codex) throw new Error('Codex غير متاح على هذا الكمبيوتر (غير مثبت أو غير مسجّل بحساب ChatGPT)')
+  const toml = value => JSON.stringify(value)
+  const reasoning = effort === 'max' ? 'xhigh' : effort || 'high'
+  const args = [
+    'exec', '--skip-git-repo-check', '--ephemeral', '--json', '-s', 'read-only', '-m', model,
+    '-c', `model_reasoning_effort=${toml(reasoning)}`, '-c', 'approval_policy="never"',
+    ...['shell_tool', 'unified_exec', 'apps', 'plugins', 'browser_use', 'computer_use', 'image_generation', 'multi_agent', 'view_image'].flatMap(name => ['--disable', name]),
+    '-c', `mcp_servers.yasmin.command=${toml(mcpServer.command)}`,
+    '-c', `mcp_servers.yasmin.args=${toml(mcpServer.args)}`,
+    '-c', `mcp_servers.yasmin.env={${Object.entries(mcpServer.env).map(([name, value]) => `${name}=${toml(value)}`).join(',')}}`,
+    '-c', 'mcp_servers.yasmin.default_tools_approval_mode="approve"',
+    '-',
+  ]
+  const result = await run(engines.codex, args, { input: agentPrompt(system, text), cwd: cwd ?? WORK_DIR, timeoutMs })
+  if (result.timedOut) throw new Error('codex: timed out')
+  const events = jsonLines(result.stdout)
+  const { lastMessage, errors } = readCodexEvents(result.stdout)
+  const trace = []
+  let toolCalls = 0
+  for (const event of events) {
+    if (event.type !== 'item.completed') continue
+    const item = event.item ?? {}
+    if (item.type === 'agent_message' && item.text?.trim()) trace.push({ say: item.text.trim().slice(0, 1000) })
+    if (item.type === 'mcp_tool_call') {
+      toolCalls++
+      const failed = item.status === 'failed' || Boolean(item.error) || Boolean(item.result?.isError ?? item.result?.is_error)
+      trace.push({
+        tool: String(item.tool ?? item.name ?? ''),
+        input: traceText(item.arguments ?? item.input ?? {}, TRACE_INPUT_CHARS),
+        result: traceText(item.error?.message ?? mcpResultText(item.result), TRACE_RESULT_CHARS),
+        ...(failed ? { error: true } : {}),
+      })
+    } else if (item.type && !['agent_message', 'reasoning'].includes(item.type)) {
+      trace.push({ tool: `codex:${item.type}`, input: '', result: 'لم يُسمح', error: true })
+    }
+  }
+  const reply = String(lastMessage ?? '').trim()
+  if (!reply) throw new Error(`codex: ${(errors || result.stderr || `exit ${result.code}`).slice(0, 300)}`)
+  const usage = events.filter(event => event.type === 'turn.completed').map(event => event.usage ?? {}).reduce((sum, item) => ({
+    input: sum.input + (Number(item.input_tokens) || 0),
+    output: sum.output + (Number(item.output_tokens) || 0),
+    cache_read: sum.cache_read + (Number(item.cached_input_tokens) || 0),
+    cache_write: sum.cache_write + (Number(item.cache_write_input_tokens) || 0),
+    reasoning: sum.reasoning + (Number(item.reasoning_output_tokens) || 0),
+  }), { input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0 })
+  return { text: reply, model, toolCalls, trace: trace.filter(step => !step.say || !reply.startsWith(step.say.slice(0, 200))), usage: { ...usage, models: [model] } }
+}
+
+/**
+ * Gemini عبر Antigravity CLI (اشتراك Google) كوكيل: بروتوكول ACP على stdin/stdout (agy acp).
+ * مستوى التفكير = نسخة الموديل (gemini-4-hydrogen-low|medium|high|xhigh). لا --dangerously-skip-permissions:
+ * كل طلب إذن يُرد عليه هنا، ويُقبل فقط إن كان أداة من خادم yasmin.
+ */
+async function agentViaGemini({ system, text, mcpServer, cwd, timeoutMs = PROMPT_TIMEOUT_MS, model, effort }) {
+  if (!engines.gemini) throw new Error('Gemini (Antigravity CLI) غير مثبت على هذا الكمبيوتر')
+  const variant = effort === 'max' ? 'xhigh' : effort || 'high'
+  const wanted = /-(low|medium|high|xhigh)$/.test(model) ? model : `${model}-${variant}`
+  const proc = startProcess(engines.gemini, ['acp', '--disable-telemetry'], { cwd: cwd ?? WORK_DIR })
+  const waits = new Map()
+  let nextId = 0
+  let buffer = ''
+  let current = ''
+  let lastSaid = ''
+  const steps = new Map()
+  const order = []
+  const say = () => { if (current.trim()) { lastSaid = current.trim(); order.push({ say: lastSaid.slice(0, 1000) }) } current = '' }
+  const write = message => { try { proc.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`) } catch { /* انتهى */ } }
+  const send = (method, params) => new Promise((resolve, reject) => {
+    const id = ++nextId
+    waits.set(id, { resolve, reject })
+    write({ id, method, params })
+  })
+  const isYasmin = call => {
+    const raw = call?.rawInput ?? call?.args ?? {}
+    return call?.name === 'call_mcp_tool' && String(raw.ServerName ?? '') === 'yasmin'
+  }
+  proc.listeners.add(chunk => {
+    buffer += chunk
+    let index
+    while ((index = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, index).trim()
+      buffer = buffer.slice(index + 1)
+      if (!line) continue
+      let message
+      try { message = JSON.parse(line) } catch { continue }
+      if (message.id !== undefined && !message.method && waits.has(message.id)) {
+        const wait = waits.get(message.id)
+        waits.delete(message.id)
+        if (message.error) wait.reject(new Error(`gemini: ${message.error.message ?? JSON.stringify(message.error)}`.slice(0, 400)))
+        else wait.resolve(message.result)
+        continue
+      }
+      if (message.method === 'session/request_permission') {
+        const allow = isYasmin(message.params?.toolCall)
+        const options = message.params?.options ?? []
+        const option = options.find(item => item.kind === (allow ? 'allow_once' : 'reject_once')) ?? options.find(item => /reject|deny/.test(item.kind ?? item.optionId)) ?? options[0]
+        write({ id: message.id, result: allow || option ? { outcome: { outcome: 'selected', optionId: option?.optionId } } : { outcome: { outcome: 'cancelled' } } })
+        continue
+      }
+      if (message.method && message.id !== undefined) { write({ id: message.id, error: { code: -32601, message: 'not supported' } }); continue }
+      if (message.method !== 'session/update') continue
+      const update = message.params?.update ?? {}
+      if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') current += update.content.text ?? ''
+      else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+        if (!steps.has(update.toolCallId)) { say(); const step = { id: update.toolCallId }; steps.set(update.toolCallId, step); order.push(step) }
+        const step = steps.get(update.toolCallId)
+        const raw = update.rawInput ?? update.args ?? step.raw
+        step.raw = raw
+        step.name = update.name ?? step.name
+        step.status = update.status ?? step.status
+        if (update.rawOutput !== undefined) step.output = update.rawOutput
+      }
+    }
+  })
+  const timer = setTimeout(() => killTree(proc.child), timeoutMs)
+  try {
+    await send('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } })
+    const session = await send('session/new', {
+      cwd: cwd ?? WORK_DIR,
+      mcpServers: [{ name: 'yasmin', command: mcpServer.command, args: mcpServer.args, env: Object.entries(mcpServer.env).map(([name, value]) => ({ name, value: String(value) })) }],
+    })
+    const sessionId = session?.sessionId
+    if (!sessionId) throw new Error('gemini: no session')
+    let usedModel = session?.models?.currentModelId ?? null
+    const available = (session?.models?.availableModels ?? []).map(item => item.modelId ?? item.id).filter(Boolean)
+    if (usedModel !== wanted) {
+      if (available.length && !available.includes(wanted)) throw new Error(`gemini: الموديل ${wanted} غير متاح (المتاح: ${available.join('، ')})`)
+      await send('session/set_model', { sessionId, modelId: wanted })
+      usedModel = wanted
+    }
+    const result = await send('session/prompt', { sessionId, prompt: [{ type: 'text', text: agentPrompt(system, text) }] })
+    say()
+    const reply = (current.trim() || lastSaid).trim()
+    const trace = order.map(step => {
+      if (step.say !== undefined) return step
+      const raw = step.raw ?? {}
+      const yasmin = step.name === 'call_mcp_tool' && raw.ServerName === 'yasmin'
+      return {
+        tool: yasmin ? String(raw.ToolName ?? '') : `gemini:${step.name ?? '?'}`,
+        input: traceText(yasmin ? raw.Arguments ?? {} : raw, TRACE_INPUT_CHARS),
+        // ما ليس من أدوات yasmin لا تُحفظ نتيجته (قد يكون قراءة ملف محلي).
+        result: yasmin ? traceText(mcpResultText(step.output), TRACE_RESULT_CHARS) : '',
+        ...(step.status === 'failed' ? { error: true } : {}),
+      }
+    }).filter(step => !step.say || !reply.startsWith(step.say.slice(0, 200)))
+    if (!reply) throw new Error(`gemini: لا رد (${result?.stopReason ?? '?'}) ${proc.stderr.slice(-200)}`)
+    const usage = result?.usage ?? {}
+    return {
+      text: reply, model: usedModel, toolCalls: order.filter(step => step.say === undefined && step.name === 'call_mcp_tool').length, trace,
+      usage: {
+        input: Number(usage.inputTokens) || 0, output: Number(usage.outputTokens) || 0, cache_read: Number(usage.cachedReadTokens) || 0,
+        cache_write: Number(usage.cachedWriteTokens) || 0, reasoning: Number(usage.thoughtTokens) || 0, models: [usedModel],
+      },
+    }
+  } catch (error) {
+    if (proc.child.exitCode !== null || proc.child.signalCode !== null || proc.child.killed) {
+      const tail = proc.stderr.trim().slice(-300)
+      throw new Error(`gemini: ${proc.child.killed ? 'timed out' : 'exited'}${tail ? ` — ${tail}` : ''}`)
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+    for (const wait of waits.values()) wait.reject(new Error('gemini: closed'))
+    waits.clear()
+    killTree(proc.child)
+  }
+}
+
+/** المحركات المتاحة لنظام الوكلاء على هذا الكمبيوتر (للوحة). */
+const agentEngineNames = () => [engines.claude && 'claude', engines.codex && 'codex', engines.gemini && 'gemini'].filter(Boolean)
 
 /** بديل: Codex (اشتراك ChatGPT) يكتب الوصف حين لا يتوفر Claude. */
 async function promptViaCodex(spec, files) {
@@ -859,7 +1076,7 @@ async function heartbeat(db) {
     id: 'main',
     last_seen: new Date().toISOString(),
     // drawEngines: ما يرسم كل طلب من الموقع (AI_BRIDGE_IMAGE_ENGINES المتاح منها)؛ imageEngines: كل ما هو مثبّت.
-    info: { host: HOST, version: BRIDGE_VERSION, pid: process.pid, promptEngines: engines.promptEngines, imageEngine: imageEnginesFor(null)[0] ?? engines.imageEngine, imageEngines: engines.imageEngines, drawEngines: imageEnginesFor(null) },
+    info: { host: HOST, version: BRIDGE_VERSION, pid: process.pid, promptEngines: engines.promptEngines, imageEngine: imageEnginesFor(null)[0] ?? engines.imageEngine, imageEngines: engines.imageEngines, drawEngines: imageEnginesFor(null), agentEngines: agentEngineNames() },
   })
   if (error) log('heartbeat failed', error.message)
 }
@@ -1178,6 +1395,17 @@ async function main() {
     log('assistant chat disabled', String(error?.message || error).slice(0, 300))
   }
 
+  // نظام الوكلاء (agents-runner.mjs): خامل حتى تُطبَّق هجرته ويُفعَّل من اللوحة؛ يفحص مرة كل دقيقة.
+  let agents = null
+  try {
+    agents = await createAgentsRunner({
+      root: ROOT, db, env: ENV, host: HOST, log, workDir: WORK_DIR, webpush: loadWebPush(),
+      askAgent: agentViaClaude, engines: { claude: agentViaClaude, codex: agentViaCodex, gemini: agentViaGemini },
+    })
+  } catch (error) {
+    log('agents disabled', String(error?.message || error).slice(0, 300))
+  }
+
   // عدة مهام معًا (افتراضيًا 3): Opus وCodex ينتظران الشبكة أغلب الوقت، فالتوازي يختصر الانتظار.
   // لا يزيد حدود الاشتراكات؛ يصل إليها أسرع فقط. AI_BRIDGE_CONCURRENCY=1 يعيد الطابور التسلسلي.
   const concurrency = Math.max(1, Math.min(6, Number(ENV.AI_BRIDGE_CONCURRENCY) || 3))
@@ -1198,8 +1426,8 @@ async function main() {
       }
     }
     // التحديث ينتظر انتهاء المهام الجارية، ولا تُستلم مهام جديدة حتى يعيد run-bridge.cmd التشغيل.
-    if (restartPending && running.size === 0 && !reporter?.isBusy() && !assistant?.isBusy()) process.exit(0)
-    if (!restartPending) { void reporter?.tick(); void assistant?.tick() }
+    if (restartPending && running.size === 0 && !reporter?.isBusy() && !assistant?.isBusy() && !agents?.isBusy()) process.exit(0)
+    if (!restartPending) { void reporter?.tick(); void assistant?.tick(); void agents?.tick() }
     try {
       if (!restartPending && Date.now() - lastAttachSweep > ATTACH_SWEEP_MS) {
         lastAttachSweep = Date.now()
@@ -1222,8 +1450,122 @@ async function main() {
   }
 }
 
+/**
+ * تجربة نظام الوكلاء بلا أي كتابة في القاعدة: الحالة (ملاحظات، ذاكرة، تقارير) في ملف JSON محلي.
+ *   --agent facts [key]            أرقام الوكيل فقط (بلا موديل)
+ *   --agent <key>                  تشغيل وكيل متخصص على يوم أمس
+ *   --agent ask <key> "<سؤال>"     سؤال لوكيل
+ *   --agent chat <key> "<رسالة>"   محادثة المالك مع وكيل (أو المدير)
+ *   --agent add <key> "<الاسم>" "<المهمة>"   إضافة وكيل مخصص في ملف التجربة
+ *   --agent manager                المدير على تقارير اليوم المحفوظة في ملف التجربة
+ *   --agent cycle | weekly | reset
+ * خيارات: --day YYYY-MM-DD (تاريخ التشغيل؛ اليوم المراجَع = اليوم الذي قبله) · --state <file> · --dump <dir>
+ *         --model <id> و --effort <low…max> و --fallback <id>: تغيّر موديل كل الوكلاء في هذه التجربة فقط
+ */
+async function agentsRun(argv) {
+  const option = name => { const index = argv.indexOf(name); return index >= 0 ? argv[index + 1] : null }
+  const positional = argv.filter((item, index) => !item.startsWith('--') && !(index > 0 && ['--day', '--state', '--dump', '--model', '--effort', '--fallback'].includes(argv[index - 1])))
+  const target = positional[0] || 'facts'
+  const stateFile = option('--state') ? path.resolve(option('--state')) : path.join(DATA_DIR, 'agents-dry-run.json')
+  if (target === 'reset') { fs.rmSync(stateFile, { force: true }); console.log('cleared', stateFile); return }
+  const lib = await loadAgentsLib(ROOT)
+  const db = supabaseClient()
+  const runDate = option('--day') || lib.types.riyadhToday().date
+  if (!lib.types.isDay(runDate)) throw new Error(`bad --day ${runDate}`)
+  const dumpDir = option('--dump') ? path.resolve(option('--dump')) : null
+  const dump = (name, text) => { if (dumpDir && text) { fs.mkdirSync(dumpDir, { recursive: true }); fs.writeFileSync(path.join(dumpDir, name), text) } }
+  const show = (title, value) => console.log(`\n— ${title} —\n${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}`)
+
+  if (target === 'facts') {
+    const day = lib.types.addDays(runDate, -1)
+    for (const key of positional[1] ? [positional[1]] : lib.types.SPECIALIST_KEYS) {
+      const started = Date.now()
+      const facts = await lib.facts.collectAgentFacts(db, lib.specs[key], day)
+      console.log(`\n=== ${key} (${day}) ${Date.now() - started}ms · ${JSON.stringify(facts).length} chars`)
+      console.log(JSON.stringify(facts.metrics))
+      for (const list of facts.lists) console.log(`  ${list.name}: ${list.error ? `ERROR ${list.error}` : `${list.rows.length} rows${list.truncated ? '+' : ''}`}`)
+    }
+    return
+  }
+
+  await detectEngines()
+  const baseStore = fileStore(stateFile, lib)
+  // --model/--effort/--fallback: تغيير مؤقت لكل الوكلاء في هذه التجربة (لا يُحفظ في ملف الحالة).
+  const override = { ...(option('--model') ? { model: option('--model') } : {}), ...(option('--effort') ? { effort: option('--effort') } : {}), ...(option('--fallback') ? { fallback_model: option('--fallback') } : {}) }
+  const store = { ...baseStore, agents: async () => (await baseStore.agents()).map(agent => ({ ...agent, ...override })) }
+  const verbose = (name, engine) => async options => {
+    console.log(`  [${name}] model=${options.model ?? 'default'} effort=${options.effort ?? 'default'}`)
+    const reply = await engine(options)
+    console.log(`  model=${reply.model} tools=${reply.toolCalls} usage=${JSON.stringify(reply.usage ?? null)}`)
+    for (const step of reply.trace ?? []) if (step.tool) console.log('  →', step.tool, String(step.input ?? '').slice(0, 300))
+    return reply
+  }
+  const runner = await createAgentsRunner({
+    root: ROOT, db, env: ENV, host: HOST, log: (...parts) => console.log('·', ...parts), workDir: WORK_DIR, webpush: null, store,
+    askAgent: verbose('claude', agentViaClaude), engines: { claude: verbose('claude', agentViaClaude), codex: verbose('codex', agentViaCodex), gemini: verbose('gemini', agentViaGemini) },
+  })
+  console.log('agent engines here:', agentEngineNames().join(', ') || 'none')
+  if (target === 'add') {
+    const [key, name, ...mission] = positional.slice(1)
+    if (!lib.types.isAgentKey(key) || !name) throw new Error('usage: --agent add <key> "<name>" "<mission>"')
+    await baseStore.addAgent({ key, name, custom: true, mission: mission.join(' '), model: lib.types.DEFAULT_SPECIALIST_MODEL })
+    console.log('added', key)
+    return
+  }
+  const agents = await store.agents()
+  const newRun = async (key, kind, request) =>
+    (await runner.claimRun(key, kind, runDate)) ?? store.insertRun({ agent_key: key, kind: 'task', run_date: runDate, status: 'processing', request: request ?? null })
+  console.log(`run date ${runDate} · reviewing ${lib.types.addDays(runDate, -1)} · state ${stateFile}`)
+
+  if (target === 'cycle') {
+    const result = await runner.dailyCycle(runDate)
+    show('تقرير المدير', result?.report ?? 'لم يُكتب تقرير')
+  } else if (target === 'manager') {
+    const runId = await newRun('manager', 'daily')
+    const result = await runner.managerCycle(runDate, runId)
+    result.rounds.forEach((round, index) => { dump(`manager-round${index + 1}-material.md`, round.material); dump('manager-system.md', round.system) })
+    show('عمليات المدير', result.rounds.flatMap(round => round.ops.filter(op => op.op !== 'report')))
+    show('تقرير المدير', result.report)
+  } else if (target === 'weekly') {
+    const runId = await newRun('manager', 'weekly')
+    const result = await runner.weeklyRun(runDate, runId)
+    dump('weekly-material.md', result.material)
+    show('التقرير الأسبوعي', result.report)
+  } else if (target === 'chat') {
+    const agent = agents.find(item => item.key === positional[1])
+    if (!agent) throw new Error(`unknown agent ${positional[1]}`)
+    const message = positional.slice(2).join(' ')
+    const runId = await baseStore.insertRun({ agent_key: agent.key, kind: 'chat', run_date: runDate, status: 'processing', request: message })
+    const result = await runner.agentChat(agent, runDate, runId, message)
+    dump(`${agent.key}-chat-system.md`, result.system)
+    dump(`${agent.key}-chat-material.md`, result.material)
+    show(`رد ${agent.name}`, result.answer)
+    show('ما حفظه / رفعه', result.output)
+  } else if (target === 'ask') {
+    const agent = agents.find(item => item.key === positional[1])
+    if (!agent || agent.role !== 'specialist') throw new Error(`unknown agent ${positional[1]}`)
+    const question = positional.slice(2).join(' ')
+    const runId = await store.insertRun({ agent_key: agent.key, kind: 'task', run_date: runDate, status: 'processing', request: question })
+    const result = await runner.specialistAnswer(agent, runDate, runId, question, null)
+    show(`جواب ${agent.name}`, result.answer)
+    show('عملياته', result.ops)
+  } else {
+    const agent = agents.find(item => item.key === target)
+    if (!agent || agent.role !== 'specialist') throw new Error(`unknown agent ${target}`)
+    const runId = await newRun(agent.key, 'daily')
+    const result = await runner.specialistDaily(agent, runDate, runId)
+    dump(`${agent.key}-system.md`, result.system)
+    dump(`${agent.key}-material.md`, result.material)
+    console.log(`system ${result.system.length} chars · material ${result.material.length} chars · ${Math.round(result.durationMs / 1000)}s`)
+    show(`ملخص ${agent.name} (${result.health})`, result.summary ?? '(بلا ملخص)')
+    show('الملاحظات', result.ops.filter(op => op.op === 'finding'))
+    show('أغلق / دروس / نقص بيانات', { closed: result.closed, lessons: result.lessons, data_gaps: result.ops.find(op => op.op === 'finish')?.data_gaps ?? [] })
+  }
+}
+
 const args = process.argv.slice(2)
 if (args[0] === '--self-test') await selfTest()
+else if (args[0] === '--agent') await agentsRun(args.slice(1))
 else if (args[0] === '--local') {
   const tagIndex = args.indexOf('--tag')
   await localRun(path.resolve(args[1] || '.'), { promptOnly: args.includes('--prompt-only'), tag: tagIndex > 0 ? args[tagIndex + 1] : '' })

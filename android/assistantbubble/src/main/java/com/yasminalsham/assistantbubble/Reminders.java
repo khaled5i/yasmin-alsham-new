@@ -63,7 +63,9 @@ final class Reminders {
     private static final String KEY_FIRED = "reminders_fired";
     private static final String KEY_ALERTS_SEEN = "alerts_seen";
     private static final long RING_MS = 60_000;
-    private static final String[] ALERT_TYPES = {"whatsapp_waiting", "no_tailor"};
+    // أنواع الجودة (مراقب الجودة، المرحلة 4) تُضاف في الآخر حتى لا تتغيّر أرقام إشعارات النوعين الأولين.
+    private static final String[] ALERT_TYPES = {"whatsapp_waiting", "no_tailor",
+            "quality_test_waiting", "quality_not_ready", "quality_behavior"};
     private static final int ALERT_NOTIFICATION_BASE = 4100;
 
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -357,8 +359,13 @@ final class Reminders {
     private static void postAlert(Context context, NotificationManager manager, int id, String type, List<JSONObject> list, boolean fresh) {
         boolean whatsapp = "whatsapp_waiting".equals(type);
         JSONObject first = list.get(0);
+        boolean quality = type.startsWith("quality_");
         String title = list.size() == 1 ? first.optString("title")
-                : whatsapp ? list.size() + " زبونات ناطرين رد على واتساب" : list.size() + " طلبات موعدها قريب وما إلها خياط";
+                : whatsapp ? list.size() + " زبونات ناطرين رد على واتساب"
+                : "quality_test_waiting".equals(type) ? "اختبارات جودة ما انعملت: " + list.size()
+                : "quality_not_ready".equals(type) ? "بروفات ثانية ما تعلّمت جاهزة: " + list.size()
+                : "quality_behavior".equals(type) ? "ملاحظات على الاختبارات اليوم: " + list.size()
+                : list.size() + " طلبات موعدها قريب وما إلها خياط";
         StringBuilder body = new StringBuilder();
         for (JSONObject alert : list) {
             if (body.length() > 0) body.append('\n');
@@ -369,7 +376,7 @@ final class Reminders {
         PendingIntent open;
         String phone = clean(first.optString("phone"));
         String orderId = clean(first.optString("orderId"));
-        String heading = (whatsapp ? "💬 " : "🧵 ") + title;
+        String heading = (whatsapp ? "💬 " : quality ? "🔍 " : "🧵 ") + title;
         String key = "alert:" + type;
         boolean single = list.size() == 1;
         Inbox.add(context, key, Inbox.KIND_ALERT, heading, body.toString(), null, single ? orderId : null, single ? phone : null, fresh);

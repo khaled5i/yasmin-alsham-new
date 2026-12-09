@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { CheckCircle, KeyRound, Loader2, Lock, Plus, Tablet, Trash2, XCircle } from 'lucide-react'
+import { CheckCircle, Loader2, Lock, Plus, Tablet, Trash2, XCircle } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import {
   WORKSHOP_DEVICE_CHANGE_EVENT,
@@ -16,8 +16,9 @@ import {
  * «تابلت الورشة — مين أنت؟» داخل إدارة العمال (للمدير الأكبر فقط؛ الصفحة والمسارات تفرضان ذلك).
  *
  *   • تسجيل هذا الجهاز كتابلت ورشة واختيار من يظهر على شاشته.
- *   • إعدادات كل جهاز: طلب الرقم السري، دقائق القفل، الأعضاء، الإلغاء.
- *   • ضبط الأرقام السرية (تعمل فقط إذا شُغّل «طلب الرقم السري» على الجهاز).
+ *   • إعدادات كل جهاز: دقائق القفل والإلغاء.
+ *   • قرار المالك (8 ديسمبر 2026): الاسم فقط بلا رقم سري. العمود require_pin ومسار /pins باقيان
+ *     في الخادم مطفأين، وواجهة ضبط الأرقام أُزيلت من هنا حتى يطلبها المالك.
  *   • آخر أحداث سجل الهوية.
  *
  * كل العمليات عبر /api/workshop-device/devices و /pins.
@@ -109,8 +110,6 @@ export default function WorkshopDevicePanel() {
   const [formName, setFormName] = useState('تابلت الورشة')
   const [formMembers, setFormMembers] = useState<string[]>([])
   const [displayNames, setDisplayNames] = useState<Record<string, string>>({})
-  const [formRequirePin, setFormRequirePin] = useState(false)
-  const [pinDrafts, setPinDrafts] = useState<Record<string, string>>({})
 
   const fail = (error: unknown, fallback: string) =>
     setMessage({ type: 'error', text: (error instanceof Error && error.message) || fallback })
@@ -141,15 +140,6 @@ export default function WorkshopDevicePanel() {
     return map
   }, [data])
 
-  /** من له بطاقة على أي جهاز (لهم تُضبط الأرقام). */
-  const pinPeople = useMemo(() => {
-    if (!data) return []
-    const ids = new Set(data.devices.flatMap(d => d.members.map(m => m.user_id)))
-    return data.candidates.filter(c => ids.has(c.user_id))
-  }, [data])
-
-  const anyDeviceRequiresPin = !!data?.devices.some(d => d.require_pin)
-
   const toggleMember = (userId: string) => {
     setFormMembers(prev => prev.includes(userId) ? prev.filter(id => id !== userId) : [...prev, userId])
   }
@@ -162,7 +152,7 @@ export default function WorkshopDevicePanel() {
     const ok = confirm(
       'تسجيل هذا الجهاز كتابلت الورشة؟\n\n' +
       '• سيسأل «مين أنت؟» عند كل فتح للموقع وبعد أي غياب.\n' +
-      '• من يمسكه يدخل باسم أي واحد من المختارين' + (formRequirePin ? ' بعد رقمه السري.' : ' بلا كلمة مرور.') + '\n' +
+      '• من يمسكه يدخل باسم أي واحد من المختارين بلا كلمة مرور.\n' +
       '• حسابك أنت يخرج من هذا الجهاز عند أول اختيار.\n\n' +
       'سجّله فقط إذا كنت تمسك تابلت الورشة نفسه الآن، لا جوالك ولا كمبيوترك.'
     )
@@ -177,7 +167,7 @@ export default function WorkshopDevicePanel() {
       }))
       const json = await api('/api/workshop-device/devices/', {
         method: 'POST',
-        body: { name: formName.trim(), members, require_pin: formRequirePin },
+        body: { name: formName.trim(), members, require_pin: false },
       })
       const pinSet = new Set(data?.candidates.filter(c => c.has_pin).map(c => c.user_id))
       writeStoredDevice(mergeDevicePayload(json.token, {
@@ -232,41 +222,6 @@ export default function WorkshopDevicePanel() {
       await load()
     } catch (error) {
       fail(error, 'فشل إلغاء الجهاز')
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const savePin = async (person: Candidate) => {
-    const pin = pinDrafts[person.user_id] ?? ''
-    if (!/^[0-9]{4}$/.test(pin)) {
-      setMessage({ type: 'error', text: 'الرقم السري 4 أرقام بالضبط' })
-      return
-    }
-    setBusy(`pin-${person.user_id}`)
-    setMessage(null)
-    try {
-      await api('/api/workshop-device/pins/', { method: 'POST', body: { user_id: person.user_id, pin } })
-      setPinDrafts(prev => ({ ...prev, [person.user_id]: '' }))
-      setMessage({ type: 'success', text: `تم حفظ الرقم السري لـ ${person.full_name}. بلّغه به، فهو لا يُعرض مرة ثانية.` })
-      await load()
-    } catch (error) {
-      fail(error, 'فشل حفظ الرقم السري')
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const clearPin = async (person: Candidate) => {
-    if (!confirm(`حذف الرقم السري لـ ${person.full_name}؟`)) return
-    setBusy(`pin-${person.user_id}`)
-    setMessage(null)
-    try {
-      await api(`/api/workshop-device/pins/?user_id=${encodeURIComponent(person.user_id)}`, { method: 'DELETE' })
-      setMessage({ type: 'success', text: `تم حذف الرقم السري لـ ${person.full_name}` })
-      await load()
-    } catch (error) {
-      fail(error, 'فشل حذف الرقم السري')
     } finally {
       setBusy(null)
     }
@@ -371,18 +326,6 @@ export default function WorkshopDevicePanel() {
               })}
             </div>
           </div>
-          <label className="flex cursor-pointer items-start gap-2 text-sm text-gray-700">
-            <input
-              type="checkbox"
-              checked={formRequirePin}
-              onChange={e => setFormRequirePin(e.target.checked)}
-              className="mt-0.5 h-5 w-5 rounded border-gray-300 text-sky-600"
-            />
-            <span>
-              <span className="font-semibold">طلب رقم سري من 4 أرقام بعد اختيار الاسم</span>
-              <span className="block text-xs text-gray-500">مطفأ: الضغط على الاسم يكفي. يمكن تشغيله لاحقاً من هنا بعد ضبط الأرقام.</span>
-            </span>
-          </label>
           <div className="flex gap-3">
             <button
               type="button"
@@ -447,20 +390,6 @@ export default function WorkshopDevicePanel() {
                     ))}
                   </div>
                   <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-100 pt-3 text-sm text-gray-700">
-                    <label className="flex cursor-pointer items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={device.require_pin}
-                        disabled={busy === device.id}
-                        onChange={e => patchDevice(
-                          device,
-                          { require_pin: e.target.checked },
-                          e.target.checked ? 'صار الجهاز يطلب الرقم السري. تأكد أن لكل اسم رقماً مضبوطاً.' : 'صار الجهاز يكتفي بالاسم.'
-                        )}
-                        className="h-5 w-5 rounded border-gray-300 text-sky-600"
-                      />
-                      <span className="font-semibold">يطلب رقماً سرياً</span>
-                    </label>
                     <label className="flex items-center gap-1.5">
                       <span>قفل بلا لمس</span>
                       <select
@@ -491,60 +420,6 @@ export default function WorkshopDevicePanel() {
                 </div>
               ))}
             </div>
-          )}
-
-          {pinPeople.length > 0 && (
-            <details className="mt-4 rounded-xl border border-gray-200 bg-white p-4" open={anyDeviceRequiresPin}>
-              <summary className="flex cursor-pointer items-center gap-2 text-sm font-bold text-gray-800">
-                <KeyRound className="h-4 w-4 text-sky-600" />
-                الأرقام السرية
-                <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${anyDeviceRequiresPin ? 'bg-sky-600 text-white' : 'bg-gray-100 text-gray-500'}`}>
-                  {anyDeviceRequiresPin ? 'مطلوبة' : 'مطفأة الآن'}
-                </span>
-              </summary>
-              <p className="mt-2 text-xs leading-5 text-gray-500">
-                4 أرقام لكل شخص. لا تُعرض بعد الحفظ. 5 محاولات غلط تقفل الاسم 5 دقائق وتظهر في السجل تحت.
-              </p>
-              <div className="mt-3 space-y-2">
-                {pinPeople.map(person => (
-                  <div key={person.user_id} className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-100 px-3 py-2">
-                    <span className="min-w-[6rem] flex-1 text-sm font-semibold text-gray-800">{person.full_name}</span>
-                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${person.pin_locked_until ? 'bg-red-100 text-red-700' : person.has_pin ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-800'}`}>
-                      {person.pin_locked_until ? 'مقفول مؤقتاً' : person.has_pin ? 'مضبوط' : 'بلا رقم'}
-                    </span>
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      autoComplete="off"
-                      dir="ltr"
-                      maxLength={4}
-                      placeholder="••••"
-                      value={pinDrafts[person.user_id] ?? ''}
-                      onChange={e => setPinDrafts(prev => ({ ...prev, [person.user_id]: e.target.value.replace(/\D/g, '').slice(0, 4) }))}
-                      className="w-24 rounded-md border border-gray-300 px-3 py-1.5 text-center text-base tracking-widest focus:border-transparent focus:ring-2 focus:ring-sky-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => savePin(person)}
-                      disabled={busy === `pin-${person.user_id}`}
-                      className="rounded-md bg-sky-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-sky-700 disabled:opacity-50"
-                    >
-                      {person.has_pin ? 'تغيير' : 'حفظ'}
-                    </button>
-                    {person.has_pin && (
-                      <button
-                        type="button"
-                        onClick={() => clearPin(person)}
-                        disabled={busy === `pin-${person.user_id}`}
-                        className="rounded-md border border-red-200 px-3 py-1.5 text-sm font-bold text-red-600 hover:bg-red-50 disabled:opacity-50"
-                      >
-                        حذف
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </details>
           )}
 
           {data.log.length > 0 && (

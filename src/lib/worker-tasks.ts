@@ -210,6 +210,13 @@ export const workerPushText = {
     dir: 'ltr' as const,
     lang: 'hi',
   }),
+  // مدير الورشة حاول اختبار البروفا الثانية والخياط لم يعلّمها جاهزة (قفل مراقب الجودة)
+  secondProofRequested: (client: string, orderNumber: string | null | undefined) => ({
+    title: '🔔 मैनेजर दूसरे प्रूफ़ की जाँच का इंतज़ार कर रहा है',
+    body: `${client}${orderNumber ? ` #${orderNumber}` : ''} — जाँच रुकी हुई है। प्रूफ़ तैयार हो तो अभी “दूसरा प्रूफ़ तैयार” बटन दबाएँ।`,
+    dir: 'ltr' as const,
+    lang: 'hi',
+  }),
   dressDue: (clients: string[]) => ({
     title: '👗 आज ड्रेस की डिलीवरी की तारीख है',
     body: `${names(clients)} — ड्रेस पूरी होते ही “ऑर्डर पूरा करें” दबाएँ।`,
