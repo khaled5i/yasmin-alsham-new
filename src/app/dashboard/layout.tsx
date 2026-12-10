@@ -3,6 +3,7 @@ import NewStoreOrderPopup from '@/components/fabric-store/NewStoreOrderPopup'
 import StaffDeviceMarker from '@/components/StaffDeviceMarker'
 import AssistantWidget from '@/components/assistant/AssistantWidget'
 import WorkshopIdentityGate from '@/components/workshop/WorkshopIdentityGate'
+import QualityQuestionOverlay from '@/components/quality/QualityQuestionOverlay'
 
 export default function DashboardLayout({
   children,
@@ -18,6 +19,8 @@ export default function DashboardLayout({
         <NewStoreOrderPopup />
         <StaffDeviceMarker />
         <AssistantWidget />
+        {/* «عندك سؤال» ملء الشاشة لصاحب الاختبار، في أي صفحة من اللوحة */}
+        <QualityQuestionOverlay />
       </DashboardSessionBoundary>
     </WorkshopIdentityGate>
   )

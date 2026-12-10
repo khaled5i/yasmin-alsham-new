@@ -2,6 +2,7 @@
 
 import Image from 'next/image'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { holdQuestionOverlay } from '@/lib/quality/question-overlay'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AlertTriangle,
@@ -697,6 +698,12 @@ export default function OrderQualityReviewModal({
       }
     })
   }, [canTest, copy.loadError, isOpen, order, stage, startTestWithRows])
+
+  // اختبار مفتوح ⇒ شاشة «عندك سؤال» الكاملة تنتظر حتى يُغلق (لا تقطع القياس ولا تفسد مدة الاختبار).
+  useEffect(() => {
+    if (!isOpen) return
+    return holdQuestionOverlay()
+  }, [isOpen])
 
   useEffect(() => {
     if (!isOpen) return

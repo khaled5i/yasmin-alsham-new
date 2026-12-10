@@ -1479,7 +1479,7 @@ function OrdersPageInner() {
         {/* تفعيل تنبيهات الجوال للخياط (يختفي حين تكون مفعّلة) */}
         {isTailorView && <WorkerPushBanner language={language} compact />}
 
-        {/* «عندك سؤال»: تعديل سجّله الاستقبال بعد اختبار ناجح أجراه الداخل (يبقى حتى يجيب) */}
+        {/* رسالة التعريف بأسئلة الجودة (مرة واحدة). السؤال نفسه ملء الشاشة من layout: QualityQuestionOverlay */}
         {isWorkerView && Object.values(QUALITY_TEST_PERMISSION).some(key => can(key)) && (
           <QualityCasesCard className="mb-6" />
         )}

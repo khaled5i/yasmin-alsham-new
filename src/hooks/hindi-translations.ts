@@ -508,6 +508,12 @@ export const HI_PHRASES: Record<string, string> = {
   'Quality questions': 'क्वालिटी के सवाल',
   'From today the system reviews every order automatically. Any alteration reception records after a passed test will reach you here as a question, and you must answer it.': 'आज से सिस्टम हर ऑर्डर को अपने आप जाँचता है। पास हुई जाँच के बाद रिसेप्शन जो भी बदलाव दर्ज करेगा, उसका सवाल आपको यहाँ मिलेगा और आपको उसका जवाब देना होगा।',
   'Understood': 'समझ गया',
+  // مراقب الجودة — شاشة «عندك سؤال» الكاملة والاختبارات القديمة
+  'Questions left:': 'बाकी सवाल:',
+  'Answer the question to continue your work. The answer goes to the management.': 'काम जारी रखने के लिए सवाल का जवाब दें। जवाब मैनेजमेंट के पास जाएगा।',
+  'Sending is not working now: close for now and answer later': 'अभी भेजना काम नहीं कर रहा: फ़िलहाल बंद करें और बाद में जवाब दें',
+  'Old tests': 'पुरानी जाँचें',
+  'Hide old tests': 'पुरानी जाँचें छिपाएँ',
 }
 
 /** الهندية لنص إنجليزي مكتوب في مكانه؛ إن غاب يبقى الإنجليزي. */
