@@ -23,10 +23,15 @@ export interface WorkshopMemberCard {
   hasPin: boolean
 }
 
+/** workshop = تابلت الورشة، reception = إيباد الاستقبال (نفس الشاشة بعنوان مختلف). */
+export type SharedDeviceKind = 'workshop' | 'reception'
+
 export interface StoredWorkshopDevice {
   token: string
   id: string
   name: string
+  /** غائب في الأجهزة المحفوظة قبل 10 ديسمبر 2026 ⇒ ورشة. */
+  kind?: SharedDeviceKind
   requirePin: boolean
   idleMinutes: number
   backgroundMinutes: number
@@ -42,6 +47,7 @@ export interface WorkshopIdentityRecord {
 interface DevicePayload {
   id: string
   name: string
+  kind?: string
   require_pin: boolean
   idle_lock_minutes: number
   background_lock_minutes: number
@@ -84,6 +90,7 @@ export function mergeDevicePayload(token: string, payload: DevicePayload): Store
     token,
     id: payload.id,
     name: payload.name,
+    kind: payload.kind === 'reception' ? 'reception' : 'workshop',
     requirePin: payload.require_pin === true,
     idleMinutes: Number(payload.idle_lock_minutes) || 5,
     backgroundMinutes: Number(payload.background_lock_minutes) || 2,

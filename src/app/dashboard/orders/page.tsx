@@ -639,7 +639,8 @@ function OrdersPageInner() {
   const handleQualityReviewSaved = (review: OrderQualityReview) => {
     setQualityAlertsRefresh(value => value + 1)
     const patch = review.stage === 'first_proof'
-      ? { first_proof_review_status: review.status, first_proof_reviewed_at: review.created_at }
+      // البروفا الأولى انعملت ⇒ الحجز المسبق صار طلباً عادياً (مشغّل prebooking_clear_on_progress)
+      ? { first_proof_review_status: review.status, first_proof_reviewed_at: review.created_at, is_pre_booking: false }
       : review.stage === 'second_proof'
         ? { second_proof_review_status: review.status, second_proof_reviewed_at: review.created_at }
         : review.stage === 'post_delivery'

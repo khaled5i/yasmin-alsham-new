@@ -3,7 +3,8 @@
  *
  * الجهاز يحمل رمزاً عشوائياً (256 بت) في localStorage، والقاعدة تحفظ بصمته فقط.
  * من يملك الرمز يستطيع الدخول باسم أي عضو في ذلك الجهاز، لذلك:
- *   • الأعضاء عمال فعّالون فقط (لا مدير أكبر أبداً)، ويُعاد فحص ذلك عند كل طلب.
+ *   • الأعضاء عمال فعّالون فقط (لا مدير أكبر) على تابلت الورشة. إيباد الاستقبال (kind = 'reception')
+ *     يقبل أيضاً المدير الأكبر الفعّال — طلب المالك 10 ديسمبر 2026. يُعاد الفحص عند كل طلب.
  *   • الجداول لا تُقرأ من المتصفح (RLS بلا سياسات)، وكل شيء يمر من هنا بمفتاح الخدمة.
  *   • كل طلب يُسجَّل في workshop_identity_log.
  *
@@ -39,9 +40,16 @@ export interface DeviceMember {
   updated_at: string
 }
 
+export type DeviceKind = 'workshop' | 'reception'
+
+export function parseDeviceKind(value: unknown): DeviceKind {
+  return value === 'reception' ? 'reception' : 'workshop'
+}
+
 export interface WorkshopDevice {
   id: string
   name: string
+  kind: DeviceKind
   is_active: boolean
   require_pin: boolean
   idle_lock_minutes: number
@@ -69,7 +77,7 @@ export function isPlausibleDeviceToken(token: unknown): token is string {
 }
 
 const DEVICE_SELECT = `
-  id, name, is_active, require_pin, idle_lock_minutes, background_lock_minutes, created_at, last_seen_at,
+  id, name, kind, is_active, require_pin, idle_lock_minutes, background_lock_minutes, created_at, last_seen_at,
   workshop_device_members (
     user_id, sort_order, display_name,
     users!workshop_device_members_user_id_fkey ( full_name, email, role, is_active, created_at, updated_at )
@@ -107,6 +115,7 @@ function toDevice(row: Record<string, unknown>): WorkshopDevice {
   return {
     id: String(row.id),
     name: String(row.name ?? ''),
+    kind: parseDeviceKind(row.kind),
     is_active: row.is_active === true,
     require_pin: row.require_pin === true,
     idle_lock_minutes: Number(row.idle_lock_minutes) || 5,
@@ -143,9 +152,13 @@ export async function listDevices(admin: SupabaseClient): Promise<WorkshopDevice
   return (data ?? []).map(row => toDevice(row as Record<string, unknown>))
 }
 
-/** من يصلح للظهور على الشاشة: عامل فعّال. المدير الأكبر لا يُضاف لجهاز مشترك أبداً. */
-export function isEligibleMember(member: Pick<DeviceMember, 'role' | 'is_active'>): boolean {
-  return member.role === 'worker' && member.is_active
+/**
+ * من يصلح للظهور على الشاشة: عامل فعّال. المدير الأكبر الفعّال يُقبل على إيباد الاستقبال فقط،
+ * ولا يُقبل على تابلت الورشة أبداً.
+ */
+export function isEligibleMember(member: Pick<DeviceMember, 'role' | 'is_active'>, kind: DeviceKind): boolean {
+  if (!member.is_active) return false
+  return member.role === 'worker' || (kind === 'reception' && member.role === 'admin')
 }
 
 export function memberCardName(member: Pick<DeviceMember, 'display_name' | 'full_name'>): string {
@@ -154,7 +167,7 @@ export function memberCardName(member: Pick<DeviceMember, 'display_name' | 'full
 
 /** ما يُرسل للجهاز ليرسم الشاشة: لا بريد ولا أي شيء غير الاسم وهل له رقم. */
 export async function devicePublicPayload(admin: SupabaseClient, device: WorkshopDevice) {
-  const eligible = device.members.filter(isEligibleMember)
+  const eligible = device.members.filter(member => isEligibleMember(member, device.kind))
   let withPin = new Set<string>()
   if (device.require_pin && eligible.length > 0) {
     const { data } = await admin.from('staff_pins').select('user_id').in('user_id', eligible.map(m => m.user_id))
@@ -163,6 +176,7 @@ export async function devicePublicPayload(admin: SupabaseClient, device: Worksho
   return {
     id: device.id,
     name: device.name,
+    kind: device.kind,
     require_pin: device.require_pin,
     idle_lock_minutes: device.idle_lock_minutes,
     background_lock_minutes: device.background_lock_minutes,

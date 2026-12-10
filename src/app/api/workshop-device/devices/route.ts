@@ -4,11 +4,14 @@ import { requireActiveStaff, getStaffServiceClient } from '@/lib/server/api-auth
 import {
   MAX_DEVICE_MEMBERS,
   hashDeviceToken,
+  isEligibleMember,
   isUuid,
   listDevices,
   logIdentityEvent,
   memberCardName,
   newDeviceToken,
+  parseDeviceKind,
+  type DeviceKind,
 } from '@/lib/server/workshop-device'
 
 export const dynamic = 'force-dynamic'
@@ -18,7 +21,8 @@ export const dynamic = 'force-dynamic'
  * تسجيل جهاز يعني أن من يمسكه يدخل باسم أعضائه بلا كلمة مرور، فلا يُمنح بصلاحية قابلة للتوزيع.
  *
  * GET    → الأجهزة الفعّالة وأعضاؤها، العمال المرشحون، حالة الأرقام السرية، آخر أحداث السجل
- * POST   → تسجيل الجهاز الحالي: { name, members: [{ user_id, display_name? }], require_pin? }
+ * POST   → تسجيل الجهاز الحالي: { name, kind?, members: [{ user_id, display_name? }], require_pin? }
+ *          kind: 'workshop' (الافتراضي، عمال فقط) أو 'reception' (إيباد الاستقبال: عمال + المدير الأكبر).
  *          الرد يحمل الرمز مرة واحدة فقط ليُحفظ على الجهاز؛ القاعدة تحفظ بصمته.
  * PATCH  → تعديل: { id, name?, members?, require_pin?, idle_lock_minutes?, background_lock_minutes? }
  * DELETE → إلغاء جهاز (?id=): يُطفأ فيرجع جهازاً عادياً عند أول اتصال. السجل يبقى.
@@ -55,16 +59,22 @@ function parseMembers(value: unknown): MemberInput[] | null {
   return members
 }
 
-/** الأعضاء عمال فعّالون فقط. يرجع رسالة الخطأ أو null. */
-async function validateMembers(admin: SupabaseClient, members: MemberInput[]): Promise<string | null> {
+/** تابلت الورشة: عمال فعّالون فقط. إيباد الاستقبال: والمدير الأكبر أيضاً. يرجع رسالة الخطأ أو null. */
+async function validateMembers(admin: SupabaseClient, members: MemberInput[], kind: DeviceKind): Promise<string | null> {
   const { data, error } = await admin
     .from('users')
     .select('id, role, is_active')
     .in('id', members.map(m => m.user_id))
   if (error) return 'تعذّر التحقق من الأعضاء'
-  const valid = new Set((data ?? []).filter(u => u.role === 'worker' && u.is_active).map(u => String(u.id)))
+  const valid = new Set(
+    (data ?? [])
+      .filter(u => isEligibleMember({ role: String(u.role ?? ''), is_active: u.is_active === true }, kind))
+      .map(u => String(u.id))
+  )
   if (members.some(m => !valid.has(m.user_id))) {
-    return 'الأعضاء يجب أن يكونوا عمالاً فعّالين (لا يُضاف المدير الأكبر لجهاز مشترك)'
+    return kind === 'reception'
+      ? 'الأعضاء يجب أن يكونوا حسابات فعّالة (عمال أو المدير الأكبر)'
+      : 'الأعضاء يجب أن يكونوا عمالاً فعّالين (لا يُضاف المدير الأكبر لتابلت الورشة)'
   }
   return null
 }
@@ -123,6 +133,7 @@ export async function GET(request: NextRequest) {
       devices: devices.map(device => ({
         id: device.id,
         name: device.name,
+        kind: device.kind,
         require_pin: device.require_pin,
         idle_lock_minutes: device.idle_lock_minutes,
         background_lock_minutes: device.background_lock_minutes,
@@ -132,17 +143,19 @@ export async function GET(request: NextRequest) {
           user_id: m.user_id,
           full_name: m.full_name,
           display_name: m.display_name,
-          eligible: m.role === 'worker' && m.is_active,
+          eligible: isEligibleMember(m, device.kind),
         })),
       })),
+      // العمال الفعّالون والمدير الأكبر؛ اللوحة تُخفي المدير الأكبر عند تسجيل تابلت ورشة
       candidates: users
-        .filter(u => u.role === 'worker' && u.is_active)
+        .filter(u => (u.role === 'worker' || u.role === 'admin') && u.is_active)
         .map(u => {
           const id = String(u.id)
           const pin = pinOf.get(id)
           return {
             user_id: id,
             full_name: String(u.full_name ?? '').trim(),
+            role: String(u.role),
             worker_type: typeOf.get(id) ?? null,
             has_pin: !!pin,
             pin_locked_until: pin?.locked_until && new Date(pin.locked_until) > new Date() ? pin.locked_until : null,
@@ -185,10 +198,11 @@ export async function POST(request: NextRequest) {
   }
 
   const name = String(body.name ?? '').trim().slice(0, 60)
+  const kind = parseDeviceKind(body.kind)
   const members = parseMembers(body.members)
   if (!name) return fail('اكتب اسماً للجهاز')
   if (!members) return fail(`اختر من عضو واحد إلى ${MAX_DEVICE_MEMBERS} أعضاء`)
-  const memberError = await validateMembers(admin, members)
+  const memberError = await validateMembers(admin, members, kind)
   if (memberError) return fail(memberError)
 
   const token = newDeviceToken()
@@ -197,11 +211,12 @@ export async function POST(request: NextRequest) {
       .from('workshop_devices')
       .insert({
         name,
+        kind,
         token_hash: hashDeviceToken(token),
         require_pin: body.require_pin === true,
         registered_by: auth.staff.userId,
       })
-      .select('id, name, require_pin, idle_lock_minutes, background_lock_minutes')
+      .select('id, name, kind, require_pin, idle_lock_minutes, background_lock_minutes')
       .single()
     if (error || !device) throw new Error(error?.message || 'insert failed')
 
@@ -216,7 +231,7 @@ export async function POST(request: NextRequest) {
       device_id: device.id,
       event: 'device_registered',
       actor_id: auth.staff.userId,
-      detail: `${name}; members=${members.length}; require_pin=${body.require_pin === true}`,
+      detail: `${name}; kind=${kind}; members=${members.length}; require_pin=${body.require_pin === true}`,
       user_agent: request.headers.get('user-agent'),
     })
 
@@ -270,7 +285,15 @@ export async function PATCH(request: NextRequest) {
   if (body.members !== undefined) {
     members = parseMembers(body.members)
     if (!members) return fail(`اختر من عضو واحد إلى ${MAX_DEVICE_MEMBERS} أعضاء`)
-    const memberError = await validateMembers(admin, members)
+    const { data: current, error: kindError } = await admin
+      .from('workshop_devices')
+      .select('kind')
+      .eq('id', body.id)
+      .eq('is_active', true)
+      .maybeSingle()
+    if (kindError) return fail('تعذّر التحقق من الجهاز', 500)
+    if (!current) return fail('الجهاز غير موجود أو ملغى', 404)
+    const memberError = await validateMembers(admin, members, parseDeviceKind(current.kind))
     if (memberError) return fail(memberError)
     changed.push(`members=${members.length}`)
   }

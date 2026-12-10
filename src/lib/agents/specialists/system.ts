@@ -54,7 +54,7 @@ export const systemSpec: AgentSpec = {
         and coalesce(o.worker_completed_at, o.admin_completed_at) >= ${dayStart(day, -13)}) completed_not_notified_14d,
       (select count(*) from fabric_store_outbox x where x.status not in ('done', 'completed') and x.created_at < now() - interval '1 hour') store_outbox_stuck,
       (select count(*) from fabric_store_orders s where s.needs_review and s.deleted_at is null) store_orders_need_review,
-      (select round(extract(epoch from now() - max(d.last_seen_at)) / 3600) from workshop_devices d where d.is_active) workshop_tablet_hours_since_seen,
+      (select round(extract(epoch from now() - max(d.last_seen_at)) / 3600) from workshop_devices d where d.is_active and d.kind = 'workshop') workshop_tablet_hours_since_seen,
       (select count(*) from (select btrim(o.taken_by) from orders o where o.taken_by is not null and o.created_at >= ${dayStart(day, -59)} group by 1) t)
         - (select count(*) from (select replace(replace(btrim(o.taken_by), 'عبدالرحمن', 'عبد الرحمن'), 'هبه', 'هبة') from orders o where o.taken_by is not null and o.created_at >= ${dayStart(day, -59)} group by 1) t) name_spelling_duplicates,
       (select count(*) from (select o.order_number from orders o group by 1 having count(*) > 1) d) duplicate_order_numbers,
@@ -182,7 +182,7 @@ export const systemSpec: AgentSpec = {
   schema: `print_jobs: branch, job_type, status, error_message, last_error_code, attempt_count, created_at, printed_at, claimed_at, cancelled_at.
 ai_bridge_status: id, last_seen. ai_dress_jobs: order_id, status, stage, error, created_at, finished_at. assistant_messages: role, status, error, created_at. assistant_daily_reports: report_date, status, error.
 assistant_reminders: kind (alert | reminder), alert_type, title, order_number, customer_name, status (active | resolved | done), created_at, fired_at, resolved_at, snooze_count. worker_reminder_log: user_id, kind, ref_key, sent_count, created_at.
-workshop_devices: name, is_active, last_seen_at. workshop_identity_log: event, user_id, created_at.
+workshop_devices: name, kind (workshop = تابلت الورشة | reception = إيباد الاستقبال), is_active, last_seen_at. workshop_identity_log: event, user_id, created_at.
 fabric_store_outbox: topic, status, attempts, last_error, created_at. fabric_store_orders: order_number, payment_status, fulfillment_status, needs_review, review_reason.
 orders: order_number, status, payment_status, price, paid_amount, remaining_amount, due_date, delivery_date, created_at, updated_at, taken_by, measurement_taken_by, is_printed, cut_at, cutter_id, cutter_name, worker_completed_at, deleted_at. alterations: alteration_number, original_order_id, taken_by, error_type, created_at.`,
 }

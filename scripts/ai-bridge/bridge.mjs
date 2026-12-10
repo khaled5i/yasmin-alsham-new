@@ -23,6 +23,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createDailyReporter } from './daily-report.mjs'
 import { createAssistantChat } from './assistant-chat.mjs'
 import { createAgentsRunner, fileStore, loadAgentsLib } from './agents-runner.mjs'
+import { createFlowEngine } from './flow-image.mjs'
+import { findChrome } from './flow-cdp.mjs'
 
 const BRIDGE_VERSION = '1.0.0'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -51,6 +53,10 @@ const WATCHED_FILES = [
   path.join(ROOT, 'src', 'lib', 'dress-image-meta.ts'),
   path.join(HERE, 'daily-report.mjs'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'daily-report.ts'),
+  // محرّك Flow، والإعدادات (تغيير AI_BRIDGE_IMAGE_ENGINES يسري دون إعادة تشغيل يدوية).
+  path.join(HERE, 'flow-image.mjs'),
+  path.join(HERE, 'flow-cdp.mjs'),
+  path.join(ROOT, '.env.local'),
   path.join(HERE, 'assistant-chat.mjs'),
   path.join(HERE, 'assistant-mcp.mjs'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'chat.ts'),
@@ -240,7 +246,9 @@ async function detectEngines() {
   const grok = findGrok()
   const gemini = findAgy()
   const apiReady = Boolean(ENV.OPENROUTER_API_KEY)
-  const imageEngines = [codexReady && 'codex', grok && 'grok', gemini && 'gemini', apiReady && 'google', apiReady && 'openai'].filter(Boolean)
+  // flow: نافذة كروم خاصة بـ Google Flow (تُفتح عند الحاجة)؛ تسجيل الدخول فيها مرة واحدة من المالك.
+  const flowReady = Boolean(findChrome(ENV))
+  const imageEngines = [codexReady && 'codex', flowReady && 'flow', grok && 'grok', gemini && 'gemini', apiReady && 'google', apiReady && 'openai'].filter(Boolean)
   engines = {
     promptEngines, imageEngine: imageEngines[0] ?? null, imageEngines,
     codex: codexReady ? codex : null, claude: claudeReady ? claude : null, grok, gemini,
@@ -861,7 +869,7 @@ async function imageViaGemini(prompt, images, files, dir, rules = lib.DRESS_IMAG
  * بلا تجميع ولا وكيل وسيط. google = Nano Banana من جوجل، openai = gpt-image. التكلفة على رصيد OpenRouter لا الاشتراكات.
  */
 const API_IMAGE_MODELS = {
-  google: () => ENV.AI_BRIDGE_GOOGLE_IMAGE_MODEL || 'google/gemini-nano-banana-2.1',
+  google: () => ENV.AI_BRIDGE_GOOGLE_IMAGE_MODEL || 'google/gemini-nano-banana-3',
   openai: () => ENV.AI_BRIDGE_OPENAI_IMAGE_MODEL || lib.DRESS_IMAGE_MODEL,
 }
 
@@ -910,7 +918,21 @@ function apiImageEngine(name) {
   }
 }
 
-const IMAGE_ENGINES = { codex: imageViaCodex, grok: imageViaGrok, gemini: imageViaGemini, google: apiImageEngine('google'), openai: apiImageEngine('openai') }
+/**
+ * Google Flow (اشتراك جوجل، Nano Banana 3، 3:2، 2K، تفكير مرتفع) بقيادة واجهته في نافذة كروم خاصة: flow-image.mjs.
+ * النص كما جُرّب في مقارنة 2026-12-10 (reports/codex-vs-nano-banana-3-2026-12-10): سطر النسبة، ثم تعريف المراجع إن تغيّرت أرقامها، ثم وصف أوبوس حرفيًا.
+ * طلب واحد في كل مرة داخل Flow؛ Codex يرسم في الوقت نفسه.
+ */
+const flowEngine = createFlowEngine({ env: ENV, log })
+async function imageViaFlow(prompt, images, files) {
+  const renumbered = images.some((image, index) => (image.number ?? index + 1) !== index + 1)
+  const legend = images.map((image, index) => `reference ${index + 1} = Image ${image.number ?? index + 1} (${image.label})`).join('; ')
+  const text = `Generate ONE landscape 3:2 image.\n\n${renumbered ? `Reference images, in order: ${legend}.\n\n` : ''}${prompt}`
+  const file = await flowEngine.draw(text, files, IMAGE_TIMEOUT_MS)
+  return checkLandscape('flow', file)
+}
+
+const IMAGE_ENGINES = { codex: imageViaCodex, flow: imageViaFlow, grok: imageViaGrok, gemini: imageViaGemini, google: apiImageEngine('google'), openai: apiImageEngine('openai') }
 
 /** رسالة عربية مفهومة للنافذة، والتفاصيل التقنية تبقى في السجل. */
 function friendlyError(error) {

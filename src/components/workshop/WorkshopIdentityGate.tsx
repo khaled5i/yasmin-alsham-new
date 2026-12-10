@@ -30,6 +30,8 @@ import {
 
 /**
  * «مين أنت؟» — بوابة الهوية على تابلت الورشة المشترك (المرحلة 1 من docs/quality-supervisor/PLAN.md).
+ * ونفسها على إيبادَي الاستقبال (kind = 'reception') بسؤال «مين عم يستخدم الإيباد؟»: المدير ابو خالد
+ * ووليد وعبد الرحمن، كل واحد يرجع لحسابه.
  *
  * تعمل فقط على جهاز سجّله المالك كتابلت ورشة (رمز في localStorage). على أي جهاز آخر تمرّر
  * أبناءها كما هم ولا تتصل بالخادم.
@@ -421,6 +423,11 @@ export default function WorkshopIdentityGate({ children }: { children: React.Rea
   }
 
   const dir = language === 'ar' ? 'rtl' : 'ltr'
+  // إيباد الاستقبال: نفس الشاشة، بسؤال يناسب المدراء
+  const isReception = device?.kind === 'reception'
+  const question = isReception
+    ? tr('مين عم يستخدم الإيباد؟', 'Who is using the iPad?')
+    : tr('مين أنت؟', 'Who are you?')
 
   return (
     <>
@@ -436,7 +443,7 @@ export default function WorkshopIdentityGate({ children }: { children: React.Rea
           className="fixed bottom-3 left-3 z-[1000] flex items-center gap-2 rounded-full border border-pink-200 bg-white/95 py-1 pl-1 pr-3 shadow-lg backdrop-blur print:hidden"
         >
           <span className="max-w-[9rem] truncate text-sm font-bold text-gray-800">
-            {current?.name ?? tr('تابلت الورشة', 'Workshop tablet')}
+            {current?.name ?? (isReception ? tr('إيباد الاستقبال', 'Reception iPad') : tr('تابلت الورشة', 'Workshop tablet'))}
           </span>
           <button
             type="button"
@@ -454,7 +461,7 @@ export default function WorkshopIdentityGate({ children }: { children: React.Rea
           dir={dir}
           role="dialog"
           aria-modal="true"
-          aria-label={tr('مين أنت؟', 'Who are you?')}
+          aria-label={question}
           className="fixed inset-0 z-[2147483000] overflow-y-auto overscroll-contain bg-gradient-to-br from-rose-50 via-pink-50 to-purple-50"
         >
           <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col items-center justify-center px-5 py-10">
@@ -464,10 +471,12 @@ export default function WorkshopIdentityGate({ children }: { children: React.Rea
                   <Lock className="h-7 w-7" />
                 </span>
                 <h1 className="text-center text-4xl font-black text-gray-900 sm:text-5xl">
-                  {tr('مين أنت؟', 'Who are you?')}
+                  {question}
                 </h1>
                 <p className="mt-3 text-center text-lg font-medium text-gray-600">
-                  {tr('اضغط على اسمك لتكمل', 'Tap your name to continue')}
+                  {isReception
+                    ? tr('اضغط على اسمك ليفتح حسابك', 'Tap your name to open your account')
+                    : tr('اضغط على اسمك لتكمل', 'Tap your name to continue')}
                 </p>
 
                 {device.members.length === 0 ? (

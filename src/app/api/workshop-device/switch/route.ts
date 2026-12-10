@@ -25,7 +25,8 @@ export const dynamic = 'force-dynamic'
  *       جُرّب على القاعدة الحية (8 ديسمبر 2026): نحو 0.65 ثانية للخطوتين، وجلسات المستخدم
  *       الأخرى (جواله) لا تتأثر.
  *
- * الشروط: جهاز فعّال، المستخدم عضو فيه، عامل فعّال (لا مدير أكبر)، والرقم السري إن كان الجهاز يطلبه.
+ * الشروط: جهاز فعّال، المستخدم عضو فيه، عامل فعّال (والمدير الأكبر على إيباد الاستقبال فقط)،
+ * والرقم السري إن كان الجهاز يطلبه.
  * الرقم: 5 محاولات خاطئة متتالية ⇒ قفل 5 دقائق (workshop_pin_check في القاعدة، ذرّي).
  * كل نتيجة تُسجَّل في workshop_identity_log.
  */
@@ -51,12 +52,12 @@ export async function POST(request: NextRequest) {
 
     const base = { device_id: device.id, user_agent: userAgent }
     const member = device.members.find(m => m.user_id === userId)
-    if (!member || !isEligibleMember(member)) {
+    if (!member || !isEligibleMember(member, device.kind)) {
       await logIdentityEvent(admin, {
         ...base,
         user_id: member ? userId : null,
         event: 'rejected',
-        detail: member ? 'member_inactive_or_not_worker' : `not_member:${userId}`,
+        detail: member ? `member_not_allowed:${device.kind}:${member.role}` : `not_member:${userId}`,
       })
       return NextResponse.json({ ok: false, code: 'not_member' }, { status: 403 })
     }

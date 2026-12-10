@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CheckCircle, Loader2, Lock, Plus, Tablet, Trash2, XCircle } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
+import { useAuthStore } from '@/store/authStore'
 import {
   WORKSHOP_DEVICE_CHANGE_EVENT,
   clearStoredDevice,
@@ -10,12 +11,14 @@ import {
   readStoredDevice,
   requestWorkshopLock,
   writeStoredDevice,
+  type SharedDeviceKind,
 } from '@/lib/workshop-device-client'
 
 /**
  * «تابلت الورشة — مين أنت؟» داخل إدارة العمال (للمدير الأكبر فقط؛ الصفحة والمسارات تفرضان ذلك).
  *
- *   • تسجيل هذا الجهاز كتابلت ورشة واختيار من يظهر على شاشته.
+ *   • تسجيل هذا الجهاز كتابلت ورشة (عمال فقط) أو كإيباد استقبال («مين عم يستخدم الإيباد؟»: المدير
+ *     الأكبر والمدراء العامّون — 10 ديسمبر 2026)، واختيار من يظهر على شاشته.
  *   • إعدادات كل جهاز: دقائق القفل والإلغاء.
  *   • قرار المالك (8 ديسمبر 2026): الاسم فقط بلا رقم سري. العمود require_pin ومسار /pins باقيان
  *     في الخادم مطفأين، وواجهة ضبط الأرقام أُزيلت من هنا حتى يطلبها المالك.
@@ -28,6 +31,7 @@ interface DeviceMemberRow { user_id: string; full_name: string; display_name: st
 interface DeviceRow {
   id: string
   name: string
+  kind: SharedDeviceKind
   require_pin: boolean
   idle_lock_minutes: number
   background_lock_minutes: number
@@ -38,6 +42,7 @@ interface DeviceRow {
 interface Candidate {
   user_id: string
   full_name: string
+  role: string
   worker_type: string | null
   has_pin: boolean
   pin_locked_until: string | null
@@ -53,6 +58,21 @@ interface LogRow {
   actor_name: string | null
 }
 interface PanelData { devices: DeviceRow[]; candidates: Candidate[]; log: LogRow[] }
+
+const KIND_LABEL: Record<SharedDeviceKind, string> = {
+  workshop: 'تابلت ورشة',
+  reception: 'إيباد استقبال',
+}
+
+const WORKER_TYPE_LABEL: Record<string, string> = {
+  general_manager: 'مدير عام',
+  workshop_manager: 'مدير ورشة',
+}
+
+function candidateTag(candidate: Candidate): string | null {
+  if (candidate.role === 'admin') return 'المدير الأكبر'
+  return candidate.worker_type ? WORKER_TYPE_LABEL[candidate.worker_type] ?? null : null
+}
 
 const EVENT_LABELS: Record<string, string> = {
   device_registered: 'تسجيل جهاز',
@@ -106,7 +126,9 @@ export default function WorkshopDevicePanel() {
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [localDeviceId, setLocalDeviceId] = useState<string | null>(null)
 
+  const currentUserId = useAuthStore(state => state.user?.id ?? null)
   const [showForm, setShowForm] = useState(false)
+  const [formKind, setFormKind] = useState<SharedDeviceKind>('workshop')
   const [formName, setFormName] = useState('تابلت الورشة')
   const [formMembers, setFormMembers] = useState<string[]>([])
   const [displayNames, setDisplayNames] = useState<Record<string, string>>({})
@@ -118,10 +140,6 @@ export default function WorkshopDevicePanel() {
     try {
       const json = await api('/api/workshop-device/devices/', { method: 'GET' }) as PanelData
       setData(json)
-      // أول تحميل: مدراء الورشة مختارون مسبقاً
-      setFormMembers(prev => prev.length > 0
-        ? prev
-        : json.candidates.filter(c => c.worker_type === 'workshop_manager').map(c => c.user_id))
     } catch (error) {
       fail(error, 'تعذّر تحميل أجهزة الورشة')
     } finally {
@@ -140,6 +158,30 @@ export default function WorkshopDevicePanel() {
     return map
   }, [data])
 
+  /** تابلت الورشة: مدراء الورشة مختارون مسبقاً. إيباد الاستقبال: حسابك أنت (الداخل على الإيباد الآن). */
+  const openForm = (kind: SharedDeviceKind) => {
+    if (showForm && formKind === kind) {
+      setShowForm(false)
+      return
+    }
+    const candidates = data?.candidates ?? []
+    const receptionCount = data?.devices.filter(d => d.kind === 'reception').length ?? 0
+    setFormKind(kind)
+    setFormName(kind === 'reception' ? `إيباد الاستقبال ${receptionCount + 1}` : 'تابلت الورشة')
+    setFormMembers(kind === 'reception'
+      ? candidates.filter(c => c.role === 'admin' && c.user_id === currentUserId).map(c => c.user_id)
+      : candidates.filter(c => c.role === 'worker' && c.worker_type === 'workshop_manager').map(c => c.user_id))
+    setDisplayNames({})
+    setMessage(null)
+    setShowForm(true)
+  }
+
+  // المدير الأكبر لا يظهر في قائمة تابلت الورشة
+  const formCandidates = useMemo(
+    () => (data?.candidates ?? []).filter(c => formKind === 'reception' || c.role === 'worker'),
+    [data, formKind]
+  )
+
   const toggleMember = (userId: string) => {
     setFormMembers(prev => prev.includes(userId) ? prev.filter(id => id !== userId) : [...prev, userId])
   }
@@ -149,12 +191,19 @@ export default function WorkshopDevicePanel() {
       setMessage({ type: 'error', text: 'اكتب اسم الجهاز واختر من يظهر على شاشته' })
       return
     }
+    const reception = formKind === 'reception'
     const ok = confirm(
-      'تسجيل هذا الجهاز كتابلت الورشة؟\n\n' +
-      '• سيسأل «مين أنت؟» عند كل فتح للموقع وبعد أي غياب.\n' +
+      (reception ? 'تسجيل هذا الجهاز كإيباد استقبال؟\n\n' : 'تسجيل هذا الجهاز كتابلت الورشة؟\n\n') +
+      (reception
+        ? '• سيسأل «مين عم يستخدم الإيباد؟» عند كل فتح للموقع وبعد أي غياب.\n'
+        : '• سيسأل «مين أنت؟» عند كل فتح للموقع وبعد أي غياب.\n') +
       '• من يمسكه يدخل باسم أي واحد من المختارين بلا كلمة مرور.\n' +
-      '• حسابك أنت يخرج من هذا الجهاز عند أول اختيار.\n\n' +
-      'سجّله فقط إذا كنت تمسك تابلت الورشة نفسه الآن، لا جوالك ولا كمبيوترك.'
+      (reception && !formMembers.includes(currentUserId ?? '')
+        ? '• حسابك أنت يخرج من هذا الجهاز عند أول اختيار.\n\n'
+        : '\n') +
+      (reception
+        ? 'سجّله فقط إذا كنت تمسك إيباد الاستقبال نفسه الآن، لا جوالك ولا كمبيوترك.'
+        : 'سجّله فقط إذا كنت تمسك تابلت الورشة نفسه الآن، لا جوالك ولا كمبيوترك.')
     )
     if (!ok) return
 
@@ -167,7 +216,7 @@ export default function WorkshopDevicePanel() {
       }))
       const json = await api('/api/workshop-device/devices/', {
         method: 'POST',
-        body: { name: formName.trim(), members, require_pin: false },
+        body: { name: formName.trim(), kind: formKind, members, require_pin: false },
       })
       const pinSet = new Set(data?.candidates.filter(c => c.has_pin).map(c => c.user_id))
       writeStoredDevice(mergeDevicePayload(json.token, {
@@ -183,7 +232,9 @@ export default function WorkshopDevicePanel() {
       setShowForm(false)
       setMessage({
         type: 'success',
-        text: 'تم تسجيل هذا الجهاز. اضغط «اقفل الآن وجرّب» لترى شاشة «مين أنت؟»، وستظهر تلقائياً عند كل فتح قادم.',
+        text: formKind === 'reception'
+          ? 'تم تسجيل هذا الإيباد. اضغط «اقفل الآن وجرّب» لترى شاشة «مين عم يستخدم الإيباد؟»، وستظهر تلقائياً عند كل فتح قادم.'
+          : 'تم تسجيل هذا الجهاز. اضغط «اقفل الآن وجرّب» لترى شاشة «مين أنت؟»، وستظهر تلقائياً عند كل فتح قادم.',
       })
       await load()
     } catch (error) {
@@ -232,22 +283,33 @@ export default function WorkshopDevicePanel() {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Tablet className="h-6 w-6 text-sky-600" />
-          <h2 className="text-lg font-bold text-gray-800">تابلت الورشة — «مين أنت؟»</h2>
+          <h2 className="text-lg font-bold text-gray-800">الأجهزة المشتركة — «مين أنت؟»</h2>
         </div>
         {!localDeviceId && !loading && data && (
-          <button
-            type="button"
-            onClick={() => { setShowForm(v => !v); setMessage(null) }}
-            className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-l from-sky-500 to-sky-600 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:from-sky-600 hover:to-sky-700"
-          >
-            <Plus className="h-4 w-4" />
-            <span>سجّل هذا الجهاز كتابلت الورشة</span>
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => openForm('workshop')}
+              className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-l from-sky-500 to-sky-600 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:from-sky-600 hover:to-sky-700"
+            >
+              <Plus className="h-4 w-4" />
+              <span>سجّل هذا الجهاز كتابلت الورشة</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openForm('reception')}
+              className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-l from-pink-500 to-rose-600 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:from-pink-600 hover:to-rose-700"
+            >
+              <Plus className="h-4 w-4" />
+              <span>سجّل هذا الجهاز كإيباد استقبال</span>
+            </button>
+          </div>
         )}
       </div>
       <p className="mb-4 text-xs leading-5 text-gray-600">
-        التابلت المشترك يسأل «مين أنت؟» عند كل فتح، وبعد دقيقتين بالخلفية، وبعد 5 دقائق بلا لمس، ومن زر «بدّل».
-        الاختيار يبدّل الحساب فعلياً، فكل اختبار وكل حركة تُسجَّل باسم صاحبها. الجوالات لا تتأثر.
+        الجهاز المشترك يسأل «مين أنت؟» (وعلى إيباد الاستقبال «مين عم يستخدم الإيباد؟») عند كل فتح، وبعد دقيقتين بالخلفية،
+        وبعد 5 دقائق بلا لمس، ومن زر «بدّل». الاختيار يبدّل الحساب فعلياً، فكل حركة تُسجَّل باسم صاحبها. الجوالات لا تتأثر.
+        المدير الأكبر يُضاف لإيباد الاستقبال فقط، لا لتابلت الورشة.
       </p>
 
       {message && (
@@ -266,7 +328,11 @@ export default function WorkshopDevicePanel() {
 
       {localDeviceId && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
-          <span className="font-semibold">هذا الجهاز الذي تستعمله الآن مسجّل كتابلت ورشة.</span>
+          <span className="font-semibold">
+            هذا الجهاز الذي تستعمله الآن مسجّل
+            {' '}
+            {data?.devices.find(d => d.id === localDeviceId)?.kind === 'reception' ? 'كإيباد استقبال' : 'كتابلت ورشة'}.
+          </span>
           <button
             type="button"
             onClick={() => requestWorkshopLock('manual')}
@@ -280,6 +346,9 @@ export default function WorkshopDevicePanel() {
 
       {showForm && data && (
         <div className="mb-5 space-y-4 rounded-xl border border-sky-100 bg-sky-50/50 p-4">
+          <p className="text-sm font-bold text-gray-800">
+            تسجيل هذا الجهاز {formKind === 'reception' ? 'كإيباد استقبال' : 'كتابلت الورشة'}
+          </p>
           <div>
             <label className="mb-2 block text-sm font-medium text-gray-700">اسم الجهاز</label>
             <input
@@ -292,11 +361,18 @@ export default function WorkshopDevicePanel() {
           </div>
           <div>
             <p className="mb-2 text-sm font-medium text-gray-700">
-              من يظهر على الشاشة؟ <span className="font-normal text-gray-500">(الاسم على البطاقة يمكن تغييره، مثلاً «أرمان»)</span>
+              من يظهر على الشاشة؟
+              {' '}
+              <span className="font-normal text-gray-500">
+                {formKind === 'reception'
+                  ? '(اختر المدير ابو خالد ووليد وعبد الرحمن، والاسم على البطاقة يمكن تغييره)'
+                  : '(الاسم على البطاقة يمكن تغييره، مثلاً «أرمان»)'}
+              </span>
             </p>
             <div className="grid gap-2 sm:grid-cols-2">
-              {data.candidates.map(candidate => {
+              {formCandidates.map(candidate => {
                 const checked = formMembers.includes(candidate.user_id)
+                const tag = candidateTag(candidate)
                 return (
                   <div
                     key={candidate.user_id}
@@ -310,6 +386,11 @@ export default function WorkshopDevicePanel() {
                         className="h-5 w-5 rounded border-gray-300 text-sky-600"
                       />
                       <span className="truncate text-sm font-semibold text-gray-800">{candidate.full_name}</span>
+                      {tag && (
+                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${candidate.role === 'admin' ? 'bg-rose-100 text-rose-700' : 'bg-gray-100 text-gray-600'}`}>
+                          {tag}
+                        </span>
+                      )}
                     </label>
                     {checked && (
                       <input
@@ -352,7 +433,7 @@ export default function WorkshopDevicePanel() {
         <>
           {data.devices.length === 0 ? (
             <p className="rounded-xl border border-dashed border-gray-300 p-4 text-sm text-gray-500">
-              لا يوجد جهاز مسجّل بعد. افتح هذه الصفحة من تابلت الورشة نفسه واضغط «سجّل هذا الجهاز كتابلت الورشة».
+              لا يوجد جهاز مسجّل بعد. افتح هذه الصفحة من الجهاز نفسه (تابلت الورشة أو إيباد الاستقبال) واضغط زر التسجيل المناسب.
             </p>
           ) : (
             <div className="grid gap-3 lg:grid-cols-2">
@@ -362,6 +443,9 @@ export default function WorkshopDevicePanel() {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="truncate font-bold text-gray-800">{device.name}</h3>
+                        <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${device.kind === 'reception' ? 'bg-rose-100 text-rose-700' : 'bg-sky-100 text-sky-700'}`}>
+                          {KIND_LABEL[device.kind] ?? KIND_LABEL.workshop}
+                        </span>
                         {device.id === localDeviceId && (
                           <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white">هذا الجهاز</span>
                         )}
@@ -383,7 +467,7 @@ export default function WorkshopDevicePanel() {
                       <span
                         key={member.user_id}
                         className={`rounded-full px-2.5 py-1 text-xs font-bold ${member.eligible ? 'bg-sky-100 text-sky-800' : 'bg-gray-100 text-gray-400 line-through'}`}
-                        title={member.eligible ? member.full_name : 'حساب موقوف: لا يظهر على الشاشة'}
+                        title={member.eligible ? member.full_name : 'حساب موقوف أو غير مسموح على هذا الجهاز: لا يظهر على الشاشة'}
                       >
                         {member.display_name || member.full_name}
                       </span>
