@@ -4,6 +4,7 @@ import StaffDeviceMarker from '@/components/StaffDeviceMarker'
 import AssistantWidget from '@/components/assistant/AssistantWidget'
 import WorkshopIdentityGate from '@/components/workshop/WorkshopIdentityGate'
 import QualityQuestionOverlay from '@/components/quality/QualityQuestionOverlay'
+import AdminIdentityQuestion from '@/components/workshop/AdminIdentityQuestion'
 
 export default function DashboardLayout({
   children,
@@ -21,6 +22,8 @@ export default function DashboardLayout({
         <AssistantWidget />
         {/* «عندك سؤال» ملء الشاشة لصاحب الاختبار، في أي صفحة من اللوحة */}
         <QualityQuestionOverlay />
+        {/* «مين أنت؟» لأجهزة حساب المدير الأكبر: سؤال مرتين بيومين، ثم تحويل الجهاز لحساب صاحبه */}
+        <AdminIdentityQuestion />
       </DashboardSessionBoundary>
     </WorkshopIdentityGate>
   )

@@ -36,6 +36,7 @@ import type { WorkerType } from '@/lib/services/worker-service'
 import StaffPermissionsEditor, { type StaffPermissionsTarget } from '@/components/workers/StaffPermissionsEditor'
 import OwnerAccountsPanel from '@/components/workers/OwnerAccountsPanel'
 import WorkshopDevicePanel from '@/components/workers/WorkshopDevicePanel'
+import AdminDevicesPanel from '@/components/workers/AdminDevicesPanel'
 import { OWNER_ROLE_LABEL, GENERAL_MANAGER_LABEL } from '@/lib/staff-permissions'
 
 export default function WorkersPage() {
@@ -435,6 +436,9 @@ export default function WorkersPage() {
 
         {/* تابلت الورشة المشترك: شاشة «مين أنت؟»، الأعضاء، الأرقام السرية، سجل الهوية */}
         <WorkshopDevicePanel />
+
+        {/* أجهزة حساب المدير الأكبر: «مين أنت؟» مرتين بيومين ثم تحويل الجهاز لصاحبه */}
+        <AdminDevicesPanel />
 
         {/* رسائل الحالة */}
         {error && (
