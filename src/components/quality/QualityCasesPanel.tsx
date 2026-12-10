@@ -16,7 +16,7 @@ import {
   type QualityOwnerCase,
 } from '@/lib/services/quality-cases-service'
 
-const STAGE_LABEL: Record<string, string> = { second_proof: 'البروفا الثانية', final_dress: 'الفستان النهائي' }
+const STAGE_LABEL: Record<string, string> = { first_proof: 'البروفا الأولى', second_proof: 'البروفا الثانية', final_dress: 'الفستان النهائي' }
 const ALTERATION_TYPE_LABEL: Record<string, string> = { first_proof: 'بروفا أولى', second_proof: 'بروفا ثانية', after_delivery: 'بعد التسليم' }
 const ERROR_TYPE_LABEL: Record<string, string> = {
   tailor_error: 'خطأ خياط', cutter_error: 'خطأ قصّاص', measurement_error: 'خطأ مقاس',

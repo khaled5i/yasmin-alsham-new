@@ -119,7 +119,10 @@ export function getQuickChecklist(stage: OrderQualityReviewStage): QuickCheckIte
   return items
 }
 
-/** المراحل التي يمكن أن تستعمل الاختبار القصير (القرار الفعلي من القاعدة). */
+/**
+ * المراحل التي يمكن أن تستعمل الاختبار القصير (القرار الفعلي من القاعدة: quick_test_stages).
+ * البروفا الأولى أُضيفت 10 ديسمبر 2026 (حسام)؛ تبقى بالاختبار القديم حتى تُضاف للإعداد.
+ */
 export function isQuickTestStage(stage: OrderQualityReviewStage | null): boolean {
-  return stage === 'second_proof' || stage === 'final_dress'
+  return stage === 'first_proof' || stage === 'second_proof' || stage === 'final_dress'
 }

@@ -28,7 +28,11 @@ export const QUALITY_PROMPT_VERSION = 1
 const RESPONSIBLE = ['tester', 'tailor', 'cutter', 'reception_measure', 'customer_request', 'normal_fit', 'unclear']
 const ANSWER_KINDS = ['specific_reason', 'generic', 'denial', 'blames_other', 'admission']
 
-const STAGE_AR = { second_proof: 'البروفا الثانية', final_dress: 'الفستان النهائي' }
+const STAGE_AR = { first_proof: 'البروفا الأولى', second_proof: 'البروفا الثانية', final_dress: 'الفستان النهائي' }
+/** سطر سياق لكل مرحلة: يمنع أن يحاسَب مختبِر البروفا الأولى على ضبط طبيعي في أول تجربة للزبونة. */
+const STAGE_NOTE = {
+  first_proof: 'البروفا الأولى أول مرة تلبس فيها الزبونة الفستان: الضبط على الجسم وتغيير الرأي فيها طبيعيان أكثر من أي مرحلة. المختبِر مسؤول فقط عما يُرى قبل وصولها (مقاس لا يطابق الطلب، تصميم لا يطابق الصورة، طرفان غير متساويين).',
+}
 const ALTERATION_TYPE_AR = { first_proof: 'بروفا أولى', second_proof: 'بروفا ثانية', after_delivery: 'بعد التسليم' }
 const ERROR_TYPE_AR = {
   tailor_error: 'خطأ خياط', cutter_error: 'خطأ قصّاص', measurement_error: 'خطأ مقاس',
@@ -214,6 +218,7 @@ export function caseMaterialText(material) {
   const test = material.test
   const lines = [
     `الطلب ${material.order_number || '—'} · المرحلة المختبَرة: ${STAGE_AR[material.stage] || material.stage}`,
+    ...(STAGE_NOTE[material.stage] ? [STAGE_NOTE[material.stage]] : []),
     '',
     '— الاختبار الذي سُجّل «ناجح» —',
   ]
@@ -390,7 +395,9 @@ export async function createQualityJobs({ db, log, askOpus }) {
       }
     }
     if (!alteration?.original_order_id) throw new Error('لا يوجد تعديل مناسب للتجربة')
-    const stage = alteration.alteration_type === 'second_proof' ? 'second_proof' : 'final_dress'
+    const stage = alteration.alteration_type === 'first_proof' || alteration.alteration_type === 'second_proof'
+      ? alteration.alteration_type
+      : 'final_dress'
     const { data: attempts } = await db.from('order_quality_review_attempts').select('id, reviewed_by')
       .eq('order_id', alteration.original_order_id).eq('stage', stage).order('created_at', { ascending: false }).limit(1)
     const row = { order_id: alteration.original_order_id, alteration_id: alteration.id, attempt_id: attempts?.[0]?.id ?? null, tester_id: attempts?.[0]?.reviewed_by ?? null, stage }

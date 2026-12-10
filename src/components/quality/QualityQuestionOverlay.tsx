@@ -33,8 +33,8 @@ export default function QualityQuestionOverlay() {
   const { tr, language, isArabic } = useTranslation()
   const { can } = useWorkerPermissions()
   const pathname = usePathname()
-  // الأسئلة تُفتح على اختبارَي البروفا الثانية والنهائي فقط: من لا يملك أحدهما لا يُسأل ولا نطلب له شيئاً.
-  const isTester = can('quality.test_second_proof') || can('quality.test_final_dress')
+  // الأسئلة تُفتح على اختبارات البروفا الأولى والثانية والنهائي: من لا يملك أحدها لا يُسأل ولا نطلب له شيئاً.
+  const isTester = can('quality.test_first_proof') || can('quality.test_second_proof') || can('quality.test_final_dress')
   const held = useSyncExternalStore(subscribeQuestionOverlayHold, isQuestionOverlayHeld, () => false)
 
   const [items, setItems] = useState<QualityMyCase[]>([])
@@ -76,7 +76,11 @@ export default function QualityQuestionOverlay() {
 
   if (!shown || !item) return null
 
-  const stageLabel = item.stage === 'final_dress' ? tr('الفستان النهائي', 'Final dress') : tr('البروفا الثانية', 'Second proof')
+  const stageLabel = item.stage === 'final_dress'
+    ? tr('الفستان النهائي', 'Final dress')
+    : item.stage === 'first_proof'
+      ? tr('البروفا الأولى', 'First proof')
+      : tr('البروفا الثانية', 'Second proof')
   const written = language === 'ar' ? item.question_ar : language === 'hi' ? item.question_hi : item.question_en
   const question = written?.trim() || tr(
     'اختبرتَ هذا الفستان وسجّلتَ أن الاختبار ناجح. بعدها سجّل الاستقبال التعديل المكتوب تحت. ما الذي حصل؟ ولماذا لم يظهر في الاختبار؟',

@@ -7,7 +7,7 @@
  */
 import { ensureValidSession, isSupabaseConfigured, supabase } from '@/lib/supabase'
 
-export type QualityCaseStage = 'second_proof' | 'final_dress'
+export type QualityCaseStage = 'first_proof' | 'second_proof' | 'final_dress'
 export type QualityCaseStatus = 'triage' | 'open' | 'answered' | 'needs_owner' | 'closed'
 export type QualityCaseClosedReason = 'not_tester' | 'accepted' | 'rejected' | 'discuss' | 'dismissed'
 export type QualityCaseDecision = 'accepted' | 'rejected' | 'discuss' | 'ask' | 'dismiss'
