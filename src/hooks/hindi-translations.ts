@@ -491,6 +491,23 @@ export const HI_PHRASES: Record<string, string> = {
   'Hide': 'छिपाएँ',
   'Show all': 'सब दिखाएँ',
   'Could not open the order': 'ऑर्डर नहीं खुल सका',
+  // مراقب الجودة — بطاقة «عندك سؤال» (QualityCasesCard)
+  'You have a question': 'आपके लिए एक सवाल है',
+  'The question stays here until you answer. The answer goes to the management.': 'जब तक आप जवाब नहीं देते, सवाल यहीं रहेगा। जवाब मैनेजमेंट के पास जाएगा।',
+  'You tested it on': 'आपने जाँच की:',
+  'You tested this dress and recorded the test as passed. After that, reception recorded the alteration below. What happened, and why did the test not catch it?': 'आपने इस ड्रेस की जाँच की और जाँच पास लिखी। उसके बाद रिसेप्शन ने नीचे लिखा बदलाव दर्ज किया। क्या हुआ था, और जाँच में यह क्यों नहीं दिखा?',
+  'What reception recorded after the test': 'जाँच के बाद रिसेप्शन ने क्या लिखा',
+  'No written text': 'कुछ लिखा नहीं है',
+  'Write your answer here in any language': 'अपना जवाब यहाँ किसी भी भाषा में लिखें',
+  'Send answer': 'जवाब भेजें',
+  'Not my responsibility (write the reason above)': 'यह मेरी ज़िम्मेदारी नहीं (कारण ऊपर लिखें)',
+  'Write the reason first': 'पहले कारण लिखें',
+  'Write your answer first': 'पहले अपना जवाब लिखें',
+  'Could not send the answer, try again': 'जवाब नहीं भेजा जा सका, दोबारा कोशिश करें',
+  'Your answer reached the management': 'आपका जवाब मैनेजमेंट तक पहुँच गया',
+  'Quality questions': 'क्वालिटी के सवाल',
+  'From today the system reviews every order automatically. Any alteration reception records after a passed test will reach you here as a question, and you must answer it.': 'आज से सिस्टम हर ऑर्डर को अपने आप जाँचता है। पास हुई जाँच के बाद रिसेप्शन जो भी बदलाव दर्ज करेगा, उसका सवाल आपको यहाँ मिलेगा और आपको उसका जवाब देना होगा।',
+  'Understood': 'समझ गया',
 }
 
 /** الهندية لنص إنجليزي مكتوب في مكانه؛ إن غاب يبقى الإنجليزي. */

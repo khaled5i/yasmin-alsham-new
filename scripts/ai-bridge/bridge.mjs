@@ -64,6 +64,8 @@ const WATCHED_FILES = [
   ...['types.ts', 'facts.ts', 'prompts.ts', 'tools.ts', 'specialists/index.ts', 'specialists/reception.ts', 'specialists/first-proof.ts', 'specialists/second-proof.ts',
     'specialists/final-dress.ts', 'specialists/alterations.ts', 'specialists/workers.ts', 'specialists/finance.ts', 'specialists/system.ts']
     .map(file => path.join(ROOT, 'src', 'lib', 'agents', file)),
+  // أسئلة الجودة: الفرز وتقييم الجواب.
+  path.join(HERE, 'quality-jobs.mjs'),
 ]
 const CODE_CHECK_MS = 30_000
 const codeStamp = () => WATCHED_FILES.map(file => { try { return fs.statSync(file).mtimeMs } catch { return 0 } }).join(':')
@@ -1036,6 +1038,19 @@ async function dailyReportRun() {
   console.log('\n— الملخص —\n' + (summary ? `${summary}\n(${model})` : note))
 }
 
+/** تجربة أسئلة الجودة بلا كتابة في القاعدة: تعديل حقيقي يُفرز ثم يُقيَّم جواب تجريبي، ويُطبع الكل. */
+async function qualityDryRun(alterationNumber, sampleAnswer) {
+  await detectEngines()
+  const { createQualityJobs } = await import('./quality-jobs.mjs')
+  const quality = await createQualityJobs({ db: supabaseClient(), log, askOpus: textViaClaude })
+  const result = await quality.dryRun(alterationNumber, sampleAnswer)
+  console.log('— المادة —\n' + result.text)
+  console.log('\n— الفرز —\n' + JSON.stringify(result.triage, null, 2))
+  console.log('\n— القرار —\n' + JSON.stringify(result.decision))
+  console.log('\n— جواب تجريبي —\n' + result.answer)
+  console.log('\n— تقييم الجواب —\n' + JSON.stringify(result.evaluation, null, 2) + `\n(${result.model})`)
+}
+
 /** تجربة محادثة المساعد بلا كتابة في القاعدة: يطبع الرد والأدوات المستعملة والاقتراحات. */
 async function assistantRun(question) {
   await detectEngines()
@@ -1406,6 +1421,16 @@ async function main() {
     log('agents disabled', String(error?.message || error).slice(0, 300))
   }
 
+  // أسئلة الجودة (quality-jobs.mjs): خامل حتى تُطبَّق هجرته ويُفعَّل cases_enabled؛ يفحص مرة كل دقيقة.
+  // استيراد وقت التشغيل: خطأ في الملف يعطّل أسئلة الجودة وحدها لا الجسر.
+  let quality = null
+  try {
+    const { createQualityJobs } = await import('./quality-jobs.mjs')
+    quality = await createQualityJobs({ db, log, askOpus: textViaClaude })
+  } catch (error) {
+    log('quality jobs disabled', String(error?.message || error).slice(0, 300))
+  }
+
   // عدة مهام معًا (افتراضيًا 3): Opus وCodex ينتظران الشبكة أغلب الوقت، فالتوازي يختصر الانتظار.
   // لا يزيد حدود الاشتراكات؛ يصل إليها أسرع فقط. AI_BRIDGE_CONCURRENCY=1 يعيد الطابور التسلسلي.
   const concurrency = Math.max(1, Math.min(6, Number(ENV.AI_BRIDGE_CONCURRENCY) || 3))
@@ -1426,8 +1451,8 @@ async function main() {
       }
     }
     // التحديث ينتظر انتهاء المهام الجارية، ولا تُستلم مهام جديدة حتى يعيد run-bridge.cmd التشغيل.
-    if (restartPending && running.size === 0 && !reporter?.isBusy() && !assistant?.isBusy() && !agents?.isBusy()) process.exit(0)
-    if (!restartPending) { void reporter?.tick(); void assistant?.tick(); void agents?.tick() }
+    if (restartPending && running.size === 0 && !reporter?.isBusy() && !assistant?.isBusy() && !agents?.isBusy() && !quality?.isBusy()) process.exit(0)
+    if (!restartPending) { void reporter?.tick(); void assistant?.tick(); void agents?.tick(); void quality?.tick() }
     try {
       if (!restartPending && Date.now() - lastAttachSweep > ATTACH_SWEEP_MS) {
         lastAttachSweep = Date.now()
@@ -1575,5 +1600,6 @@ else if (args[0] === '--draw') {
   await drawRun(path.resolve(args[1] || '.'), { tag: tagIndex > 0 ? args[tagIndex + 1] : '' })
 }
 else if (args[0] === '--daily-report') await dailyReportRun()
+else if (args[0] === '--quality-dry') await qualityDryRun(args[1] || '', args[2] || '')
 else if (args[0] === '--assistant') await assistantRun(args.slice(1).join(' ') || 'كم طلبًا مفتوحًا الآن؟')
 else await main()

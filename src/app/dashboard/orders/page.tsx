@@ -65,6 +65,7 @@ import {
 import PrintOrderModal from '@/components/PrintOrderModal'
 import OrderQualityReviewModal from '@/components/OrderQualityReviewModal'
 import QualityAlertsStrip from '@/components/quality/QualityAlertsStrip'
+import QualityCasesCard from '@/components/quality/QualityCasesCard'
 import RemainingPaymentWarningModal, { type RemainingPaymentDetails } from '@/components/RemainingPaymentWarningModal'
 import {
   autoSendOnDelivery,
@@ -1477,6 +1478,11 @@ function OrdersPageInner() {
 
         {/* تفعيل تنبيهات الجوال للخياط (يختفي حين تكون مفعّلة) */}
         {isTailorView && <WorkerPushBanner language={language} compact />}
+
+        {/* «عندك سؤال»: تعديل سجّله الاستقبال بعد اختبار ناجح أجراه الداخل (يبقى حتى يجيب) */}
+        {isWorkerView && Object.values(QUALITY_TEST_PERMISSION).some(key => can(key)) && (
+          <QualityCasesCard className="mb-6" />
+        )}
 
         {/* اختبارات تنتظر صاحب المرحلة (مدير الورشة): مرتبة بالأهم مع «اختبر الآن» */}
         {isWorkerView && Object.values(QUALITY_TEST_PERMISSION).some(key => can(key)) && (
