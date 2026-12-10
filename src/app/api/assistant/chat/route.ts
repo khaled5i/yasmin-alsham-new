@@ -34,7 +34,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // من meta فقط ما يُعرض (لا مسار العمل meta.trace ولا ما أُرسل من سياق)، والاقتراحات بنفس الطلب (طلب واحد للقاعدة).
 const MESSAGE_COLUMNS = [
   'id, role, content, status, error, created_at',
-  'progress:meta->>progress, partial:meta->>partial, orderLinks:meta->orderLinks, lessons:meta->lessons, screen:meta->screen',
+  'progress:meta->>progress, partial:meta->>partial, orderLinks:meta->orderLinks, lessons:meta->lessons, screen:meta->screen, staffMessages:meta->staffMessages',
   'callPath:meta->call->>path, callTranscript:meta->call->>transcript',
   `actions:${ASSISTANT_ACTIONS_TABLE}(id, kind, params, summary, status, result, created_at)`,
 ].join(', ')
@@ -72,6 +72,7 @@ interface MessageRow {
   orderLinks: unknown
   lessons: unknown
   screen: unknown
+  staffMessages: unknown
   callPath: string | null
   callTranscript: string | null
   actions: { id: string; kind: string; params: unknown; summary: string; status: AssistantActionView['status']; result: string | null; created_at: string }[] | null
@@ -92,6 +93,15 @@ async function loadConversation(db: SupabaseClient, userId: string, conversation
       orderLinks: row.role === 'assistant' && Array.isArray(row.orderLinks) ? row.orderLinks as AssistantOrderLink[] : undefined,
       lessons: row.role === 'assistant' && Array.isArray(row.lessons) ? row.lessons.filter((item): item is string => typeof item === 'string') : undefined,
       screen: row.role === 'assistant' ? sanitizeScreen(row.screen) : undefined,
+      staffMessages: row.role === 'assistant' && Array.isArray(row.staffMessages)
+        ? (row.staffMessages as Array<Record<string, unknown>>).filter(item => item && typeof item === 'object').slice(0, 10).map(item => ({
+          to: String(item.to ?? '').slice(0, 300),
+          text: String(item.text ?? '').slice(0, 400),
+          important: item.important === true,
+          failed: item.failed === true,
+          threadId: Array.isArray(item.threadIds) && item.threadIds.length === 1 && typeof item.threadIds[0] === 'string' ? item.threadIds[0] : null,
+        }))
+        : undefined,
       callTranscript: row.role === 'user' && row.callPath ? row.callTranscript ?? null : undefined,
       actions: [...(row.actions ?? [])].sort((a, b) => a.created_at.localeCompare(b.created_at))
         .map(({ id, kind, params, summary, status, result }) => ({

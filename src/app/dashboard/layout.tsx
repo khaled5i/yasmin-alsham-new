@@ -5,6 +5,7 @@ import AssistantWidget from '@/components/assistant/AssistantWidget'
 import WorkshopIdentityGate from '@/components/workshop/WorkshopIdentityGate'
 import QualityQuestionOverlay from '@/components/quality/QualityQuestionOverlay'
 import AdminIdentityQuestion from '@/components/workshop/AdminIdentityQuestion'
+import MessagesNotifier from '@/components/messages/MessagesNotifier'
 
 export default function DashboardLayout({
   children,
@@ -24,6 +25,8 @@ export default function DashboardLayout({
         <QualityQuestionOverlay />
         {/* «مين أنت؟» لأجهزة حساب المدير الأكبر: سؤال مرتين بيومين، ثم تحويل الجهاز لحساب صاحبه */}
         <AdminIdentityQuestion />
+        {/* «الرسائل»: عدّاد غير المقروء، بطاقة الرسالة الجديدة، و«تنويه» حتى «تم الاطلاع» */}
+        <MessagesNotifier />
       </DashboardSessionBoundary>
     </WorkshopIdentityGate>
   )

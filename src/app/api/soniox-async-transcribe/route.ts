@@ -79,7 +79,11 @@ export async function POST(request: NextRequest) {
       body: JSON.stringify({
         file_id: fileId,
         model: MODEL,
-        language_hints: ['ar'],
+        // لغة المتكلم (رسائل العمال الهنود مثلاً): تلميح إضافي، والعربية تبقى دائماً
+        language_hints: (() => {
+          const lang = formData.get('lang')
+          return typeof lang === 'string' && ['hi', 'en', 'ur', 'bn'].includes(lang) ? [lang, 'ar'] : ['ar']
+        })(),
         context: workshopSpeechContext,
       }),
     })
@@ -112,7 +116,7 @@ export async function POST(request: NextRequest) {
         const text = (transcriptData.text || '').trim()
         // ملخص التصميم وسؤال المساعد الذكي: النص كما قيل، بلا تنسيق تعليمات الورشة.
         const purpose = formData.get('purpose')
-        const transcript = purpose === 'design-summary' || purpose === 'assistant' ? text : formatWorkshopInstructions(text)
+        const transcript = purpose === 'design-summary' || purpose === 'assistant' || purpose === 'staff-message' ? text : formatWorkshopInstructions(text)
         return NextResponse.json({ text: transcript, success: true })
       }
 

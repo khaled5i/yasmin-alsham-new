@@ -1,6 +1,7 @@
 /*
  * عامل خدمة إشعارات الموظفين (طلبات المتجر الجديدة) — 18 أكتوبر 2026.
  * وتذكيرات جوال العامل (kind: 'worker') — 8 ديسمبر 2026: نص هندي ltr ورابط صفحة الطلبات.
+ * و«الرسائل» الداخلية (kind: 'staff-message') — 10 ديسمبر 2026: الصفحة المفتوحة تحدّث نفسها فوراً.
  * لا يعترض أي طلب شبكة (لا fetch handler) ولا يخزّن شيئاً: إشعارات فقط.
  */
 
@@ -28,6 +29,10 @@ self.addEventListener('push', event => {
     })
     // اللوحة مفتوحة؟ تُظهر نافذتها المنبثقة فوراً بدل انتظار الاستطلاع التالي
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    if (data.kind === 'staff-message') {
+      for (const client of windows) client.postMessage({ type: 'staff-message' })
+      return
+    }
     if (data.kind === 'worker') {
       for (const client of windows) client.postMessage({ type: 'worker-reminder' })
       return

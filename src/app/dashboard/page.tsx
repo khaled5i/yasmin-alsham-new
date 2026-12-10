@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { motion } from 'framer-motion'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
+import MessagesHeaderLink from '@/components/messages/MessagesHeaderLink'
 import { useAuthStore } from '@/store/authStore'
 import { useOrderStore } from '@/store/orderStore'
 import { useAppointmentStore } from '@/store/appointmentStore'
@@ -405,6 +406,8 @@ function DashboardContent() {
                     <p className="text-sm text-gray-600 truncate">{user?.email}</p>
                   </div>
 
+                  <MessagesHeaderLink />
+
                   {/* أيقونة جرس الإشعارات للمدير - شاشات كبيرة */}
                   {canNotifications && (
                     <Link
@@ -475,6 +478,7 @@ function DashboardContent() {
                   <span className="px-2 sm:px-3 py-1 bg-gradient-to-r from-pink-100 to-rose-100 text-pink-700 rounded-full text-xs sm:text-sm font-medium whitespace-nowrap">
                     {roleLabel}
                   </span>
+                  <MessagesHeaderLink compact />
                   {/* أيقونة جرس الإشعارات للمدير - شاشات صغيرة */}
                   {canNotifications && (
                     <Link

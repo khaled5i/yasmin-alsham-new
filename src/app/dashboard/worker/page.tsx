@@ -8,6 +8,7 @@ import { useAuthStore } from '@/store/authStore'
 import { useWorkerPermissions } from '@/hooks/useWorkerPermissions'
 import { useTranslation, applyWorkerHindiDefaultOnce } from '@/hooks/useTranslation'
 import WorkerLanguageSwitcher from '@/components/worker-tasks/WorkerLanguageSwitcher'
+import MessagesHeaderLink from '@/components/messages/MessagesHeaderLink'
 import WorkerPushBanner from '@/components/worker-tasks/WorkerPushBanner'
 import WorkerSalarySummary from '@/components/WorkerSalarySummary'
 import WorkerMonthlyStatsSection from '@/components/worker-stats/WorkerMonthlyStatsSection'
@@ -101,6 +102,9 @@ export default function WorkerDashboard() {
             <div className="flex items-center space-x-2 sm:space-x-4 space-x-reverse self-end sm:self-auto">
               {/* اختيار اللغة: الهندية أولاً (لغة العمال الافتراضية) */}
               <WorkerLanguageSwitcher language={language} onChange={changeLanguage} />
+
+              {/* الرسائل الداخلية (من المدير أو المساعد الذكي) */}
+              <MessagesHeaderLink />
 
               {/* زر تسجيل الخروج */}
               <button

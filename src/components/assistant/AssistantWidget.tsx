@@ -1457,6 +1457,18 @@ export default function AssistantWidget() {
                             <span className="truncate">افتح {screenLabel(message.screen)}</span>
                           </button>
                         )}
+                        {!mine && message.staffMessages?.map((sent, index) => (
+                          <a
+                            key={`${index}-${sent.to}`}
+                            href={sent.threadId ? `/dashboard/messages/?t=${sent.threadId}` : '/dashboard/messages/'}
+                            className={`mt-1.5 flex w-full items-start gap-1.5 rounded-xl px-3 py-2 text-xs leading-5 ${sent.failed ? 'bg-[#fdecea] text-[#b3261e]' : 'bg-[#f3eefb] text-[#5b3f8c] hover:bg-[#ebe3f7]'}`}
+                          >
+                            <Send size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+                            <span className="min-w-0 flex-1">
+                              <b>{sent.failed ? 'ما انبعتت' : sent.important ? 'تنويه انبعت' : 'انبعتت'} لـ {sent.to}:</b> {sent.text}
+                            </span>
+                          </a>
+                        ))}
                         {!mine && message.lessons?.map(lesson => (
                           <p key={lesson} className="mt-1.5 flex w-full items-start gap-1.5 rounded-xl bg-[#eef5ef] px-3 py-2 text-xs leading-5 text-[#2f5b48]">
                             <NotebookPen size={13} className="mt-0.5 shrink-0" aria-hidden="true" />

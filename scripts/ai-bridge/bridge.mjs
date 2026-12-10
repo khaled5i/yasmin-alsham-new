@@ -64,6 +64,9 @@ const WATCHED_FILES = [
   path.join(ROOT, 'src', 'lib', 'assistant', 'tools.ts'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'screen.ts'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'calls.ts'),
+  // «الرسائل» الداخلية: قلب الإرسال (المساعد يرسل للموظفين ويقرأ ردودهم).
+  path.join(ROOT, 'src', 'lib', 'staff-messages', 'core.ts'),
+  path.join(ROOT, 'src', 'lib', 'staff-messages', 'types.ts'),
   // نظام الوكلاء: المشغّل، خادم أدواته، والتعليمات والاستعلامات.
   path.join(HERE, 'agents-runner.mjs'),
   path.join(HERE, 'agents-mcp.mjs'),
@@ -1427,6 +1430,7 @@ async function main() {
   try {
     assistant = await createAssistantChat({
       root: ROOT, db, host: HOST, log, workDir: WORK_DIR, askAgent: agentViaClaude, prewarmAgent, discardAgent, sonioxKey: ENV.SONIOX_API_KEY,
+      env: ENV, webpush: loadWebPush(),
     })
   } catch (error) {
     log('assistant chat disabled', String(error?.message || error).slice(0, 300))

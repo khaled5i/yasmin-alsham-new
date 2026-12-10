@@ -16,6 +16,8 @@
 //   4أ2. ملف الزبونة (remember_customer / forget_customer_fact، src/lib/assistant/customers.ts): معلومات ثابتة عن زبونة
 //      تُحفظ في customer_facts بلا ضغطة «تنفيذ» (meta.customerFacts)، فتظهر في customer_profile في كل المحادثات القادمة.
 //      لا تُحفظ إن ضغط المدير «إيقاف».
+//   4أ3. «الرسائل» (send_staff_message، src/lib/staff-messages/core.ts): تُرسل للموظفين باسم «المساعد الذكي · بطلب المدير»
+//      داخل محادثة المدير مع كل واحد، ثم ترجمة وإشعار جوال (meta.staffMessages). لا تُرسل إن ضغط المدير «إيقاف».
 //   4ب. «افتحلي…»: أمر الفتح الذي سجّله المساعد (open_on_screen) يُحفظ في meta.screen، والزر العائم ينفّذه مرة.
 //   4ب2. مكالمات فقاعة الجوال (meta.call، src/lib/assistant/calls.ts): قبل Opus يُفرَّغ التسجيل بـ Soniox (مع ترقيم
 //      المتحدثين)، يُحفظ النص في meta.call.transcript، ويُحذف الصوت من التخزين. السؤال يُبنى من النص (buildCallQuestion).
@@ -68,6 +70,7 @@ export const ASSISTANT_TOOLS = [
   'whatsapp_inbox', 'whatsapp_conversation', 'open_on_screen', 'call_history',
   'schedule_reminder', 'list_reminders', 'cancel_reminder',
   'remember_customer', 'forget_customer_fact', 'call_transcript',
+  'send_staff_message', 'staff_messages',
 ].map(name => `mcp__yasmin__${name}`)
 
 export async function loadAssistantLib(root) {
@@ -86,13 +89,14 @@ function prepareRun(workDir) {
   const screenFile = path.join(dir, 'screen.json')
   const remindersFile = path.join(dir, 'reminders.json')
   const customerFactsFile = path.join(dir, 'customer-facts.json')
+  const staffMessagesFile = path.join(dir, 'staff-messages.json')
   const mcpConfigFile = path.join(dir, 'mcp.json')
   fs.writeFileSync(mcpConfigFile, JSON.stringify({
     mcpServers: {
       yasmin: {
         command: process.execPath,
         args: ['--no-warnings', '--experimental-strip-types', '--import', pathToFileURL(path.join(HERE, 'register-ts.mjs')).href, path.join(HERE, 'assistant-mcp.mjs')],
-        env: { ASSISTANT_PROPOSALS_FILE: proposalsFile, ASSISTANT_LESSONS_FILE: lessonsFile, ASSISTANT_PROGRESS_FILE: progressFile, ASSISTANT_SCREEN_FILE: screenFile, ASSISTANT_REMINDERS_FILE: remindersFile, ASSISTANT_CUSTOMER_FACTS_FILE: customerFactsFile },
+        env: { ASSISTANT_PROPOSALS_FILE: proposalsFile, ASSISTANT_LESSONS_FILE: lessonsFile, ASSISTANT_PROGRESS_FILE: progressFile, ASSISTANT_SCREEN_FILE: screenFile, ASSISTANT_REMINDERS_FILE: remindersFile, ASSISTANT_CUSTOMER_FACTS_FILE: customerFactsFile, ASSISTANT_STAFF_MESSAGES_FILE: staffMessagesFile },
       },
     },
   }))
@@ -101,17 +105,29 @@ function prepareRun(workDir) {
   const readScreen = () => { try { return JSON.parse(fs.readFileSync(screenFile, 'utf8')) } catch { return null } }
   const readReminders = () => { try { const ops = JSON.parse(fs.readFileSync(remindersFile, 'utf8')); return Array.isArray(ops) ? ops : [] } catch { return [] } }
   const readCustomerFacts = () => { try { const ops = JSON.parse(fs.readFileSync(customerFactsFile, 'utf8')); return Array.isArray(ops) ? ops : [] } catch { return [] } }
+  const readStaffMessages = () => { try { const ops = JSON.parse(fs.readFileSync(staffMessagesFile, 'utf8')); return Array.isArray(ops) ? ops : [] } catch { return [] } }
   const readProgress = () => { try { return fs.readFileSync(progressFile, 'utf8').trim().slice(0, 80) } catch { return '' } }
   const cleanup = () => { try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* */ } }
-  return { dir, mcpConfigFile, readProposals, readLessons, readProgress, readScreen, readReminders, readCustomerFacts, cleanup }
+  return { dir, mcpConfigFile, readProposals, readLessons, readProgress, readScreen, readReminders, readCustomerFacts, readStaffMessages, cleanup }
 }
 
 /**
  * db: عميل الخدمة · host: اسم الكمبيوتر · log: سجل الجسر · workDir: مجلد مؤقت
  * askAgent({ system, text, mcpConfigFile, allowedTools, cwd, timeoutMs }) ⇒ { text, model, toolCalls } (يرمي عند الفشل)
  */
-export async function createAssistantChat({ root, db, host, log, workDir, askAgent, prewarmAgent = null, discardAgent = null, sonioxKey = '' }) {
+export async function createAssistantChat({ root, db, host, log, workDir, askAgent, prewarmAgent = null, discardAgent = null, sonioxKey = '', env = {}, webpush = null }) {
   const lib = await loadAssistantLib(root)
+  // «الرسائل»: نفس قلب الإرسال الذي يستعمله الموقع. غيابه (ملف ناقص) لا يوقف المساعد.
+  let staffCore = null
+  try { staffCore = await import(pathToFileURL(path.join(root, 'src', 'lib', 'staff-messages', 'core.ts')).href) } catch (error) {
+    log('assistant: staff messages unavailable', String(error?.message || error).slice(0, 200))
+  }
+  const staffDeps = {
+    webpush,
+    vapid: { publicKey: String(env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? '').trim(), privateKey: String(env.VAPID_PRIVATE_KEY ?? '').trim(), subject: String(env.VAPID_SUBJECT ?? '').trim() },
+    openaiKey: String(env.OPENAI_API_KEY ?? '').trim() || null,
+    log,
+  }
 
   // نسخة Opus جاهزة للرد التالي (prewarmAgent في bridge.mjs): نفس التعليمات والأدوات، وملف MCP خاص بها.
   // تُستعمل مرة واحدة ثم تُحضَّر غيرها؛ وإن ماتت أو طال انتظارها تُرمى ويُرجع للتشغيل العادي.
@@ -200,7 +216,7 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
         warm: warm?.proc,
         onText,
       })
-      return { text: lib.cleanAssistantReply(reply.text), model: reply.model, toolCalls: reply.toolCalls, trace: reply.trace ?? [], proposals: run.readProposals(), lessons: run.readLessons(), screen: run.readScreen(), reminders: run.readReminders(), customerFacts: run.readCustomerFacts() }
+      return { text: lib.cleanAssistantReply(reply.text), model: reply.model, toolCalls: reply.toolCalls, trace: reply.trace ?? [], proposals: run.readProposals(), lessons: run.readLessons(), screen: run.readScreen(), reminders: run.readReminders(), customerFacts: run.readCustomerFacts(), staffMessages: run.readStaffMessages() }
     } finally {
       if (watcher) clearInterval(watcher)
       run.cleanup()
@@ -246,6 +262,31 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
       if (data) done.push({ op: 'cancel', id: data.id, title: data.title })
     }
     for (const item of done) log('assistant reminder', item.op, item.title, item.dueAt ?? '')
+    return done
+  }
+
+  /**
+   * «الرسائل»: كل عملية = رسالة لموظف أو أكثر (كل واحد بمحادثته مع صاحب الطلب). يرجع ما أُرسل لـ meta.staffMessages.
+   * المستلمون تحقق منهم خادم الأدوات (matchStaffName)؛ الترجمة والإشعار بعد الحفظ ولا ينتظرهما الرد.
+   */
+  async function saveStaffMessages(ops, message) {
+    const done = []
+    if (!staffCore) return done
+    for (const op of ops.filter(item => Array.isArray(item?.to_ids) && item.to_ids.length && typeof item.text === 'string').slice(0, 10)) {
+      try {
+        const created = await staffCore.createStaffMessages(db, {
+          senderKind: 'assistant', requestedBy: message.user_id, to: op.to_ids, mode: 'separate',
+          body: op.text, important: op.important === true, orderId: op.order_id ?? null, orderNumber: op.order_number ?? null,
+          sourceRef: `assistant:${message.id}`,
+        })
+        Promise.resolve(staffCore.deliverStaffMessages(db, created, staffDeps)).catch(() => {})
+        done.push({ to: op.everyone ? `الكل (${created.length})` : (op.to_names ?? []).join('، '), text: op.text.slice(0, 400), important: op.important === true, threadIds: created.map(item => item.threadId) })
+        log('assistant staff message', created.length, 'recipient(s)', op.important ? 'important' : '')
+      } catch (error) {
+        log('assistant: staff message failed', String(error?.message || error).slice(0, 200))
+        done.push({ to: (op.to_names ?? []).join('، '), text: op.text.slice(0, 400), failed: true })
+      }
+    }
     return done
   }
 
@@ -400,12 +441,14 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
       const learned = reply.lessons.length ? await saveLessons(reply.lessons, [...notes, ...lessons], message.id) : []
       const scheduled = reply.reminders?.length ? await saveReminders(reply.reminders, message) : []
       const remembered = reply.customerFacts?.length ? await saveCustomerFacts(reply.customerFacts, message) : []
+      const messaged = reply.staffMessages?.length ? await saveStaffMessages(reply.staffMessages, message) : []
       const { data: saved, error } = await db.from(messages).insert({
         conversation_id: message.conversation_id, user_id: message.user_id, role: 'assistant', status: 'done',
         content: reply.text || 'لم أستطع صياغة رد. أعد صياغة السؤال.', reply_to: message.id, model: reply.model,
         meta: { toolCalls: reply.toolCalls, seconds: Math.round((Date.now() - started) / 1000), ...(links.length ? { orderLinks: links } : {}), ...(learned.length ? { lessons: learned } : {}),
           ...(scheduled.length ? { reminders: scheduled } : {}),
           ...(remembered.length ? { customerFacts: remembered } : {}),
+          ...(messaged.length ? { staffMessages: messaged } : {}),
           ...(reply.screen ? { screen: reply.screen } : {}),
           trace: reply.trace, contextSent: { notes: notes.length, lessons: lessons.length, history: history.length, page: meta.context?.path ?? null } },
         bridge_host: host, finished_at: new Date().toISOString(),
