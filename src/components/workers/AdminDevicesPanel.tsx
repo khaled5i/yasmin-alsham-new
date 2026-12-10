@@ -109,7 +109,7 @@ export default function AdminDevicesPanel() {
       return { text: `معتمد لـ ${name(device.confirmed_user_id)}`, tone: 'bg-emerald-100 text-emerald-800' }
     }
     if (device.pending_user_id) {
-      return { text: `جاوب «${name(device.pending_user_id)}» مرة — بانتظار التأكيد بيوم ثاني`, tone: 'bg-amber-100 text-amber-800' }
+      return { text: `محوَّل لـ ${name(device.pending_user_id)} بعد إجابة واحدة — بانتظار التأكيد بيوم ثاني`, tone: 'bg-amber-100 text-amber-800' }
     }
     if (device.mismatch_count > 0) {
       return { text: `الإجابتان اختلفتا (${device.mismatch_count}) — رح ينسأل مرتين من جديد`, tone: 'bg-rose-100 text-rose-800' }
@@ -136,8 +136,9 @@ export default function AdminDevicesPanel() {
         <h2 className="text-lg font-bold text-gray-800">أجهزة حساب المدير الأكبر — «مين أنت؟»</h2>
       </div>
       <p className="mb-4 text-xs leading-5 text-gray-600">
-        كل جهاز يدخل بحساب المدير الأكبر (غير تابلت الورشة وإيبادات الاستقبال) ينسأل «مين أنت؟» مرتين بيومين مختلفين.
-        إذا تطابقت الإجابتان يصير الجهاز لصاحبها، وكل دخول بحساب المدير الأكبر عليه يتحوّل تلقائياً لحسابه.
+        كل جهاز يدخل بحساب المدير الأكبر (غير تابلت الورشة وإيبادات الاستقبال) ينسأل «مين أنت؟» ويتحوّل فوراً لحساب المختار.
+        بيوم ثاني ينسأل مرة ثانية للتأكيد: إذا تطابقت الإجابتان يصير الجهاز لصاحبها نهائياً، وإذا اختلفتا يطلع من الحساب وينسأل من جديد.
+        وكل دخول بحساب المدير الأكبر على جهاز له صاحب يتحوّل تلقائياً لحسابه.
       </p>
 
       {loading ? (
@@ -167,7 +168,7 @@ export default function AdminDevicesPanel() {
                   </div>
                   <span className={`inline-block rounded-full px-2.5 py-1 text-xs font-bold ${state.tone}`}>{state.text}</span>
                   <p className="mt-2 text-xs text-gray-500">
-                    آخر حساب أدمن عليه: {name(device.last_signed_in_user_id)} · آخر ظهور: {formatWhen(device.last_seen_at)}
+                    آخر حساب عليه: {name(device.last_signed_in_user_id)} · آخر ظهور: {formatWhen(device.last_seen_at)}
                   </p>
                 </div>
               )

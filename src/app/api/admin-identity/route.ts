@@ -7,17 +7,22 @@ import { ADMIN_IDENTITY_OPTIONS, adminIdentityOptionName } from '@/lib/admin-ide
 export const dynamic = 'force-dynamic'
 
 /**
- * «مين أنت؟» لأجهزة حساب المدير الأكبر — للمتصل بحساب admin فقط.
- * (طلب المالك 10 ديسمبر 2026؛ التفاصيل في src/lib/admin-identity.ts)
+ * «مين أنت؟» لأجهزة حساب المدير الأكبر (طلب المالك 10 ديسمبر 2026؛ التفاصيل في src/lib/admin-identity.ts)
  *
- * POST { action: 'status', device_key }          → ask (step 1|2) | wait | confirmed (+ needs_switch)
+ * القاعدة (تعديل المالك نفس اليوم): الجهاز يتحوّل لحساب المختار من أول إجابة، والإجابة الثانية بيوم
+ * آخر للتأكيد فقط. تطابقتا ⇒ معتمد نهائياً. اختلفتا ⇒ تُمسحان؛ والجهاز إن كان على حساب ليس admin
+ * يخرج منه (لا نُصدر جلسة admin لغير admin)، ويُسأل من جديد مرتين من اليوم التالي.
+ *
+ * POST { action: 'status', device_key }          → ask (step 1|2) | switch (owner) | none
+ *        المتصل: admin، أو صاحب الإجابة الأولى على هذا الجهاز (ليُسأل السؤال الثاني من حسابه).
  * POST { action: 'answer', device_key, user_id } → admin_identity_answer في القاعدة (ذرّي)
- * POST { action: 'switch', device_key }          → رمز دخول لمرة واحدة لصاحب الجهاز المعتمد
- *        (generateLink magiclink بلا بريد، والمتصفح يحوّله بـ verifyOtp — نفس تبديل تابلت الورشة).
+ *        → provisional | confirmed | mismatch (sign_out) | none
+ * POST { action: 'switch', device_key }          → للمتصل admin فقط: رمز دخول لمرة واحدة لصاحب الجهاز
+ *        (المعتمد، أو صاحب الإجابة الأولى). generateLink magiclink بلا بريد ⇒ verifyOtp في المتصفح.
  * GET                                            → الأجهزة وإجاباتها وآخر السجل (لإدارة العمال)
  * DELETE ?id=                                    → مسح جهاز ⇒ يُسأل من جديد مرتين
  *
- * إصدار جلسة لحساب آخر مسموح هنا لأن المتصل مدير أكبر أصلاً، ولصاحب الجهاز المعتمد فقط.
+ * إصدار جلسة لحساب آخر مسموح فقط لمتصل admin (يملك كل شيء أصلاً)، وفقط لصاحب هذا الجهاز.
  */
 
 const fail = (code: string, status = 400) => NextResponse.json({ ok: false, code }, { status })
@@ -52,21 +57,31 @@ async function findDevice(admin: SupabaseClient, key: string): Promise<DeviceRow
   return (data as DeviceRow | null) ?? null
 }
 
-function statusOf(device: DeviceRow | null, callerId: string) {
+const ownerOf = (id: string) => ({ id, name: adminIdentityOptionName(id) ?? '' })
+
+/** صاحب الجهاز الحالي: المعتمد، وإلا صاحب الإجابة الأولى. */
+const deviceOwnerId = (device: DeviceRow | null) => device?.confirmed_user_id ?? device?.pending_user_id ?? null
+
+function statusOf(device: DeviceRow | null, callerId: string, callerIsAdmin: boolean) {
+  const none = { state: 'none' as const }
   if (device?.confirmed_user_id) {
-    return {
-      state: 'confirmed' as const,
-      owner: { id: device.confirmed_user_id, name: adminIdentityOptionName(device.confirmed_user_id) ?? '' },
-      needs_switch: device.confirmed_user_id !== callerId,
-    }
+    return callerIsAdmin && device.confirmed_user_id !== callerId
+      ? { state: 'switch' as const, owner: ownerOf(device.confirmed_user_id) }
+      : none
   }
   const canAsk = !device?.last_answer_at || riyadhDay(new Date()) > riyadhDay(device.last_answer_at)
-  if (!canAsk) return { state: 'wait' as const }
-  return { state: 'ask' as const, step: device?.pending_user_id ? 2 : 1 }
+  if (device?.pending_user_id) {
+    if (canAsk && (callerIsAdmin || device.pending_user_id === callerId)) return { state: 'ask' as const, step: 2 }
+    if (callerIsAdmin && device.pending_user_id !== callerId) {
+      return { state: 'switch' as const, owner: ownerOf(device.pending_user_id) }
+    }
+    return none
+  }
+  return callerIsAdmin && canAsk ? { state: 'ask' as const, step: 1 } : none
 }
 
 export async function POST(request: NextRequest) {
-  const auth = await requireAdmin(request)
+  const auth = await requireActiveStaff(request)
   if (!auth.ok) return auth.response
   const admin = getStaffServiceClient()
   if (!admin) return fail('server', 500)
@@ -80,18 +95,27 @@ export async function POST(request: NextRequest) {
   const key = body.device_key
   if (!isPlausibleDeviceToken(key)) return fail('bad_request')
   const callerId = auth.staff.userId
+  const callerIsAdmin = auth.staff.role === 'admin'
   const userAgent = request.headers.get('user-agent')?.slice(0, 300) ?? null
 
   try {
+    const device = await findDevice(admin, key)
+    // غير الـ admin لا يرى ولا يجيب إلا على جهاز هو صاحب إجابته الأولى أو المعتمد له
+    const related = !!device && (device.pending_user_id === callerId || device.confirmed_user_id === callerId)
+    if (!callerIsAdmin && !related) {
+      return body.action === 'status'
+        ? NextResponse.json({ ok: true, state: 'none' }, noStore)
+        : fail('not_allowed', 403)
+    }
+
     if (body.action === 'status') {
-      const device = await findDevice(admin, key)
       if (device) {
         await admin
           .from('admin_identity_devices')
           .update({ last_seen_at: new Date().toISOString(), last_signed_in_user_id: callerId })
           .eq('id', device.id)
       }
-      return NextResponse.json({ ok: true, ...statusOf(device, callerId), options: ADMIN_IDENTITY_OPTIONS }, noStore)
+      return NextResponse.json({ ok: true, ...statusOf(device, callerId, callerIsAdmin), options: ADMIN_IDENTITY_OPTIONS }, noStore)
     }
 
     if (body.action === 'answer') {
@@ -114,17 +138,28 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({
           ok: true,
           state: 'confirmed',
-          owner: { id: result.user_id, name: adminIdentityOptionName(result.user_id) ?? '' },
-          needs_switch: result.user_id !== callerId,
+          owner: ownerOf(result.user_id),
+          needs_switch: callerIsAdmin && result.user_id !== callerId,
         }, noStore)
       }
-      return NextResponse.json({ ok: true, state: 'wait', step: result.step ?? null }, noStore)
+      if (result.step === 1) {
+        return NextResponse.json({
+          ok: true,
+          state: 'provisional',
+          owner: ownerOf(userId),
+          needs_switch: callerIsAdmin && userId !== callerId,
+        }, noStore)
+      }
+      if (result.step === 'mismatch') {
+        return NextResponse.json({ ok: true, state: 'mismatch', sign_out: !callerIsAdmin }, noStore)
+      }
+      return NextResponse.json({ ok: true, state: 'none' }, noStore)
     }
 
     if (body.action === 'switch') {
-      const device = await findDevice(admin, key)
-      const ownerId = device?.confirmed_user_id
-      if (!device || !ownerId) return fail('not_confirmed', 409)
+      if (!callerIsAdmin) return fail('not_admin', 403)
+      const ownerId = deviceOwnerId(device)
+      if (!device || !ownerId) return fail('no_owner', 409)
       if (ownerId === callerId) return fail('same_user', 409)
 
       const { data: owner, error: ownerError } = await admin

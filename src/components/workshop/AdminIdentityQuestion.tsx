@@ -3,11 +3,14 @@
 /**
  * «مين أنت؟» لأجهزة حساب المدير الأكبر (طلب المالك 10 ديسمبر 2026).
  *
- * يعمل فقط إذا كان الداخل بحساب admin، وعلى جهاز ليس تابلت ورشة ولا إيباد استقبال
- * (تلك لها شاشتها WorkshopIdentityGate). على غير ذلك لا يرسم شيئاً ولا يتصل بالخادم.
+ * يعمل إذا كان الداخل بحساب admin، أو على جهاز سبق أن دخل بحساب admin (مفتاحه في localStorage)
+ * ليُسأل السؤال الثاني من حساب من اختير. لا يعمل على تابلت الورشة ولا إيباد الاستقبال
+ * (تلك لها شاشتها WorkshopIdentityGate).
  *
- *  • السؤال يطلع مرة باليوم على الأكثر، مرتين بيومين مختلفين. تطابقت الإجابتان ⇒ الجهاز لصاحبها.
- *  • جهاز معتمد: كل دخول بحساب admin عليه يتحوّل تلقائياً لحساب صاحبه (جلسة جديدة، ثم إعادة تحميل).
+ *  • السؤال يطلع مرة باليوم على الأكثر. الإجابة الأولى تحوّل الجهاز فوراً لحساب المختار (تعديل المالك
+ *    10 ديسمبر 2026)، والثانية بيوم آخر للتأكيد: تطابقتا ⇒ الجهاز لصاحبه نهائياً؛ اختلفتا ⇒ يخرج الحساب
+ *    من الجهاز (إن لم يكن admin) ويُعاد السؤال مرتين من جديد.
+ *  • كل دخول بحساب admin على جهاز له صاحب يتحوّل تلقائياً لحساب صاحبه (جلسة جديدة، ثم إعادة تحميل).
  *    إذا صاحبه هو نفس الحساب الداخل (المدير ابو خالد على حسابه) لا يتغير شيء.
  *  • صفحة إدارة العمال لا يُعرض فوقها السؤال (حتى يمكن تسجيل إيباد استقبال جديد منها)، لكن التحويل
  *    لجهاز معتمد يحدث فيها أيضاً.
@@ -40,10 +43,19 @@ const CARD_COLORS = [
   'from-violet-500 to-purple-600',
 ]
 
-function readOrCreateDeviceKey(): string | null {
+function readDeviceKey(): string | null {
   try {
     const existing = window.localStorage.getItem(ADMIN_DEVICE_STORAGE_KEY)
-    if (existing && /^[A-Za-z0-9_-]{43}$/.test(existing)) return existing
+    return existing && /^[A-Za-z0-9_-]{43}$/.test(existing) ? existing : null
+  } catch {
+    return null
+  }
+}
+
+function readOrCreateDeviceKey(): string | null {
+  try {
+    const existing = readDeviceKey()
+    if (existing) return existing
     const bytes = new Uint8Array(32)
     crypto.getRandomValues(bytes)
     const key = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -56,8 +68,9 @@ function readOrCreateDeviceKey(): string | null {
 
 interface AdminIdentityResponse {
   ok: true
-  state?: 'ask' | 'wait' | 'confirmed'
+  state?: 'ask' | 'switch' | 'none' | 'provisional' | 'confirmed' | 'mismatch'
   needs_switch?: boolean
+  sign_out?: boolean
   owner?: { id: string; name: string }
   options?: AdminIdentityOption[]
   token_hash?: string
@@ -127,10 +140,23 @@ export default function AdminIdentityQuestion() {
     }
   }, [])
 
+  // الإجابتان اختلفتا والجهاز على حساب ليس admin: يخرج هذا الحساب من هذا الجهاز فقط
+  const signOutHere = useCallback(async () => {
+    beginWorkshopIdentitySwitch()
+    try {
+      await supabase.auth.signOut({ scope: 'local' })
+    } catch { /* نكمل للخروج على أي حال */ }
+    USER_STORAGE_KEYS.forEach(storageKey => window.localStorage.removeItem(storageKey))
+    invalidateStaffPermissionsCache()
+    useAuthStore.setState({ user: null, lastVerifiedAt: null })
+    window.location.replace('/login/')
+  }, [])
+
   useEffect(() => {
-    if (!isAdmin || !userId) return
+    if (!userId) return
     if (readStoredDevice()) return // تابلت الورشة / إيباد الاستقبال: لها شاشتها
-    const key = readOrCreateDeviceKey()
+    // غير الـ admin: فقط على جهاز سبق أن دخل بحساب admin (للسؤال الثاني من حساب المختار)
+    const key = isAdmin ? readOrCreateDeviceKey() : readDeviceKey()
     if (!key) return
     keyRef.current = key
     let cancelled = false
@@ -139,7 +165,7 @@ export default function AdminIdentityQuestion() {
       .then(result => {
         if (cancelled || !result) return
         if (Array.isArray(result.options)) setOptions(result.options)
-        if (result.state === 'confirmed' && result.needs_switch) {
+        if (result.state === 'switch') {
           void switchToOwner(String(result.owner?.name ?? ''))
         } else {
           setAsking(result.state === 'ask')
@@ -161,8 +187,11 @@ export default function AdminIdentityQuestion() {
         return
       }
       setAsking(false)
-      if (result.state === 'confirmed' && result.needs_switch) {
+      if ((result.state === 'provisional' || result.state === 'confirmed') && result.needs_switch) {
         void switchToOwner(String(result.owner?.name ?? option.name))
+      } else if (result.state === 'mismatch') {
+        toast.error('الإجابة ما طابقت المرة الماضية، رح ننسأل من جديد')
+        if (result.sign_out) await signOutHere()
       } else {
         toast.success(`شكراً ${option.name}`)
       }
