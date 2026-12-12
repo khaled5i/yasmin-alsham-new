@@ -641,24 +641,43 @@ public final class BubbleService extends Service implements CallRecordings.Notif
     private static final int CARD_LOADING = 0, CARD_CACHED = 1, CARD_FRESH = 2, CARD_OFFLINE = 3;
     private FrameLayout cardFrame;
 
+    /** رقم عم ندوّر عليه هلق بلا بطاقة ظاهرة: الحدث يصل مرتين أحيانًا، فما نبعت طلبين. */
+    private String pendingLookup = "";
+
+    /**
+     * البطاقة للزبونة المسجلة بالنظام بس (قرار المالك 2026-12-12): رقم مو بالنظام ما بيطلّع بطاقة أبدًا.
+     * لهيك ما في بطاقة «عم جيب معلوماتها…» لرقم ما منعرفه: الزبونة المحفوظة بالذاكرة بتطلع فورًا،
+     * والباقي بيطلع بس لما يرجع الجواب ويطلع الرقم إله طلبات أو تعديلات. زر «جرّب البطاقة» بيضل يورجي كل شي.
+     */
     private void lookupCaller(String phone, String direction, boolean test) {
         if (phone == null || phone.trim().isEmpty()) return;
         if ((!prefs.callerCard() && !test) || !Settings.canDrawOverlays(this)) return;
         if (!test && prefs.isMuted(phone)) return; // «لا تقترح بطاقة لهذا الرقم»
-        if (!test && phone.equals(cardPhone) && card != null) return; // الحدث يصل مرتين أحيانًا
+        if (!test && phone.equals(cardPhone) && (card != null || phone.equals(pendingLookup))) return; // الحدث يصل مرتين أحيانًا
         cardPhone = phone;
+        pendingLookup = phone;
         JSONObject cached = cachedCaller(phone);
         String contact = CallRecordings.contactName(this, phone);
-        showCard(phone, direction, cached, contact, cached == null ? CARD_LOADING : CARD_CACHED);
+        if (test || Api.isCustomer(cached)) showCard(phone, direction, cached, contact, cached == null ? CARD_LOADING : CARD_CACHED);
         callerWorker.execute(() -> {
             try {
                 JSONObject caller = Api.caller(this, phone);
                 cacheCaller(phone, caller);
-                main.post(() -> { if (phone.equals(cardPhone) && card != null) showCard(phone, direction, caller, contact, CARD_FRESH); });
+                main.post(() -> {
+                    if (phone.equals(pendingLookup)) pendingLookup = "";
+                    if (!phone.equals(cardPhone)) return;
+                    if (test || Api.isCustomer(caller)) {
+                        // بعد ما تخلص المكالمة ما منطلّع بطاقة جديدة (كانت رح تضل معلّقة)
+                        if (card != null || inCall || test) showCard(phone, direction, caller, contact, CARD_FRESH);
+                    } else {
+                        hideCard(); // كانت محفوظة كزبونة وهلق ما إلها شي بالنظام
+                    }
+                });
             } catch (Exception error) {
                 main.post(() -> {
+                    if (phone.equals(pendingLookup)) pendingLookup = "";
                     if (test) { showError(Api.friendly(error)); return; }
-                    if (phone.equals(cardPhone) && card != null && cached == null) showCard(phone, direction, null, contact, CARD_OFFLINE);
+                    // بلا نت: الزبونة المحفوظة بتضل بطاقتها ظاهرة، والرقم المجهول ما بيطلّع شي
                 });
             }
         });

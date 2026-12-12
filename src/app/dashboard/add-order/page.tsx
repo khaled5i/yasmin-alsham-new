@@ -545,7 +545,7 @@ function AddOrderContent() {
   const [saveError, setSaveError] = useState<string | null>(null)
 
   // التحقق الموحّد من الحقول الإجبارية في قسم المعلومات الأساسية.
-  // عند وجود نقص، نُعيد المستخدم إلى أعلى الصفحة حيث يوجد القسم.
+  // عند وجود نقص، نمرّر الشاشة لقسم المعلومات الأساسية (صار آخر قسم بالصفحة).
   const requireBasicInformation = useCallback((): boolean => {
     let errorMessage: string | null = null
 
@@ -562,7 +562,7 @@ function AddOrderContent() {
     if (!errorMessage) return true
 
     setSaveError(errorMessage)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    document.getElementById('basic-information-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     return false
   }, [
     formData.clientName,
@@ -1773,8 +1773,156 @@ function AddOrderContent() {
           className="max-w-4xl mx-auto"
         >
           <form onSubmit={requestSaveOrder} className="space-y-8" noValidate>
-            {/* المعلومات الأساسية */}
+            {/* التعليقات الصوتية على صورة الفستان */}
+            <div className="bg-white/80 backdrop-blur-sm rounded-2xl p-6 sm:p-8 border border-pink-100">
+              <h3 className="text-lg sm:text-xl font-bold text-gray-800 mb-4 sm:mb-6 flex items-center space-x-2 space-x-reverse">
+                <Ruler className="w-5 h-5 text-pink-600" />
+                <span>تعليقات على التصميم</span>
+              </h3>
+
+              {/* التبديل بين الرسمة الأصلية والتصميم النهائي (نصفا صورة الفستان المولّدة) */}
+              <DesignModeToggle
+                mode={showFinalDesign ? 'final' : 'sketch'}
+                onChange={handleDesignModeChange}
+                finalAvailable={hasFinalDesign(formData.finalDesignComments)}
+                disabled={isSubmitting}
+              />
+
+              <div className="relative">
+              <DesignLayer active={!showFinalDesign}>
+              <InteractiveImageAnnotation
+                ref={annotationRef}
+                imageSrc="/front2.png"
+                annotations={formData.imageAnnotations}
+                onAnnotationsChange={handleImageAnnotationsChange}
+                drawings={formData.imageDrawings}
+                onDrawingsChange={handleImageDrawingsChange}
+                customImage={customDesignImageFile}
+                onImageChange={handleDesignImageChange}
+                disabled={isSubmitting}
+                savedComments={formData.savedDesignComments}
+                onSavedCommentsChange={handleSavedCommentsChange}
+                showSaveButton={true}
+                currentImageBase64={formData.customDesignImage}
+                initialView={restoredActiveView}
+                onViewChange={handleViewChange}
+                designSummaryNotes={formData.designSummaryNotes}
+                onDesignSummaryNotesChange={handleDesignSummaryNotesChange}
+                highlightSummaryButton={highlightSummary}
+              />
+
+              {/* زر حفظ التصاميم على الجهاز */}
+              {(formData.savedDesignComments.some(c => c.compositeImage) || formData.imageAnnotations.length > 0 || formData.imageDrawings.length > 0) && (
+                <button
+                  type="button"
+                  onClick={handleDownloadDesigns}
+                  className="mt-4 w-full flex items-center justify-center gap-2 px-4 py-3 bg-gradient-to-r from-blue-500 to-blue-600 text-white rounded-xl hover:from-blue-600 hover:to-blue-700 transition-all duration-200 shadow-md hover:shadow-lg"
+                >
+                  <Download className="w-5 h-5" />
+                  <span className="font-medium">حفظ التصاميم</span>
+                </button>
+              )}
+              </DesignLayer>
+
+              {hasFinalDesign(formData.finalDesignComments) && (
+                <DesignLayer active={showFinalDesign}>
+                  <FinalDesignEditor
+                    key={finalDesignVersion}
+                    ref={finalEditorRef}
+                    comments={formData.finalDesignComments}
+                    onCommentsChange={comments => setFormData(prev => ({ ...prev, finalDesignComments: comments }))}
+                    disabled={isSubmitting}
+                  />
+                </DesignLayer>
+              )}
+              </div>
+            </div>
+
+            {/* ملخص التصميم الصوتي */}
+            {formData.designSummaryNotes.length > 0 && (
+              <DesignSummarySection
+                notes={formData.designSummaryNotes}
+                onBusyChange={busy => { summaryBusyRef.current = busy }}
+                onNotesChange={handleDesignSummaryNotesChange}
+                getDesignImages={getDesignImagesForSummary}
+              />
+            )}
+
+            {/* صور التصميم */}
+            <div className="bg-white/80 backdrop-blur-sm rounded-2xl p-8 border border-pink-100 relative z-20">
+              <h3 className="text-xl font-bold text-gray-800 mb-6 flex items-center space-x-2 space-x-reverse">
+                <ImageIcon className="w-5 h-5 text-pink-600" />
+                <span>{t('design_images')}</span>
+              </h3>
+
+              <ImageUpload
+                images={formData.images}
+                onImagesChange={(images) => {
+                  // رفع صور جديدة (لا حذف أو ترتيب) يطلق «التوليد التلقائي» إن كان مفعّلًا.
+                  if (images.length > formData.images.length) setDesignUploadSignal(signal => signal + 1)
+                  handleInputChange('images', images)
+                }}
+                maxImages={999}
+                acceptVideo={true}
+                alwaysShowDeleteOnMobileAndTablet={true}
+              />
+
+              {/* روابط التصميم */}
+              <div className="mt-6 pt-6 border-t border-pink-100">
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  {t('design_links_label')}
+                </label>
+                <textarea
+                  value={formData.designLinks}
+                  onChange={(e) => handleInputChange('designLinks', e.target.value)}
+                  placeholder={t('design_links_placeholder')}
+                  rows={3}
+                  disabled={isSubmitting}
+                  className="w-full px-4 py-3 text-sm border border-gray-300 rounded-xl focus:ring-2 focus:ring-pink-400 focus:border-pink-400 transition-all resize-none disabled:opacity-50 disabled:cursor-not-allowed"
+                  dir="ltr"
+                />
+              </div>
+
+            </div>
+
+            {/* صورة الفستان بالذكاء الاصطناعي — تُحفظ روابطها مع الطلب عند الإرسال */}
+            <DressImageGenerator
+              className="bg-white/80 backdrop-blur-sm rounded-2xl p-8 border border-pink-100"
+              photos={formData.images}
+              autoGenerateSignal={designUploadSignal}
+              designChangedAt={designChangedAt}
+              hasDrawing={hasDesignDrawing}
+              onBridgeJob={handleDressJob}
+              getDesignImages={getDesignImagesForSummary}
+              summaryNotes={formData.designSummaryNotes}
+              fabric={formData.fabric}
+              images={formData.aiGeneratedImages}
+              onImagesChange={images => setFormData(prev => ({ ...prev, aiGeneratedImages: images }))}
+              onFinalDesign={handleFinalDesign}
+              finalDesignComments={formData.finalDesignComments}
+              onFinalDesignAfterRemoval={handleFinalDesign}
+              disabled={isSubmitting}
+            />
+
+            {/* ملاحظات إضافية */}
             <div className="bg-white/80 backdrop-blur-sm rounded-2xl p-8 border border-pink-100">
+              <h3 className="text-xl font-bold text-gray-800 mb-6 flex items-center space-x-2 space-x-reverse">
+                <MessageSquare className="w-5 h-5 text-pink-600" />
+                <span>ملاحظات إضافية</span>
+              </h3>
+
+              <UnifiedNotesInput
+                notes={formData.notes}
+                voiceNotes={formData.voiceNotes}
+                onNotesChange={(notes) => handleInputChange('notes', notes)}
+                onVoiceNotesChange={handleVoiceNotesChange}
+                onBusyChange={busy => { voiceBusyRef.current = busy }}
+                disabled={isSubmitting}
+              />
+            </div>
+
+            {/* المعلومات الأساسية — آخر قسم قبل أزرار الحفظ (طلب المالك 2026-12-12): الرسم أول شي */}
+            <div id="basic-information-section" className="bg-white/80 backdrop-blur-sm rounded-2xl p-8 border border-pink-100 scroll-mt-24">
               <div className="flex items-center justify-between mb-6">
                 <h3 className="text-xl font-bold text-gray-800 flex items-center space-x-2 space-x-reverse">
                   <User className="w-5 h-5 text-pink-600" />
@@ -2178,154 +2326,6 @@ function AddOrderContent() {
                   </div>
                 </div>
               </div>
-            </div>
-
-            {/* التعليقات الصوتية على صورة الفستان */}
-            <div className="bg-white/80 backdrop-blur-sm rounded-2xl p-6 sm:p-8 border border-pink-100">
-              <h3 className="text-lg sm:text-xl font-bold text-gray-800 mb-4 sm:mb-6 flex items-center space-x-2 space-x-reverse">
-                <Ruler className="w-5 h-5 text-pink-600" />
-                <span>تعليقات على التصميم</span>
-              </h3>
-
-              {/* التبديل بين الرسمة الأصلية والتصميم النهائي (نصفا صورة الفستان المولّدة) */}
-              <DesignModeToggle
-                mode={showFinalDesign ? 'final' : 'sketch'}
-                onChange={handleDesignModeChange}
-                finalAvailable={hasFinalDesign(formData.finalDesignComments)}
-                disabled={isSubmitting}
-              />
-
-              <div className="relative">
-              <DesignLayer active={!showFinalDesign}>
-              <InteractiveImageAnnotation
-                ref={annotationRef}
-                imageSrc="/front2.png"
-                annotations={formData.imageAnnotations}
-                onAnnotationsChange={handleImageAnnotationsChange}
-                drawings={formData.imageDrawings}
-                onDrawingsChange={handleImageDrawingsChange}
-                customImage={customDesignImageFile}
-                onImageChange={handleDesignImageChange}
-                disabled={isSubmitting}
-                savedComments={formData.savedDesignComments}
-                onSavedCommentsChange={handleSavedCommentsChange}
-                showSaveButton={true}
-                currentImageBase64={formData.customDesignImage}
-                initialView={restoredActiveView}
-                onViewChange={handleViewChange}
-                designSummaryNotes={formData.designSummaryNotes}
-                onDesignSummaryNotesChange={handleDesignSummaryNotesChange}
-                highlightSummaryButton={highlightSummary}
-              />
-
-              {/* زر حفظ التصاميم على الجهاز */}
-              {(formData.savedDesignComments.some(c => c.compositeImage) || formData.imageAnnotations.length > 0 || formData.imageDrawings.length > 0) && (
-                <button
-                  type="button"
-                  onClick={handleDownloadDesigns}
-                  className="mt-4 w-full flex items-center justify-center gap-2 px-4 py-3 bg-gradient-to-r from-blue-500 to-blue-600 text-white rounded-xl hover:from-blue-600 hover:to-blue-700 transition-all duration-200 shadow-md hover:shadow-lg"
-                >
-                  <Download className="w-5 h-5" />
-                  <span className="font-medium">حفظ التصاميم</span>
-                </button>
-              )}
-              </DesignLayer>
-
-              {hasFinalDesign(formData.finalDesignComments) && (
-                <DesignLayer active={showFinalDesign}>
-                  <FinalDesignEditor
-                    key={finalDesignVersion}
-                    ref={finalEditorRef}
-                    comments={formData.finalDesignComments}
-                    onCommentsChange={comments => setFormData(prev => ({ ...prev, finalDesignComments: comments }))}
-                    disabled={isSubmitting}
-                  />
-                </DesignLayer>
-              )}
-              </div>
-            </div>
-
-            {/* ملخص التصميم الصوتي */}
-            {formData.designSummaryNotes.length > 0 && (
-              <DesignSummarySection
-                notes={formData.designSummaryNotes}
-                onBusyChange={busy => { summaryBusyRef.current = busy }}
-                onNotesChange={handleDesignSummaryNotesChange}
-                getDesignImages={getDesignImagesForSummary}
-              />
-            )}
-
-            {/* صور التصميم */}
-            <div className="bg-white/80 backdrop-blur-sm rounded-2xl p-8 border border-pink-100 relative z-20">
-              <h3 className="text-xl font-bold text-gray-800 mb-6 flex items-center space-x-2 space-x-reverse">
-                <ImageIcon className="w-5 h-5 text-pink-600" />
-                <span>{t('design_images')}</span>
-              </h3>
-
-              <ImageUpload
-                images={formData.images}
-                onImagesChange={(images) => {
-                  // رفع صور جديدة (لا حذف أو ترتيب) يطلق «التوليد التلقائي» إن كان مفعّلًا.
-                  if (images.length > formData.images.length) setDesignUploadSignal(signal => signal + 1)
-                  handleInputChange('images', images)
-                }}
-                maxImages={999}
-                acceptVideo={true}
-                alwaysShowDeleteOnMobileAndTablet={true}
-              />
-
-              {/* روابط التصميم */}
-              <div className="mt-6 pt-6 border-t border-pink-100">
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
-                  {t('design_links_label')}
-                </label>
-                <textarea
-                  value={formData.designLinks}
-                  onChange={(e) => handleInputChange('designLinks', e.target.value)}
-                  placeholder={t('design_links_placeholder')}
-                  rows={3}
-                  disabled={isSubmitting}
-                  className="w-full px-4 py-3 text-sm border border-gray-300 rounded-xl focus:ring-2 focus:ring-pink-400 focus:border-pink-400 transition-all resize-none disabled:opacity-50 disabled:cursor-not-allowed"
-                  dir="ltr"
-                />
-              </div>
-
-            </div>
-
-            {/* صورة الفستان بالذكاء الاصطناعي — تُحفظ روابطها مع الطلب عند الإرسال */}
-            <DressImageGenerator
-              className="bg-white/80 backdrop-blur-sm rounded-2xl p-8 border border-pink-100"
-              photos={formData.images}
-              autoGenerateSignal={designUploadSignal}
-              designChangedAt={designChangedAt}
-              hasDrawing={hasDesignDrawing}
-              onBridgeJob={handleDressJob}
-              getDesignImages={getDesignImagesForSummary}
-              summaryNotes={formData.designSummaryNotes}
-              fabric={formData.fabric}
-              images={formData.aiGeneratedImages}
-              onImagesChange={images => setFormData(prev => ({ ...prev, aiGeneratedImages: images }))}
-              onFinalDesign={handleFinalDesign}
-              finalDesignComments={formData.finalDesignComments}
-              onFinalDesignAfterRemoval={handleFinalDesign}
-              disabled={isSubmitting}
-            />
-
-            {/* ملاحظات إضافية */}
-            <div className="bg-white/80 backdrop-blur-sm rounded-2xl p-8 border border-pink-100">
-              <h3 className="text-xl font-bold text-gray-800 mb-6 flex items-center space-x-2 space-x-reverse">
-                <MessageSquare className="w-5 h-5 text-pink-600" />
-                <span>ملاحظات إضافية</span>
-              </h3>
-
-              <UnifiedNotesInput
-                notes={formData.notes}
-                voiceNotes={formData.voiceNotes}
-                onNotesChange={(notes) => handleInputChange('notes', notes)}
-                onVoiceNotesChange={handleVoiceNotesChange}
-                onBusyChange={busy => { voiceBusyRef.current = busy }}
-                disabled={isSubmitting}
-              />
             </div>
 
             {/* Action buttons */}
