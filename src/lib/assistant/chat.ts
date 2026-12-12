@@ -279,7 +279,7 @@ ${ASSISTANT_ACTIONS_HELP}
 - fabric_store_orders: طلبات المتجر الإلكتروني. order_number، customer_name، customer_phone، total_halalas (بالهللة: اقسم على 100)، payment_status، fulfillment_status، paid_at، shipped_at، delivered_at، cancelled_at، deleted_at. استبعد المحذوف (deleted_at is not null) ومدفوعات التجربة: paid_attempt_id ← fabric_store_payment_attempts.id حيث environment = 'test'. fabric_store_order_items: بنود الطلب.
 - discount_coupons: كوبونات الخصم. whatsapp_clicks: ضغطات واتساب (shop، source، created_at).
 
-واتساب المحل: whatsapp_messages (customer_wa_id رقم العميلة دوليًا بلا +، customer_name، direction 'in' منها / 'out' من المحل، origin 'customer' / 'phone_app' / 'assistant'، message_type، body، sent_at، delivery_status). استعمل whatsapp_inbox و whatsapp_conversation أولًا؛ هذا للعدّ والتجميع فقط (مثل أكثر الأسئلة أو عدد الرسائل في الشهر).
+واتساب المحل: whatsapp_messages (customer_wa_id رقم العميلة دوليًا بلا +، customer_name، direction 'in' منها / 'out' من المحل، origin 'customer' / 'phone_app' / 'assistant'، message_type، body، sent_at، delivery_status، phone_number_id: 'backup' = نسخة الجوال الاحتياطية و'device' = إشعارات جوال المحل، واردة فقط). استعمل whatsapp_inbox و whatsapp_conversation أولًا؛ هذا للعدّ والتجميع فقط (مثل أكثر الأسئلة أو عدد الرسائل في الشهر).
 
 ملف الزبونة: customer_facts (phone_key آخر 9 أرقام من الجوال، customer_name، category، fact، source 'owner' / 'call' / 'whatsapp' / 'order'، created_at، deleted_at). استعمل customer_profile لقراءته و remember_customer للحفظ؛ هذا للبحث العام فقط (مثل «مين الزبونات اللي عندهن مناسبة هالشهر») مع deleted_at is null.
 

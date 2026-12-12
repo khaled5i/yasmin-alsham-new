@@ -1,0 +1,85 @@
+apply plugin: 'com.android.application'
+
+// OneDrive يقفل مجلد build أحيانًا أثناء المزامنة: -PwhatsappBridgeBuildDir=<مجلد خارج OneDrive>
+if (project.hasProperty('whatsappBridgeBuildDir')) {
+    layout.buildDirectory = file(project.property('whatsappBridgeBuildDir'))
+}
+
+// جسر واتساب المؤقت على جوال المحل: إشعارات واتساب للأعمال + الفويسات + النسخة المشفّرة الليلية ⇒ الموقع.
+// مؤقت لحين موافقة Meta على الربط الرسمي. انظر README-ar.md.
+
+def siteEnv = [:]
+def siteEnvFile = new File(rootProject.projectDir, '../.env.local')
+if (siteEnvFile.exists()) {
+    siteEnvFile.eachLine('UTF-8') { rawLine ->
+        def line = rawLine.trim()
+        if (line && !line.startsWith('#')) {
+            def separator = line.indexOf('=')
+            if (separator > 0) {
+                def key = line.substring(0, separator).trim()
+                def value = line.substring(separator + 1).trim()
+                if ((value.startsWith('"') && value.endsWith('"'))
+                        || (value.startsWith("'") && value.endsWith("'"))) {
+                    value = value.substring(1, value.length() - 1)
+                }
+                siteEnv[key] = value
+            }
+        }
+    }
+}
+
+def deviceSecret = (siteEnv['WHATSAPP_DEVICE_SECRET'] ?: '') as String
+if (deviceSecret.length() < 32) {
+    logger.warn('whatsappbridge: WHATSAPP_DEVICE_SECRET is missing from .env.local; the app will refuse to send.')
+}
+
+def buildConfigString = { String value ->
+    def escaped = (value ?: '')
+            .replace('\\', '\\\\')
+            .replace('"', '\\"')
+            .replace('\r', '')
+            .replace('\n', '')
+    return "\"${escaped}\""
+}
+
+android {
+    namespace = "com.yasminalsham.whatsappbridge"
+    compileSdk = rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "com.yasminalsham.whatsappbridge"
+        minSdkVersion 26
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "1.0.0"
+
+        buildConfigField "String", "SITE_URL", "\"https://www.yasmin-alsham.fashion\""
+        // سر التوقيع (HMAC) مع /api/whatsapp/device/ — نفس WHATSAPP_DEVICE_SECRET على Vercel.
+        // توزيع داخلي لجوال المحل فقط؛ تغييره = بناء جديد + تحديث Vercel.
+        buildConfigField "String", "DEVICE_SECRET", buildConfigString(deviceSecret)
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    buildTypes {
+        release {
+            // توزيع داخلي: نفس مفتاح debug الثابت على كمبيوتر المالك، مثل بقية تطبيقات المحل.
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core:$androidxCoreVersion"
+    implementation "androidx.work:work-runtime:2.11.2"
+    testImplementation "junit:junit:$junitVersion"
+}
