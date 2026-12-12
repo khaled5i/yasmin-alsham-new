@@ -11,6 +11,7 @@
 //   node scripts/whatsapp/device-sync.mjs --go            ← الاستيراد فعلًا
 //   node scripts/whatsapp/device-sync.mjs --file <crypt15> [--go]   ← نسخة محلية بدل التخزين (تجربة)
 //   node scripts/whatsapp/device-sync.mjs --status        ← آخر نبضة من التطبيق ونسخ التخزين
+//   … --all   ← كل المحادثات الفردية، مش بس الزبونات المسجلات (الافتراضي: المسجلات بس، قرار المالك 2026-12-12)
 //
 // الحالة: Documents\whatsapp-backup\device-sync-state.json (آخر نسخة وآخر وقت مستورد).
 
@@ -45,6 +46,8 @@ const storage = db.storage.from(BUCKET)
 
 const args = process.argv.slice(2)
 const GO = args.includes('--go')
+/** قرار المالك (2026-12-12): الزبونات المسجلات بالسيستم بس. --all لكل المحادثات الفردية. */
+const ALL_CHATS = args.includes('--all')
 const fileArg = args.includes('--file') ? args[args.indexOf('--file') + 1] : null
 const log = (...parts) => console.log(new Date().toISOString().slice(11, 19), ...parts)
 
@@ -107,6 +110,7 @@ const tail = phone => String(phone ?? '').replace(/\D/g, '').slice(-9)
 /** أسماء الزبونات: من الطلبات/التعديلات/المتجر، وإلا من اسم المحادثة بإشعارات الجوال. */
 async function customerNames() {
   const names = new Map()
+  const registered = new Set()
   const seenAt = new Map()
   for (const [table, phoneCol, nameCol] of [['orders', 'client_phone', 'client_name'], ['alterations', 'client_phone', 'client_name'], ['fabric_store_orders', 'customer_phone', 'customer_name']]) {
     for (let from = 0; ; from += 1000) {
@@ -114,7 +118,9 @@ async function customerNames() {
       if (error) throw new Error(`${table}: ${error.message}`)
       for (const row of data) {
         const key = tail(row[phoneCol]); const name = String(row[nameCol] ?? '').trim()
-        if (key.length !== 9 || !name) continue
+        if (key.length !== 9) continue
+        registered.add(key)
+        if (!name) continue
         const at = String(row.created_at ?? '')
         if (!seenAt.has(key) || at > seenAt.get(key)) { seenAt.set(key, at); names.set(key, name) }
       }
@@ -127,7 +133,7 @@ async function customerNames() {
     const key = tail(row.customer_wa_id)
     if (key.length === 9 && /^\d+$/.test(row.customer_wa_id) && !names.has(key)) names.set(key, row.customer_name)
   }
-  return names
+  return { names, registered }
 }
 
 const PLACEHOLDER = { image: '[صورة]', audio: '[فويس]', video: '[فيديو]', document: '[ملف]', sticker: '[ملصق]', location: '[موقع]', contacts: '[جهة اتصال]' }
@@ -159,11 +165,12 @@ async function main() {
   log(`رسائل من ${new Date(since).toISOString().slice(0, 10)}: ${extracted}، وآخر رسالة بالنسخة ${new Date(maxTs).toISOString()}`)
 
   const voiceFiles = new Set((await listAll('voice').catch(error => { log(`ما قدرت اقرأ الفويسات (${error.message})`); return [] })).map(file => file.name))
-  const names = await customerNames()
+  const { names, registered } = await customerNames()
   const rows = []
   for (const line of fs.readFileSync(jsonl, 'utf8').split('\n')) {
     if (!line) continue
     const message = JSON.parse(line)
+    if (!ALL_CHATS && !registered.has(tail(message.phone))) continue
     const text = typeof message.text === 'string' ? message.text.trim() : ''
     const body = message.type === 'text'
       ? text
@@ -190,7 +197,7 @@ async function main() {
   const voices = rows.filter(row => row.media).length
   const { count: deviceCovered } = await db.from('whatsapp_messages').select('id', { count: 'exact', head: true })
     .eq('phone_number_id', 'device').lte('sent_at', new Date(maxTs).toISOString())
-  log(`للإدخال: ${rows.length} رسالة من ${chats.size} محادثة؛ فويسات مربوطة بملفها: ${voices}؛ صفوف إشعارات رح تنشال: ${deviceCovered ?? 0}`)
+  log(`للإدخال${ALL_CHATS ? " (كل المحادثات)" : " (الزبونات المسجلات بس)"}: ${rows.length} رسالة من ${chats.size} محادثة؛ فويسات مربوطة بملفها: ${voices}؛ صفوف إشعارات رح تنشال: ${deviceCovered ?? 0}`)
   if (!GO) { log('فحص بس، ما انكتب شي. (--go للاستيراد)'); return }
 
   for (let i = 0; i < rows.length; i += 500) {
