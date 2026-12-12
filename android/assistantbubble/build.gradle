@@ -28,6 +28,11 @@ if (siteEnvFile.exists()) {
     }
 }
 
+def appUpdateSecret = (siteEnv['APP_UPDATE_SECRET'] ?: '') as String
+if (appUpdateSecret.length() < 32) {
+    logger.warn('APP_UPDATE_SECRET is missing from .env.local; this build will not update itself.')
+}
+
 def buildConfigString = { String value ->
     def escaped = (value ?: '')
             .replace('\\', '\\\\')
@@ -45,14 +50,21 @@ android {
         applicationId "com.yasminalsham.assistantbubble"
         minSdkVersion 26
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 8
-        versionName "1.5.1"
+        versionCode 9
+        versionName "1.6.0"
 
         buildConfigField "String", "SUPABASE_URL",
                 buildConfigString(siteEnv['NEXT_PUBLIC_SUPABASE_URL'] as String)
         buildConfigField "String", "SUPABASE_ANON_KEY",
                 buildConfigString(siteEnv['NEXT_PUBLIC_SUPABASE_ANON_KEY'] as String)
         buildConfigField "String", "SITE_URL", "\"https://www.yasmin-alsham.fashion\""
+        // التحديث الذاتي: توقيع HMAC مع /api/app-updates/ — نفس APP_UPDATE_SECRET على Vercel.
+        buildConfigField "String", "APP_UPDATE_SECRET", buildConfigString(appUpdateSecret)
+    }
+
+    // التحديث الذاتي المشترك (android/selfupdate): كود مشترك بلا موديول منفصل.
+    sourceSets {
+        main.java.srcDirs += ['../selfupdate/src/main/java']
     }
 
     compileOptions {

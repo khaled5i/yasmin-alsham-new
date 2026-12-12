@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- التحديث الذاتي (android/selfupdate): تثبيت النسخة الجديدة بضغطة «تثبيت» -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -99,6 +101,15 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:taskAffinity="com.yasminalsham.assistantbubble.reminder"
+            android:theme="@style/AppTheme" />
+
+        <!-- التحديث الذاتي: شاشة «ثبّت النسخة الجديدة» (من الإشعار أو زر داخل التطبيق) -->
+        <activity
+            android:name="com.yasminalsham.selfupdate.InstallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.yasminalsham.selfupdate"
             android:theme="@style/AppTheme" />
 
         <receiver

@@ -23,6 +23,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.yasminalsham.selfupdate.SelfUpdate;
+
 import java.io.File;
 
 import org.json.JSONObject;
@@ -32,6 +34,7 @@ import org.json.JSONObject;
  */
 public final class MainActivity extends Activity {
     private static final int CONTACTS_REQUEST = 7;
+    private static final int NOTIFICATIONS_REQUEST = 8;
     private LinearLayout list;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -48,12 +51,17 @@ public final class MainActivity extends Activity {
         scroll.addView(list);
         setContentView(scroll);
         Scheduler.ensure(this);
+        // إشعار «تحديث جديد» (أندرويد 13+ بدو إذن)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS_REQUEST);
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         render();
+        SelfUpdate.maybeCheck(this, Updates.config(), 15 * 60_000L);
     }
 
     private void render() {
@@ -130,7 +138,19 @@ public final class MainActivity extends Activity {
             toast("بلّش الرفع. النسخة حوالي 150 ميغا.");
         });
         note("النسخة الاحتياطية بتنرفع لحالها كل ليلة على الواي فاي، وبتضل مشفّرة. مفتاحها على كمبيوتر المحل بس.");
-        note("الإصدار " + BuildConfig.VERSION_NAME);
+        section("التحديثات");
+        String ready = SelfUpdate.readyVersion(this, BuildConfig.VERSION_CODE);
+        if (ready != null) button("ثبّت التحديث " + ready, v -> SelfUpdate.openInstaller(this));
+        button("شيّك على تحديث", v -> {
+            toast("عم شيّك…");
+            new Thread(() -> {
+                String status = SelfUpdate.checkNow(this, Updates.config());
+                handler.post(() -> { toast(status); render(); });
+            }).start();
+        });
+        String status = SelfUpdate.lastStatus(this);
+        if (!status.isEmpty()) note("آخر فحص: " + status);
+        note("الإصدار " + BuildConfig.VERSION_NAME + ". التحديثات بتنزل لحالها، وبيطلعلك إشعار «اضغط للتثبيت».");
     }
 
     private boolean notificationAccess() {

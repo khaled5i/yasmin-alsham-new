@@ -34,6 +34,7 @@ public final class SyncWorker extends Worker {
     public Result doWork() {
         Context context = getApplicationContext();
         boolean failed = false;
+        com.yasminalsham.selfupdate.SelfUpdate.maybeCheck(context, Updates.config(), 0);
         try {
             flushMessages(context);
             Store.ok(context, "sync");

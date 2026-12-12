@@ -106,6 +106,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         render();
         if (prefs.serviceEnabled()) BubbleService.start(this, BubbleService.ACTION_START);
+        com.yasminalsham.selfupdate.SelfUpdate.maybeCheck(this, Updates.config(), 15 * 60_000L);
     }
 
     private TextView tabButton(View.OnClickListener onClick) {
@@ -479,6 +480,22 @@ public final class MainActivity extends Activity {
             row.addView(link("رجّعها", v -> { prefs.unmute(key); render(); }));
             nine.addView(row);
         }
+
+        String ready = com.yasminalsham.selfupdate.SelfUpdate.readyVersion(this, BuildConfig.VERSION_CODE);
+        LinearLayout updates = card("التحديثات", ready == null, ready == null
+                ? "التطبيق بيشيّك لحاله، ولما يجي تحديث بيطلعلك إشعار «اضغط للتثبيت»."
+                : "في نسخة جديدة " + ready + " جاهزة.");
+        if (ready != null) updates.addView(button("ثبّت التحديث " + ready, true, v -> com.yasminalsham.selfupdate.SelfUpdate.openInstaller(this)));
+        updates.addView(button("شيّك على تحديث", false, v -> {
+            android.widget.Toast.makeText(this, "عم شيّك…", android.widget.Toast.LENGTH_SHORT).show();
+            new Thread(() -> {
+                String status = com.yasminalsham.selfupdate.SelfUpdate.checkNow(this, Updates.config());
+                runOnUiThread(() -> { android.widget.Toast.makeText(this, status, android.widget.Toast.LENGTH_LONG).show(); render(); });
+            }).start();
+        }));
+        String lastCheck = com.yasminalsham.selfupdate.SelfUpdate.lastStatus(this);
+        if (!lastCheck.isEmpty()) updates.addView(text("آخر فحص: " + lastCheck, 12, MUTED, false));
+        list.addView(updates);
 
         TextView version = text("الإصدار " + BuildConfig.VERSION_NAME, 11, MUTED, false);
         version.setPadding(0, dp(16), 0, 0);

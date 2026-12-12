@@ -216,6 +216,7 @@ public final class BubbleService extends Service implements CallRecordings.Notif
         @Override public void run() {
             main.removeCallbacks(this);
             if (Auth.isLinked(BubbleService.this)) worker.execute(BubbleService.this::refreshBadge);
+            com.yasminalsham.selfupdate.SelfUpdate.maybeCheck(BubbleService.this, Updates.config(), 0);
             main.postDelayed(this, BADGE_MS);
         }
     };
