@@ -7,9 +7,9 @@
 // كل ملاحظة تمر من validateFinding قبل أن تُحفظ: بلا دليل لا تُقبل.
 
 export const SPECIALIST_KEYS = [
-  'reception', 'first_proof', 'second_proof', 'final_dress', 'alterations', 'workers', 'finance', 'system',
+  'reception', 'first_proof', 'second_proof', 'final_dress', 'alterations', 'workers', 'finance', 'system', 'whatsapp',
 ] as const
-/** الوكلاء الثمانية المبنيون في الكود (لكل واحد استعلامات ثابتة في specialists/). */
+/** الوكلاء المبنيون في الكود (لكل واحد استعلامات ثابتة في specialists/). */
 export type SpecialistKey = typeof SPECIALIST_KEYS[number]
 export const MANAGER_KEY = 'manager'
 export type BuiltinKey = SpecialistKey | typeof MANAGER_KEY
@@ -60,6 +60,7 @@ export const AGENT_NAMES: Record<BuiltinKey, string> = {
   workers: 'العمال',
   finance: 'المال والصندوق',
   system: 'صحة النظام والبيانات',
+  whatsapp: 'واتساب الزبونات',
   manager: 'المدير',
 }
 

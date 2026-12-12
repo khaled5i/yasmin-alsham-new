@@ -1,4 +1,4 @@
-// الوكلاء المتخصصون الثمانية: كل واحد في ملفه (استعلاماته، معرفته بقسمه، قائمة فحصه).
+// الوكلاء المتخصصون (تسعة): كل واحد في ملفه (استعلاماته، معرفته بقسمه، قائمة فحصه).
 import type { AgentSpec, SpecialistKey } from '../types'
 import { alterationsSpec } from './alterations'
 import { finalDressSpec } from './final-dress'
@@ -7,6 +7,7 @@ import { firstProofSpec } from './first-proof'
 import { receptionSpec } from './reception'
 import { secondProofSpec } from './second-proof'
 import { systemSpec } from './system'
+import { whatsappSpec } from './whatsapp'
 import { workersSpec } from './workers'
 
 export const AGENT_SPECS: Record<SpecialistKey, AgentSpec> = {
@@ -18,4 +19,5 @@ export const AGENT_SPECS: Record<SpecialistKey, AgentSpec> = {
   workers: workersSpec,
   finance: financeSpec,
   system: systemSpec,
+  whatsapp: whatsappSpec,
 }

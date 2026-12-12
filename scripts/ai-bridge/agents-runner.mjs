@@ -220,7 +220,7 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
   const toolNames = mode => {
     const manager = mode === 'manager' || mode === 'manager2' || mode === 'weekly'
     const names = mode === 'manager_chat'
-      ? ['order_file', 'alteration_details', 'query_database', 'give_directive', 'save_lesson', 'save_owner_note']
+      ? ['order_file', 'alteration_details', 'query_database', 'whatsapp_inbox', 'whatsapp_conversation', 'give_directive', 'save_lesson', 'save_owner_note']
       : manager
         ? prompts.MANAGER_TOOLS.filter(name => (name !== 'ask_agent' || mode === 'manager') && (mode !== 'weekly' || !['decide_finding', 'raise_alert'].includes(name)))
         : [...prompts.SPECIALIST_TOOLS.filter(name => name !== 'finish_report' || mode === 'daily'), ...(mode === 'chat' ? ['save_owner_note'] : [])]
