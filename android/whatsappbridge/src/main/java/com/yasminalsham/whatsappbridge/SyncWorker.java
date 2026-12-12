@@ -8,7 +8,6 @@ import androidx.work.WorkerParameters;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.InputStream;
 import java.util.List;
 
 import org.json.JSONArray;
@@ -21,6 +20,8 @@ import org.json.JSONObject;
 public final class SyncWorker extends Worker {
     private static final int BATCH = 200;
     private static final int VOICES_PER_RUN = 80;
+    /** نفس حدّ قطعة الرفع عبر الموقع. */
+    private static final long VOICE_MAX_BYTES = BackupWorker.PART_BYTES;
     /** الفويس اللي لسا عم ينكتب ما نلمسه. */
     private static final long VOICE_SETTLE_MS = 8_000;
 
@@ -74,10 +75,17 @@ public final class SyncWorker extends Worker {
             String name = file.getName();
             if (Store.voiceDone(context, name) || now - file.lastModified() < VOICE_SETTLE_MS) continue;
             long size = file.length();
-            JSONObject target = Api.post(new JSONObject().put("step", "voice-upload").put("name", name).put("size", size));
-            try (InputStream input = new FileInputStream(file)) {
-                Api.put(target.getString("uploadUrl"), input, size, "audio/ogg");
+            if (size > VOICE_MAX_BYTES) { Store.markVoice(context, name); continue; } // أطول من 45 دقيقة تقريبًا: نتركه
+            byte[] data = new byte[(int) size];
+            try (FileInputStream input = new FileInputStream(file)) {
+                int read = 0;
+                while (read < data.length) {
+                    int step = input.read(data, read, data.length - read);
+                    if (step < 0) throw new java.io.IOException("الفويس انقص أثناء القراءة: " + name);
+                    read += step;
+                }
             }
+            Api.upload("voice", name, data);
             Api.post(new JSONObject().put("step", "voice-done").put("name", name).put("savedAt", Store.iso(file.lastModified())));
             Store.markVoice(context, name);
             done++;

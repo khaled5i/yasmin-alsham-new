@@ -17,12 +17,13 @@ import java.util.TimeZone;
 import org.json.JSONObject;
 
 /**
- * النسخة الاحتياطية المشفّرة (msgstore.db.crypt15، يكتبها واتساب كل ليلة) ⇒ أجزاء ≤ 45 ميغابايت بالتخزين.
+ * النسخة الاحتياطية المشفّرة (msgstore.db.crypt15، يكتبها واتساب كل ليلة) ⇒ أجزاء 4 ميغا عبر الموقع للتخزين.
  * تبقى مشفّرة؛ المفتاح على كمبيوتر المالك فقط (scripts/whatsapp/device-sync.mjs يفكها ويستوردها).
  * يكمّل من آخر جزء وصل إذا انقطع (الدورة محدودة بـ 10 دقائق من أندرويد). على الواي فاي فقط، إلا «ارفع الآن».
  */
 public final class BackupWorker extends Worker {
-    static final long PART_BYTES = 45L * 1024 * 1024;
+    /** حدّ جسم الطلب على Vercel 4.5 ميغا: قطع 4 ميغا (نسخة 157 ميغا ≈ 40 قطعة). */
+    static final long PART_BYTES = 4L * 1024 * 1024;
     /** واتساب لسا عم يكتب النسخة؟ ننتظر لتهدأ. */
     private static final long SETTLE_MS = 10 * 60_000;
     private static final long RUN_BUDGET_MS = 8 * 60_000;
@@ -69,16 +70,12 @@ public final class BackupWorker extends Worker {
             if (!id.equals(backupId(file))) throw new IllegalStateException("واتساب كتب نسخة جديدة أثناء الرفع، رح نبدأ من جديد");
             long offset = part * PART_BYTES;
             long length = Math.min(PART_BYTES, size - offset);
-            JSONObject target = Api.post(new JSONObject().put("step", "backup-upload").put("backupId", id).put("part", part).put("size", length));
-            try (InputStream input = new FileInputStream(file)) {
-                long skipped = 0;
-                while (skipped < offset) {
-                    long step = input.skip(offset - skipped);
-                    if (step <= 0) throw new IllegalStateException("تعذر القفز داخل الملف");
-                    skipped += step;
-                }
-                Api.put(target.getString("uploadUrl"), input, length, "application/octet-stream");
+            byte[] data = new byte[(int) length];
+            try (java.io.RandomAccessFile input = new java.io.RandomAccessFile(file, "r")) {
+                input.seek(offset);
+                input.readFully(data);
             }
+            Api.upload("backup-part", id + "/" + part, data);
             Store.backupProgress(context, id, part + 1);
         }
         Api.post(new JSONObject().put("step", "backup-done").put("backupId", id).put("parts", parts)

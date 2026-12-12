@@ -6,6 +6,7 @@ import { WHATSAPP_MESSAGES_TABLE } from '@/lib/whatsapp/cloud'
 import {
   BACKUP_ID_RE,
   DEVICE_BUCKET,
+  DEVICE_MAX_PARTS,
   DEVICE_PART_BYTES,
   DEVICE_PHONE_ID,
   DEVICE_VOICE_MAX_BYTES,
@@ -24,7 +25,8 @@ import {
  * { step: 'messages', messages: [...] }  ⇒ رسائل من إشعارات واتساب ⇒ whatsapp_messages (phone_number_id = 'device').
  * { step: 'voice-upload', name, size }   ⇒ { path, uploadUrl } رابط رفع موقّع؛ الصوت لا يمر عبر Vercel.
  * { step: 'voice-done', name, savedAt }  ⇒ يربط الفويس بأقرب رسالة «فويس» من الإشعارات (إن وُجدت).
- * { step: 'backup-upload', backupId, part, size } ⇒ رابط رفع لجزء من النسخة المشفّرة (≤ 45 ميغابايت).
+ * { step: 'backup-upload', backupId, part, size } ⇒ رابط رفع لجزء من النسخة المشفّرة (قديم: الجوال صار يرفع عبر upload/).
+ * الملفات نفسها: POST /api/whatsapp/device/upload/ بقطع ≤ 4 ميغا (الرفع المباشر من الجوال للتخزين كان ينقطع).
  * { step: 'backup-done', backupId, parts, totalSize, modifiedAt } ⇒ manifest.json؛ جسر المالك يفكها ويستوردها.
  * { step: 'ping', stats } ⇒ status/heartbeat.json (متى آخر مرة اشتغل التطبيق).
  * النسخة تبقى مشفّرة هنا؛ مفتاحها على كمبيوتر المالك فقط.
@@ -59,9 +61,9 @@ const bodySchema = z.discriminatedUnion('step', [
   z.object({ step: z.literal('messages'), messages: z.array(messageSchema).max(300) }),
   z.object({ step: z.literal('voice-upload'), name: z.string().regex(VOICE_FILE_RE), size: z.number().int().positive().max(DEVICE_VOICE_MAX_BYTES) }),
   z.object({ step: z.literal('voice-done'), name: z.string().regex(VOICE_FILE_RE), savedAt: z.string().datetime({ offset: true }) }),
-  z.object({ step: z.literal('backup-upload'), backupId: z.string().regex(BACKUP_ID_RE), part: z.number().int().min(0).max(200), size: z.number().int().positive().max(DEVICE_PART_BYTES) }),
+  z.object({ step: z.literal('backup-upload'), backupId: z.string().regex(BACKUP_ID_RE), part: z.number().int().min(0).max(DEVICE_MAX_PARTS - 1), size: z.number().int().positive().max(DEVICE_PART_BYTES) }),
   z.object({
-    step: z.literal('backup-done'), backupId: z.string().regex(BACKUP_ID_RE), parts: z.number().int().min(1).max(200),
+    step: z.literal('backup-done'), backupId: z.string().regex(BACKUP_ID_RE), parts: z.number().int().min(1).max(DEVICE_MAX_PARTS),
     totalSize: z.number().int().positive(), modifiedAt: z.string().datetime({ offset: true }),
   }),
   z.object({ step: z.literal('ping'), stats: z.record(z.string(), z.union([z.string().max(200), z.number(), z.boolean()])).optional() }),
@@ -180,7 +182,7 @@ export async function POST(request: Request) {
       }
 
       case 'backup-done': {
-        const { data: files, error: listError } = await storage.list(`backups/${body.backupId}`, { limit: 300 })
+        const { data: files, error: listError } = await storage.list(`backups/${body.backupId}`, { limit: 1000 })
         if (listError) return bucketError(listError.message)
         const parts = (files ?? []).filter(file => /^part-\d{3}$/.test(file.name))
         if (parts.length !== body.parts) return reply({ error: `وصل ${parts.length} من ${body.parts} أجزاء.` }, 409)

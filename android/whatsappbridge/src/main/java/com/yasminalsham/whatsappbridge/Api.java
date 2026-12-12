@@ -16,7 +16,7 @@ import org.json.JSONObject;
 
 /**
  * /api/whatsapp/device/ موقّع: x-wa-device-signature = HMAC-SHA256(DEVICE_SECRET, "<ثواني>.<الجسم>").
- * الملفات (فويس، أجزاء النسخة) تُرفع مباشرة لرابط رفع موقّع من التخزين، فلا تمر عبر Vercel.
+ * الملفات (فويس، أجزاء النسخة) تُرفع عبر الموقع بقطع ≤ 4 ميغا (upload).
  */
 final class Api {
     static final class HttpError extends IOException {
@@ -30,7 +30,18 @@ final class Api {
         return BuildConfig.DEVICE_SECRET != null && BuildConfig.DEVICE_SECRET.length() >= 32;
     }
 
+    /** انقطاع شبكة (Connection reset، timeout): نعيد لحد 3 مرات. أخطاء الموقع (4xx/5xx) ما تنعاد هون. */
     static JSONObject post(JSONObject body) throws Exception {
+        IOException last = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try { return postOnce(body); }
+            catch (HttpError error) { throw error; }
+            catch (IOException error) { last = error; Thread.sleep(attempt * 1500L); }
+        }
+        throw new IOException("الموقع (" + body.optString("step") + "): " + last.getMessage(), last);
+    }
+
+    private static JSONObject postOnce(JSONObject body) throws Exception {
         if (!configured()) throw new IllegalStateException("سر الجسر ناقص بهالنسخة من التطبيق");
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         long timestamp = System.currentTimeMillis() / 1000L;
@@ -57,27 +68,45 @@ final class Api {
         }
     }
 
-    /** يرفع length بايت من input كما هي (PUT) لرابط رفع موقّع. */
-    static void put(String url, InputStream input, long length, String contentType) throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+    /**
+     * ملف أو قطعة منه (≤ 4 ميغا، حدّ Vercel 4.5) ⇒ /api/whatsapp/device/upload/، والموقع يحطها بالتخزين.
+     * (الرفع المباشر من الجوال لـ Supabase كان ينقطع بـ «Connection reset».)
+     * التوقيع: HMAC(السر, "<ثواني>.<kind>.<name>.<sha256 للبايتات>").
+     * kind: voice (name = PTT-….opus) أو backup-part (name = <backupId>/<رقم الجزء>).
+     */
+    static void upload(String kind, String name, byte[] data) throws Exception {
+        IOException last = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try { uploadOnce(kind, name, data); return; }
+            catch (HttpError error) { throw new IOException("رفع " + name + ": " + error.getMessage(), error); }
+            catch (IOException error) { last = error; Thread.sleep(attempt * 2000L); }
+        }
+        throw new IOException("رفع " + name + ": " + last.getMessage(), last);
+    }
+
+    private static void uploadOnce(String kind, String name, byte[] data) throws Exception {
+        if (!configured()) throw new IllegalStateException("سر الجسر ناقص بهالنسخة من التطبيق");
+        long timestamp = System.currentTimeMillis() / 1000L;
+        String digest = hex(java.security.MessageDigest.getInstance("SHA-256").digest(data));
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(BuildConfig.DEVICE_SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        String signature = hex(mac.doFinal((timestamp + "." + kind + "." + name + "." + digest).getBytes(StandardCharsets.UTF_8)));
+
+        HttpURLConnection connection = (HttpURLConnection) new URL(BuildConfig.SITE_URL + "/api/whatsapp/device/upload/").openConnection();
         try {
-            connection.setRequestMethod("PUT");
+            connection.setRequestMethod("POST");
             connection.setConnectTimeout(20_000);
-            connection.setReadTimeout(180_000);
+            connection.setReadTimeout(120_000);
             connection.setDoOutput(true);
-            connection.setRequestProperty("Content-Type", contentType);
-            connection.setRequestProperty("x-upsert", "true");
-            connection.setFixedLengthStreamingMode(length);
-            try (OutputStream out = connection.getOutputStream()) {
-                byte[] buffer = new byte[64 * 1024];
-                long left = length;
-                while (left > 0) {
-                    int read = input.read(buffer, 0, (int) Math.min(buffer.length, left));
-                    if (read < 0) throw new IOException("الملف انقص أثناء الرفع");
-                    out.write(buffer, 0, read);
-                    left -= read;
-                }
-            }
+            connection.setRequestProperty("Content-Type", "application/octet-stream");
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("x-wa-device-timestamp", String.valueOf(timestamp));
+            connection.setRequestProperty("x-wa-device-signature", signature);
+            connection.setRequestProperty("x-wa-kind", kind);
+            connection.setRequestProperty("x-wa-name", name);
+            connection.setRequestProperty("x-wa-sha256", digest);
+            connection.setFixedLengthStreamingMode(data.length);
+            try (OutputStream out = connection.getOutputStream()) { out.write(data); }
             read(connection);
         } finally {
             connection.disconnect();

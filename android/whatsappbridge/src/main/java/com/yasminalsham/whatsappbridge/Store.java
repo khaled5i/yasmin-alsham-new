@@ -135,6 +135,12 @@ final class Store {
                     .put("version", BuildConfig.VERSION_NAME);
             String syncError = prefs.getString("syncError", "");
             if (!syncError.isEmpty()) stats.put("syncError", syncError.length() > 190 ? syncError.substring(0, 190) : syncError);
+            String voiceError = prefs.getString("voiceError", "");
+            if (!voiceError.isEmpty()) stats.put("voiceError", voiceError.length() > 190 ? voiceError.substring(0, 190) : voiceError);
+            java.io.File root = WaFiles.root();
+            stats.put("filesAccess", WaFiles.canRead()).put("waFolder", root == null ? "" : root.getPath())
+                    .put("voiceFilesSeen", WaFiles.canRead() ? WaFiles.voiceNotes(VOICE_START_MS).size() : -1)
+                    .put("backupFile", WaFiles.canRead() && WaFiles.backup() != null ? Store.time(WaFiles.backup().lastModified()) : "");
             String backupError = prefs.getString("backupError", "");
             if (!backupError.isEmpty()) stats.put("backupError", backupError.length() > 190 ? backupError.substring(0, 190) : backupError);
         } catch (Exception ignored) { /* */ }

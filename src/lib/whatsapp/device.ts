@@ -16,8 +16,10 @@ export const isOfflinePhoneId = (phoneNumberId: string | null | undefined) =>
 
 /** الحاوية الخاصة: voice/<اسم ملف واتساب>، backups/<يوم>/<جزء>، status/heartbeat.json */
 export const DEVICE_BUCKET = 'whatsapp-device'
-export const DEVICE_PART_BYTES = 45 * 1024 * 1024
-export const DEVICE_VOICE_MAX_BYTES = 16 * 1024 * 1024
+/** الجوال يرفع عبر /api/whatsapp/device/upload/ (حدّ جسم الطلب على Vercel 4.5 ميغا): قطع 4 ميغا. */
+export const DEVICE_PART_BYTES = 4 * 1024 * 1024
+export const DEVICE_VOICE_MAX_BYTES = DEVICE_PART_BYTES
+export const DEVICE_MAX_PARTS = 999
 
 /** PTT-20261207-WA0034.opus — نفس اسم الملف في message_media.file_path بالنسخة الاحتياطية. */
 export const VOICE_FILE_RE = /^PTT-\d{8}-WA\d{3,6}\.(opus|ogg|m4a|aac|amr)$/i
@@ -26,5 +28,6 @@ export const voiceStoragePath = (fileName: string) => `voice/${fileName}`
 /** يوم النسخة الاحتياطية (yyyy-mm-dd-<ثواني آخر تعديل>) حتى لا تختلط نسختان بنفس اليوم. */
 export const BACKUP_ID_RE = /^\d{4}-\d{2}-\d{2}-\d{6,12}$/
 export const backupPartPath = (backupId: string, part: number) => `backups/${backupId}/part-${String(part).padStart(3, '0')}`
+export const BACKUP_PART_NAME_RE = /^part-\d{3}$/
 export const backupManifestPath = (backupId: string) => `backups/${backupId}/manifest.json`
 export const HEARTBEAT_PATH = 'status/heartbeat.json'
