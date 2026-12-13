@@ -1,0 +1,114 @@
+apply plugin: 'com.android.application'
+
+// OneDrive يقفل مجلد build أحيانًا أثناء المزامنة: -PyasminBuildDir=<مجلد خارج OneDrive>
+if (project.hasProperty('yasminBuildDir')) {
+    layout.buildDirectory = file(project.property('yasminBuildDir'))
+}
+
+// «ياسمين الشام»: تطبيق واحد لكل أجهزة المحل (طباعة التفصيل، طباعة التعديلات، الحضور،
+// جسر واتساب، فقاعة المساعد) بمهام بتنشغل وبتنطفى من صفحة «أجهزة المحل»، وبيحدّث حاله.
+
+def siteEnv = [:]
+def siteEnvFile = new File(rootProject.projectDir, '../.env.local')
+if (siteEnvFile.exists()) {
+    siteEnvFile.eachLine('UTF-8') { rawLine ->
+        def line = rawLine.trim()
+        if (line && !line.startsWith('#')) {
+            def separator = line.indexOf('=')
+            if (separator > 0) {
+                def key = line.substring(0, separator).trim()
+                def value = line.substring(separator + 1).trim()
+                if ((value.startsWith('"') && value.endsWith('"'))
+                        || (value.startsWith("'") && value.endsWith("'"))) {
+                    value = value.substring(1, value.length() - 1)
+                }
+                siteEnv[key] = value
+            }
+        }
+    }
+}
+
+def requireEnv = { String key, int minLength ->
+    def value = (siteEnv[key] ?: '') as String
+    if (value.length() < minLength) {
+        // التطبيق الموحّد ما بينفع بلا هالقيم (ربط، طباعة، واتساب، تحديث): نوقف البناء بدل نسخة ناقصة.
+        throw new GradleException("yasmin: ${key} is missing from .env.local")
+    }
+    return value
+}
+// للتجربة على المحاكي فقط (سحابة وهمية على الكمبيوتر): -PyasminTestSupabaseUrl=http://10.0.2.2:8787
+def supabaseUrl = project.hasProperty('yasminTestSupabaseUrl')
+        ? (project.property('yasminTestSupabaseUrl') as String)
+        : requireEnv('NEXT_PUBLIC_SUPABASE_URL', 10)
+def supabaseAnonKey = requireEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 20)
+def appUpdateSecret = requireEnv('APP_UPDATE_SECRET', 32)
+def whatsappDeviceSecret = requireEnv('WHATSAPP_DEVICE_SECRET', 32)
+
+def buildConfigString = { String value ->
+    def escaped = (value ?: '')
+            .replace('\\', '\\\\')
+            .replace('"', '\\"')
+            .replace('\r', '')
+            .replace('\n', '')
+    return "\"${escaped}\""
+}
+
+android {
+    namespace = "com.yasminalsham.shop"
+    compileSdk = rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "com.yasminalsham.shop"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "1.0.0"
+
+        buildConfigField "String", "SUPABASE_URL", buildConfigString(supabaseUrl)
+        buildConfigField "boolean", "TEST_CLOUD", project.hasProperty('yasminTestSupabaseUrl') ? "true" : "false"
+        buildConfigField "String", "SUPABASE_ANON_KEY", buildConfigString(supabaseAnonKey)
+        buildConfigField "String", "SITE_URL", "\"https://www.yasmin-alsham.fashion\""
+        // التحديث الذاتي: توقيع HMAC مع /api/app-updates/ — نفس APP_UPDATE_SECRET على Vercel.
+        buildConfigField "String", "APP_UPDATE_SECRET", buildConfigString(appUpdateSecret)
+        // جسر واتساب: توقيع HMAC مع /api/whatsapp/device/ — نفس WHATSAPP_DEVICE_SECRET على Vercel.
+        buildConfigField "String", "WHATSAPP_DEVICE_SECRET", buildConfigString(whatsappDeviceSecret)
+    }
+
+    // التحديث الذاتي المشترك (android/selfupdate): كود مشترك بلا موديول منفصل.
+    sourceSets {
+        main.java.srcDirs += ['../selfupdate/src/main/java']
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    lint {
+        // توزيع داخلي (مش متجر): أذونات متل MANAGE_EXTERNAL_STORAGE مقصودة.
+        abortOnError false
+        checkReleaseBuilds false
+    }
+
+    buildTypes {
+        release {
+            // توزيع داخلي: نفس مفتاح debug الثابت على كمبيوتر المالك، مثل بقية تطبيقات المحل.
+            // (التحديث الصامت بيشترط نفس التوقيع بين النسخ.)
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core:$androidxCoreVersion"
+    implementation "androidx.work:work-runtime:2.11.2"
+    // QR هيئة الزكاة على فواتير الطباعة
+    implementation "com.google.zxing:core:3.5.3"
+    testImplementation "junit:junit:$junitVersion"
+}

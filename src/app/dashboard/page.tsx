@@ -47,7 +47,8 @@ import {
   ReceiptText,
   MessageCircle,
   ShieldCheck,
-  Bot
+  Bot,
+  Smartphone
 } from 'lucide-react'
 import { orderService } from '@/lib/services/order-service'
 import { fetchStoreAlerts } from '@/components/fabric-store/StoreAlertsPanel'
@@ -827,6 +828,16 @@ function DashboardContent() {
                     <span className="text-sm font-medium text-purple-800">{isArabic ? 'إدارة العمال والصلاحيات' : 'Workers & Permissions'}</span>
                   </Link>
                   )}
+
+                  {user?.role === 'admin' && (
+                  <Link
+                    href="/dashboard/shop-devices"
+                    className="p-4 bg-gradient-to-r from-rose-50 to-stone-100 rounded-lg border border-rose-200 hover:shadow-md transition-all duration-300 text-center block"
+                  >
+                    <Smartphone className="w-6 h-6 text-rose-800 mx-auto mb-2" />
+                    <span className="text-sm font-medium text-rose-950">{isArabic ? 'أجهزة المحل' : 'Shop devices'}</span>
+                  </Link>
+                  )}
                 </div>
               </motion.div>
             )}
@@ -1090,6 +1101,16 @@ function DashboardContent() {
                   >
                     <ShieldCheck className="w-6 h-6 text-purple-600 mx-auto mb-2" />
                     <span className="text-sm font-medium text-purple-800">{isArabic ? 'إدارة العمال والصلاحيات' : 'Workers & Permissions'}</span>
+                  </Link>
+                  )}
+
+                  {user?.role === 'admin' && (
+                  <Link
+                    href="/dashboard/shop-devices"
+                    className="p-4 bg-gradient-to-r from-rose-50 to-stone-100 rounded-lg border border-rose-200 hover:shadow-md transition-all duration-300 text-center block"
+                  >
+                    <Smartphone className="w-6 h-6 text-rose-800 mx-auto mb-2" />
+                    <span className="text-sm font-medium text-rose-950">{isArabic ? 'أجهزة المحل' : 'Shop devices'}</span>
                   </Link>
                   )}
                 </div>

@@ -1,0 +1,253 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  «ياسمين الشام»: تطبيق واحد لكل أجهزة المحل. كل مهمة = تطبيق قديم بنفس كوده:
+    طباعة التفصيل (printbridge) · طباعة التعديلات (alterationbridge) · الحضور (attendancebridge)
+    · جسر واتساب (whatsappbridge) · فقاعة المساعد (assistantbubble).
+  الأذونات = مجموع أذونات التطبيقات القديمة؛ أندرويد ما بيطلب منها شي إلا لما المهمة تحتاجه.
+  المكوّنات الخاصة بمهمة (خدمة إشعارات واتساب، مستقبل المكالمات والتذكيرات) معطّلة هون
+  وبتنفعّل بس لما المهمة تنشغل (Services.setComponent).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- مشترك -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- التحديث الذاتي: تنزيل وتثبيت النسخة الجديدة لحالها (أندرويد 12+ بلا ضغطة) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+
+    <!-- محطتا الطباعة + الحضور: الطابعة وأجهزة البصمة على واي فاي المحل -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+
+    <!-- جسر واتساب: جهات الاتصال + مجلد واتساب للأعمال (الفويسات والنسخة) -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
+    <!-- الفقاعة -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- التطبيقات القديمة: الشاشة الرئيسية بتكشفها وبتعرض حذفها -->
+    <queries>
+        <package android:name="com.yasminalsham.printbridge" />
+        <package android:name="com.yasminalsham.alterationbridge" />
+        <package android:name="com.yasminalsham.attendancebridge" />
+        <package android:name="com.yasminalsham.whatsappbridge" />
+        <package android:name="com.yasminalsham.assistantbubble" />
+    </queries>
+
+    <application
+        android:name=".ShopApp"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:supportsRtl="true"
+        android:requestLegacyExternalStorage="true"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="true">
+
+        <!-- ================================================= القلب -->
+        <activity
+            android:name=".HubActivity"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".CoreService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps this shop device linked to the shop dashboard: applies remotely enabled tasks and installs app updates" />
+        </service>
+
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- التحديث الذاتي -->
+        <activity
+            android:name="com.yasminalsham.selfupdate.InstallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.yasminalsham.selfupdate"
+            android:theme="@style/AppTheme" />
+
+        <receiver
+            android:name="com.yasminalsham.selfupdate.InstallResultReceiver"
+            android:exported="false" />
+
+        <!-- ================================================= طباعة التفصيل -->
+        <activity
+            android:name=".tailoring.MainActivity"
+            android:exported="false"
+            android:label="طباعة التفصيل"
+            android:theme="@style/PrintTheme" />
+
+        <service
+            android:name=".tailoring.PrintBridgeService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"
+            android:stopWithTask="false" />
+
+        <!-- ================================================= طباعة التعديلات -->
+        <activity
+            android:name=".alterations.MainActivity"
+            android:exported="false"
+            android:label="طباعة التعديلات"
+            android:theme="@style/PrintTheme" />
+
+        <service
+            android:name=".alterations.AlterationBridgeService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"
+            android:stopWithTask="false" />
+
+        <!-- ================================================= الحضور -->
+        <activity
+            android:name=".attendance.MainActivity"
+            android:exported="false"
+            android:label="إرسال الحضور" />
+
+        <service
+            android:name=".attendance.sync.AttendanceSyncService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"
+            android:stopWithTask="false" />
+
+        <!-- ================================================= جسر واتساب -->
+        <activity
+            android:name=".whatsapp.MainActivity"
+            android:exported="false"
+            android:label="جسر واتساب" />
+
+        <service
+            android:name=".whatsapp.WaListener"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- ================================================= فقاعة المساعد -->
+        <activity
+            android:name=".bubble.MainActivity"
+            android:exported="false"
+            android:label="فقاعة المساعد"
+            android:theme="@style/BubbleTheme" />
+
+        <activity
+            android:name=".bubble.PanelActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.yasminalsham.shop.panel"
+            android:theme="@style/PanelTheme"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".bubble.MiniPanelActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.yasminalsham.shop.mini"
+            android:theme="@style/MiniTheme"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+
+        <activity
+            android:name=".bubble.ActionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.yasminalsham.shop.action"
+            android:theme="@style/ActionTheme" />
+
+        <activity
+            android:name=".bubble.VoiceActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.yasminalsham.shop.voice"
+            android:theme="@style/VoiceTheme" />
+
+        <activity
+            android:name=".bubble.ReminderActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:taskAffinity="com.yasminalsham.shop.reminder"
+            android:theme="@style/BubbleTheme" />
+
+        <receiver
+            android:name=".bubble.ReminderReceiver"
+            android:enabled="false"
+            android:exported="false" />
+
+        <service
+            android:name=".bubble.BubbleService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating assistant bubble and caller card for the shop owner" />
+        </service>
+
+        <receiver
+            android:name=".bubble.CallReceiver"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PHONE_STATE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- شبكة الأمان (CoreWorker) بتستعمل WorkManager؛ مزوّده الافتراضي كافي -->
+    </application>
+</manifest>

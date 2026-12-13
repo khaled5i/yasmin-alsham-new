@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">ياسمين الشام</string>
+    <!-- أسماء قنوات إشعارات المهام: نفس أسماء التطبيقات القديمة -->
+    <string name="tp_notification_channel">محطة طباعة التفصيل</string>
+    <string name="ap_notification_channel">محطة طباعة الورشة</string>
+    <string name="att_app_name">مزامنة حضور ياسمين الشام</string>
+    <string name="att_notification_channel">مزامنة أجهزة الحضور</string>
+    <string name="listener_label">جسر واتساب ياسمين الشام</string>
+</resources>

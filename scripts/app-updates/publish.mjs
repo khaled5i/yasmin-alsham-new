@@ -3,6 +3,7 @@
 //
 //   node scripts/app-updates/publish.mjs assistantbubble [--apk <مسار>] [--notes "شو الجديد"]
 //   node scripts/app-updates/publish.mjs whatsappbridge
+//   node scripts/app-updates/publish.mjs yasmin --apk C:\ybuild\yasmin\outputs\apk\release\yasmin-release.apk
 //   node scripts/app-updates/publish.mjs --status          ← آخر نسخة منشورة لكل تطبيق
 //
 // رقم النسخة واسمها من android/<app>/build.gradle (versionCode / versionName)، فلازم يكون الـ APK
@@ -20,7 +21,9 @@ const { createClient } = require('@supabase/supabase-js')
 
 const BUCKET = 'app-updates'
 const PART_BYTES = 4 * 1024 * 1024
-const APPS = ['assistantbubble', 'whatsappbridge']
+const APPS = ['assistantbubble', 'whatsappbridge', 'yasmin']
+// التطبيق الموحّد كمان بيترفع كامل (yasmin.apk): «رابط تنزيل التطبيق» بصفحة «أجهزة المحل» لأول تركيب.
+const FULL_APK_APPS = ['yasmin']
 
 const env = Object.fromEntries(fs.readFileSync(path.join(ROOT, '.env.local'), 'utf8').split(/\r?\n/)
   .map(line => /^([A-Z0-9_]+)=(.*)$/.exec(line.trim())).filter(Boolean).map(match => [match[1], match[2].replace(/^"|"$/g, '')]))
@@ -68,6 +71,10 @@ for (let part = 0; part < parts; part++) {
   const body = apk.subarray(part * PART_BYTES, (part + 1) * PART_BYTES)
   const { error } = await storage.upload(`${app}/${versionCode}/part-${String(part).padStart(3, '0')}`, body, { upsert: true, contentType: 'application/octet-stream' })
   if (error) throw new Error(`رفع القطعة ${part}: ${error.message}`)
+}
+if (FULL_APK_APPS.includes(app)) {
+  const { error } = await storage.upload(`${app}/${versionCode}/${app}.apk`, apk, { upsert: true, contentType: 'application/vnd.android.package-archive' })
+  if (error) throw new Error(`رفع الملف الكامل: ${error.message}`)
 }
 const manifest = { app, versionCode, versionName, size: apk.length, sha256, parts, notes: option('--notes') ?? '', publishedAt: new Date().toISOString() }
 const { error } = await storage.upload(`${app}/latest.json`, Buffer.from(JSON.stringify(manifest, null, 2)), { upsert: true, contentType: 'application/json' })

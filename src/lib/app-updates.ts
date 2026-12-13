@@ -12,6 +12,8 @@ export const APP_UPDATES_BUCKET = 'app-updates'
 export const UPDATABLE_APPS = {
   assistantbubble: { name: 'فقاعة المساعد', packageName: 'com.yasminalsham.assistantbubble' },
   whatsappbridge: { name: 'جسر واتساب', packageName: 'com.yasminalsham.whatsappbridge' },
+  // التطبيق الموحّد لكل أجهزة المحل (android/yasmin): بيحل محل الطباعة والحضور والجسر والفقاعة.
+  yasmin: { name: 'ياسمين الشام', packageName: 'com.yasminalsham.shop' },
 } as const
 export type UpdatableApp = keyof typeof UPDATABLE_APPS
 export const isUpdatableApp = (value: unknown): value is UpdatableApp =>
@@ -34,6 +36,8 @@ export interface AppUpdateManifest {
 export const latestPath = (app: UpdatableApp) => `${app}/latest.json`
 export const partPath = (app: UpdatableApp, versionCode: number, part: number) =>
   `${app}/${versionCode}/part-${String(part).padStart(3, '0')}`
+/** الملف الكامل (لأول تركيب من «أجهزة المحل»): بس للتطبيق الموحّد. */
+export const fullApkPath = (app: UpdatableApp, versionCode: number) => `${app}/${versionCode}/${app}.apk`
 
 /** الرسالة الموقّعة: "<ts>.<app>.manifest" للسؤال عن آخر نسخة، و"<ts>.<app>.<versionCode>.<part>" لقطعة. */
 export const manifestMessage = (ts: string, app: string) => `${ts}.${app}.manifest`

@@ -1,0 +1,42 @@
+<resources>
+    <!-- الشاشة الرئيسية + شاشات الحضور وواتساب (نفس ألوانها القديمة) -->
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#7F1D1D</item>
+        <item name="android:navigationBarColor">#1C1917</item>
+        <item name="android:statusBarColor">#1C1917</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <!-- شاشتا محطتي الطباعة -->
+    <style name="PrintTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#D97706</item>
+        <item name="android:navigationBarColor">#1C1917</item>
+        <item name="android:statusBarColor">#1C1917</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <!-- الفقاعة: نفس ثيمات تطبيق الفقاعة القديم -->
+    <style name="BubbleTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#2F7A55</item>
+        <item name="android:colorPrimary">#183D32</item>
+        <item name="android:navigationBarColor">#0F2A22</item>
+        <item name="android:statusBarColor">#0F2A22</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="PanelTheme" parent="BubbleTheme">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation.InputMethod</item>
+    </style>
+    <style name="ActionTheme" parent="android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+    <style name="MiniTheme" parent="android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:colorAccent">#2F7A55</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <style name="VoiceTheme" parent="android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:colorAccent">#2F7A55</item>
+    </style>
+</resources>

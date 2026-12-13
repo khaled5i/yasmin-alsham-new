@@ -72,7 +72,7 @@ public final class InstallActivity extends Activity {
             show("ما في تحديث جاهز. التطبيق بيشيّك لحاله كل كم ساعة.", null, null);
             return;
         }
-        if (!getPackageManager().canRequestPackageInstalls()) {
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
             show("أول مرة بس: اسمح لهالتطبيق يثبّت تحديثاته.\nبالشاشة الجاية فعّل «السماح من هذا المصدر» وارجع.", "افتح الإعداد", v ->
                     startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()))));
             return;
