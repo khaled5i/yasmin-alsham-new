@@ -58,6 +58,19 @@ export interface AgentFacts {
 
 /** أقصى صفوف تُعرض للوكيل من كل قائمة (العدد الكلي في المؤشرات). */
 export const LIST_ROWS = 60
+const FACT_CONCURRENCY = 4
+
+/** يشغّل الدوال بحد أقصى `max` في نفس الوقت. */
+function limiter(max: number) {
+  let active = 0
+  const queue: (() => void)[] = []
+  const next = () => { active--; queue.shift()?.() }
+  return <T>(task: () => Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => {
+    const start = () => { active++; task().then(resolve, reject).finally(next) }
+    if (active < max) start()
+    else queue.push(start)
+  })
+}
 
 /**
  * يجمع أرقام يوم `day` (بتوقيت الرياض) لوكيل واحد. فشل المؤشرات يرمي (لا تقرير بلا أرقام)؛
@@ -67,9 +80,11 @@ export async function collectAgentFacts(client: SupabaseClient, spec: AgentSpec,
   if (!isDay(day)) throw new Error(`agents: bad day ${day}`)
   const lists = spec.lists(day)
   const metricQueries = [spec.metricsSql(day)].flat()
+  // حد للاستعلامات المتزامنة: وكيل بقوائم كثيرة (سير العمل: 37 استعلامًا) كان يتجاوز مهلة القاعدة.
+  const limit = limiter(FACT_CONCURRENCY)
   const [metricRows, ...listResults] = await Promise.all([
-    Promise.all(metricQueries.map(sql => runReadonly(client, sql, 1))).then(parts => [Object.assign({}, ...parts.map(rows => rows[0] ?? {}))]),
-    ...lists.map(list => runReadonly(client, list.sql, LIST_ROWS + 1).then(rows => ({ rows }), error => ({ error: String(error?.message || error).slice(0, 300) }))),
+    Promise.all(metricQueries.map(sql => limit(() => runReadonly(client, sql, 1)))).then(parts => [Object.assign({}, ...parts.map(rows => rows[0] ?? {}))]),
+    ...lists.map(list => limit(() => runReadonly(client, list.sql, LIST_ROWS + 1)).then(rows => ({ rows }), error => ({ error: String(error?.message || error).slice(0, 300) }))),
   ])
   const metrics: Record<string, number> = {}
   for (const [key, value] of Object.entries(metricRows[0] ?? {})) {

@@ -7,7 +7,7 @@
 // كل ملاحظة تمر من validateFinding قبل أن تُحفظ: بلا دليل لا تُقبل.
 
 export const SPECIALIST_KEYS = [
-  'reception', 'first_proof', 'second_proof', 'final_dress', 'alterations', 'workers', 'finance', 'system', 'whatsapp',
+  'reception', 'first_proof', 'second_proof', 'final_dress', 'alterations', 'workers', 'finance', 'system', 'whatsapp', 'workflow',
 ] as const
 /** الوكلاء المبنيون في الكود (لكل واحد استعلامات ثابتة في specialists/). */
 export type SpecialistKey = typeof SPECIALIST_KEYS[number]
@@ -61,6 +61,7 @@ export const AGENT_NAMES: Record<BuiltinKey, string> = {
   finance: 'المال والصندوق',
   system: 'صحة النظام والبيانات',
   whatsapp: 'واتساب الزبونات',
+  workflow: 'سير العمل (تجربة)',
   manager: 'المدير',
 }
 
@@ -116,6 +117,11 @@ export interface AgentSpec {
   everyDays?: number
   /** لا يُلزم بقراءة الواتساب قبل ملاحظة عن طلب (المال وصحة النظام: ملاحظاتهم عن قيود لا عن زبونات). */
   noWhatsappCheck?: boolean
+  /** حدود التشغيل اليومي حين يحتاج الوكيل أكثر من المعتاد (45 دورة، 15 دقيقة)، مثل وكيل يغطي عدة مراحل. */
+  maxTurns?: number
+  timeoutMs?: number
+  /** تحت المقارنة: يعمل يوميًا وتُحفظ ملاحظاته، لكن لا تدخل مادة المدير ولا تقريره ولا قائمة من يُسأل (سير العمل مقابل الستة، من 2026-12-14). */
+  trial?: boolean
 }
 
 // ---------------------------------------------------------------- الملاحظة

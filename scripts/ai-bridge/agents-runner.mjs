@@ -305,7 +305,7 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
   /** تعريف الوكيل: الثمانية من الكود، والمضاف من اللوحة من مهمته وتعليماته. */
   const specOf = agent => lib.specs[agent.key] ?? (agent.custom ? lib.custom.customAgentSpec(agent) : null)
   /** المتخصصون الفاعلون الآن: مفتاح ← اسم. */
-  const rosterOf = agents => Object.fromEntries(agents.filter(agent => agent.role === 'specialist' && agent.enabled && specOf(agent)).map(agent => [agent.key, agent.name]))
+  const rosterOf = agents => Object.fromEntries(agents.filter(agent => agent.role === 'specialist' && agent.enabled && specOf(agent) && !specOf(agent).trial).map(agent => [agent.key, agent.name]))
   const namesOf = agents => Object.fromEntries(agents.map(agent => [agent.key, agent.name]))
   const modelOf = agent => ({
     model: agent.model || (agent.role === 'manager' ? types.DEFAULT_MANAGER_MODEL : types.DEFAULT_SPECIALIST_MODEL),
@@ -415,7 +415,7 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
       firstRun: !mine.length && !Object.keys(metricsHistory).length,
     })
     const call = await callAgent({
-      key: agent.key, mode: 'daily', system, material, ...modelOf(agent), timeoutMs: SPECIALIST_TIMEOUT_MS, maxTurns: 45,
+      key: agent.key, mode: 'daily', system, material, ...modelOf(agent), timeoutMs: spec.timeoutMs ?? SPECIALIST_TIMEOUT_MS, maxTurns: spec.maxTurns ?? 45,
       context: { maxFindings: agent.max_findings, openTopics: mine.filter(isOpen).map(row => row.fingerprint), agents: Object.keys(roster), whatsappCheck: !spec.noWhatsappCheck },
       done: op => op.op === 'finish',
     })
@@ -472,7 +472,7 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
     const [agents, runs, findings, memory, instructions, settings] = await Promise.all([
       store.agents(), store.runs(runDate), store.findings({ since: types.addDays(runDate, -HISTORY_DAYS) }), loadMemory('manager'), store.instructions('manager'), store.settings(),
     ])
-    const specialists = agents.filter(agent => agent.role === 'specialist' && specOf(agent))
+    const specialists = agents.filter(agent => agent.role === 'specialist' && specOf(agent) && !specOf(agent).trial) // وكيل تحت المقارنة لا يدخل مادة المدير
     const resting = new Set()
     for (const agent of specialists) if (!reportRunOf(runs, agent.key) && await restingToday(agent, runDate)) resting.add(agent.key)
     const names = namesOf(agents)
@@ -632,7 +632,7 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
     const from = types.addDays(runDate, -6) // أسبوع تشغيلات: 7 تقارير تنتهي اليوم
     const dayFrom = types.addDays(from, -1) // الأيام المراجَعة = يوم قبل كل تشغيل
     const dayTo = types.addDays(runDate, -1)
-    const specialists = agents.filter(agent => agent.role === 'specialist' && specOf(agent))
+    const specialists = agents.filter(agent => agent.role === 'specialist' && specOf(agent) && !specOf(agent).trial) // وكيل تحت المقارنة لا يدخل مادة المدير
     const names = namesOf(agents)
     const [metricRows, findings, dailyReports, alerts, memory, instructions] = await Promise.all([
       store.metrics(types.addDays(dayFrom, -7), dayTo),
