@@ -420,7 +420,6 @@ export function generateReferralRewardMessage(
 /** زبونات كود الـ20% القديم: رصيد 100 جديد */
 export function generateWinbackMessage(clientName: string, coupon: CreditMessageCoupon): string {
   let message = greeting(clientName, '🌸')
-  message += `اشتقنالك في ياسمين الشام 🤍\n\n`
   message += `جددنا هديتك: صار لكِ *رصيد ${formatCouponMoney(coupon.amount)} ريال باسمك* في محل ياسمين الشام للأقمشة 🎁\n`
   message += creditLines(coupon)
   message += `✨ ووصلتنا أقمشة جديدة تستاهل تشوفيها\n\n`
