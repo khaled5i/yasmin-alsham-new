@@ -98,6 +98,13 @@ import {
   releaseInfluencerCodeForIncome,
   validateInfluencerCode,
 } from '@/lib/services/influencer-code-service'
+import {
+  isReferralCode,
+  redeemReferralCode,
+  releaseReferralCodeForIncome,
+  REFERRAL_STATUS_MESSAGES,
+  validateReferralCode,
+} from '@/lib/services/credit-messages-service'
 
 // ─── بطاقة إحصائية (عدد الطلبات + إجمالي المدخول) ───
 type StatAccent = 'amber' | 'slate' | 'indigo' | 'green' | 'teal' | 'purple' | 'pink' | 'sky'
@@ -148,12 +155,16 @@ type FabricInventorySearchOption = {
 
 // كود الخصم المطبَّق على النموذج الحالي (بعد التحقق منه أو المحمَّل من مبيعة محفوظة)
 type AppliedCoupon = {
-  /** delivery = كوبون هدية التسليم (YS-)، influencer = كود مشهور */
-  kind: 'delivery' | 'influencer'
+  /** delivery = رصيد/كوبون التسليم (YS-)، referral = هدية صاحبة (HD-)، influencer = كود مشهور */
+  kind: 'delivery' | 'influencer' | 'referral'
   id: string | null
   code: string
   partner_name?: string | null
   discount_percent: number
+  /** رصيد بمبلغ ثابت (ر.س) — رصيد التسليم الجديد؛ عند وجوده تُهمَل النسبة */
+  discount_amount?: number | null
+  /** أقل إجمالي مشتريات (قبل الخصم) يُقبل عنده الكود */
+  min_subtotal?: number | null
   expires_at: string | null
   /** محمَّل من مبيعة محفوظة سابقاً — لا يحتاج تحقّقاً جديداً لعرضه */
   fromSavedSale?: boolean
@@ -588,11 +599,23 @@ function FabricsIncomeContent() {
   // الأستاذ والإحصائيات صحيحة بلا منطق إضافي في أي مكان آخر.
   // عند الدفع المختلط بلا كود يبقى الإجمالي = مجموع المربعين كما كان.
   const hasCoupon = !!appliedCoupon
-  const couponPercent = appliedCoupon?.discount_percent ?? 0
+  // رصيد التسليم = مبلغ ثابت بحد أدنى للمشتريات؛ أكواد النسبة (20% القديمة والمشاهير) كما كانت
+  const couponFixedAmount = Math.max(0, Number(appliedCoupon?.discount_amount) || 0)
+  const isFixedCoupon = couponFixedAmount > 0
+  const couponPercent = isFixedCoupon ? 0 : appliedCoupon?.discount_percent ?? 0
+  const couponMinSubtotal = Math.max(0, Number(appliedCoupon?.min_subtotal) || 0)
   const subtotalValue =
     isMixedPayment && !hasCoupon ? mixedTotal : roundFabricNumber(parseFloat(amount))
   const safeSubtotal = Number.isFinite(subtotalValue) && subtotalValue > 0 ? subtotalValue : 0
-  const discountValue = hasCoupon ? roundFabricNumber((safeSubtotal * couponPercent) / 100) : 0
+  const couponBelowMin = hasCoupon && couponMinSubtotal > 0 && safeSubtotal < couponMinSubtotal
+  const discountValue = !hasCoupon || couponBelowMin
+    ? 0
+    : isFixedCoupon
+      ? roundFabricNumber(Math.min(couponFixedAmount, safeSubtotal))
+      : roundFabricNumber((safeSubtotal * couponPercent) / 100)
+  const couponDiscountLabel = isFixedCoupon
+    ? `${appliedCoupon?.kind === 'referral' ? 'هدية' : 'رصيد'} ${formatFabricNumber(couponFixedAmount)} ر.س`
+    : `${formatFabricNumber(couponPercent)}%`
   const payableTotal = roundFabricNumber(Math.max(0, safeSubtotal - discountValue))
   // عند المختلط مع كود: المربعان يجب أن يساويا المطلوب بعد الخصم
   const mixedMatchesPayable =
@@ -675,6 +698,33 @@ function FabricsIncomeContent() {
     setCouponChecking(true)
     setCouponError(null)
     try {
+      // كود الصاحبة (HD-): خصم ثابت على أول قماش، مرة واحدة لكل رقم هاتف
+      if (isReferralCode(code)) {
+        const referral = await validateReferralCode(code, buyerPhone, editingId)
+        if (referral.status !== 'valid') {
+          setAppliedCoupon(null)
+          setCouponError(REFERRAL_STATUS_MESSAGES[referral.status])
+          return
+        }
+        setAppliedCoupon({
+          kind: 'referral',
+          id: referral.id,
+          code: referral.code || code,
+          partner_name: referral.referrer_name,
+          discount_percent: 0,
+          discount_amount: referral.discount_amount,
+          min_subtotal: referral.min_subtotal,
+          expires_at: referral.expires_at,
+        })
+        setCouponInput(referral.code || code)
+        toast.success(
+          `هدية صاحبة — خصم ${formatFabricNumber(referral.discount_amount ?? 0)} ر.س` +
+            (referral.min_subtotal ? ` على ${formatFabricNumber(referral.min_subtotal)} ر.س وفوق` : ''),
+          { icon: '🎁' }
+        )
+        return
+      }
+
       // كود المشهور: مرة واحدة لكل رقم هاتف، فيُتحقق منه مع هاتف العميلة
       if (!isDeliveryCouponCode(code)) {
         const influencer = await validateInfluencerCode(code, buyerPhone, editingId)
@@ -712,12 +762,21 @@ function FabricsIncomeContent() {
         id: result.id,
         code: result.code || code,
         discount_percent: result.discount_percent ?? 0,
+        discount_amount: result.discount_amount,
+        min_subtotal: result.min_subtotal,
         expires_at: result.expires_at,
       })
       setCouponInput(result.code || code)
-      toast.success(`كود صحيح — خصم ${formatFabricNumber(result.discount_percent ?? 0)}%`, {
-        icon: '🎁',
-      })
+      const fixedAmount = Number(result.discount_amount) || 0
+      toast.success(
+        fixedAmount > 0
+          ? `رصيد ${formatFabricNumber(fixedAmount)} ر.س` +
+              (result.min_subtotal
+                ? ` — على مشتريات ${formatFabricNumber(result.min_subtotal)} ر.س أو أكثر`
+                : '')
+          : `كود صحيح — خصم ${formatFabricNumber(result.discount_percent ?? 0)}%`,
+        { icon: '🎁' }
+      )
     } catch (error) {
       setAppliedCoupon(null)
       setCouponError(error instanceof Error ? error.message : 'تعذّر التحقق من كود الخصم')
@@ -734,6 +793,16 @@ function FabricsIncomeContent() {
 
   // حجز الكود للمبيعة بمعرّفها الثابت (قبل الإنشاء/التعديل) حسب نوعه
   const reserveAppliedCoupon = async (coupon: AppliedCoupon, incomeId: string) => {
+    if (coupon.kind === 'referral') {
+      await redeemReferralCode({
+        code: coupon.code,
+        incomeId,
+        clientPhone: buyerPhone.trim(),
+        subtotal: safeSubtotal,
+        discount: discountValue,
+      })
+      return
+    }
     if (coupon.kind === 'influencer') {
       await redeemInfluencerCode({ code: coupon.code, incomeId, clientPhone: buyerPhone.trim() })
       return
@@ -825,6 +894,13 @@ function FabricsIncomeContent() {
         alert('أدخل الإجمالي قبل الخصم لتطبيق كود الخصم')
         return
       }
+      if (couponBelowMin) {
+        alert(
+          `هذا الرصيد يُستخدم على مشتريات بقيمة ${formatCurrency(couponMinSubtotal)} أو أكثر.\n` +
+            `الإجمالي الحالي ${formatCurrency(safeSubtotal)} — أزيلي الكود أو زيدي المشتريات.`
+        )
+        return
+      }
       if (!mixedMatchesPayable) {
         alert(
           `مجموع الشبكة والكاش يجب أن يساوي المطلوب بعد الخصم: ${formatCurrency(payableTotal)}`
@@ -833,6 +909,10 @@ function FabricsIncomeContent() {
       }
       if (payableTotal <= 0) {
         alert('المبلغ بعد الخصم يجب أن يكون أكبر من صفر')
+        return
+      }
+      if (appliedCoupon?.kind === 'referral' && buyerPhone.replace(/\D/g, '').length < 9) {
+        alert('هدية الصاحبة مرة وحدة لكل عميلة — أدخلي رقم هاتف العميلة')
         return
       }
       if (appliedCoupon?.kind === 'influencer' && buyerPhone.replace(/\D/g, '').length < 9) {
@@ -883,7 +963,7 @@ function FabricsIncomeContent() {
       // coupon_id مفتاح أجنبي لكوبونات التسليم فقط؛ كود المشهور يُربط بجدول استخداماته.
       coupon_id: appliedCoupon?.kind === 'delivery' ? appliedCoupon.id ?? null : null,
       coupon_code: appliedCoupon?.code ?? null,
-      discount_percent: hasCoupon ? couponPercent : null,
+      discount_percent: hasCoupon && !isFixedCoupon ? couponPercent : null,
       discount_amount: hasCoupon ? discountValue : null,
       subtotal_amount: hasCoupon ? safeSubtotal : null,
       date,
@@ -965,6 +1045,7 @@ function FabricsIncomeContent() {
         // فشل الإنشاء بعد الحجز: نحرّر الكود فوراً كي يبقى صالحاً للعميلة
         if (hasCoupon) {
           if (appliedCoupon?.kind === 'influencer') await releaseInfluencerCodeForIncome(incomeId)
+          else if (appliedCoupon?.kind === 'referral') await releaseReferralCodeForIncome(incomeId)
           else await releaseCouponForIncome(incomeId)
         }
         throw error
@@ -1058,14 +1139,25 @@ function FabricsIncomeContent() {
       )
       setAmount(savedSubtotal.toString())
       setCouponInput(savedCouponCode)
+      const savedKind: AppliedCoupon['kind'] = isReferralCode(savedCouponCode)
+        ? 'referral'
+        : item.coupon_id || isDeliveryCouponCode(savedCouponCode)
+          ? 'delivery'
+          : 'influencer'
+      // كوبون تسليم بلا نسبة محفوظة = رصيد بمبلغ ثابت: يبقى الخصم نفسه لو تغيّر الإجمالي
+      // (الحد الأدنى يفرضه الخادم عند إعادة الحجز).
+      const savedIsFixed = savedKind !== 'influencer' && !Number(item.discount_percent)
       setAppliedCoupon({
         // coupon_id يُملأ لكوبونات التسليم فقط؛ غيابه مع كود بلا YS- = كود مشهور
-        kind: item.coupon_id || isDeliveryCouponCode(savedCouponCode) ? 'delivery' : 'influencer',
+        kind: savedKind,
         id: item.coupon_id ?? null,
         code: savedCouponCode,
-        discount_percent:
-          Number(item.discount_percent) ||
-          (savedSubtotal > 0 ? roundFabricNumber((savedDiscount * 100) / savedSubtotal) : 0),
+        discount_percent: savedIsFixed
+          ? 0
+          : Number(item.discount_percent) ||
+            (savedSubtotal > 0 ? roundFabricNumber((savedDiscount * 100) / savedSubtotal) : 0),
+        discount_amount: savedIsFixed ? savedDiscount : null,
+        min_subtotal: null,
         expires_at: null,
         fromSavedSale: true,
       })
@@ -2070,8 +2162,13 @@ function FabricsIncomeContent() {
                                   <p className="text-[11px] text-emerald-700">
                                     {appliedCoupon.kind === 'influencer' && appliedCoupon.partner_name
                                       ? `كود المشهور ${appliedCoupon.partner_name} — `
+                                      : appliedCoupon.kind === 'referral'
+                                        ? `هدية من صديقة${appliedCoupon.partner_name ? ` ${appliedCoupon.partner_name}` : ''} — `
+                                        : ''}
+                                    كود صحيح — {isFixedCoupon ? '' : 'خصم '}{couponDiscountLabel}
+                                    {couponMinSubtotal > 0
+                                      ? ` على ${formatFabricNumber(couponMinSubtotal)} ر.س وفوق`
                                       : ''}
-                                    كود صحيح — خصم {formatFabricNumber(couponPercent)}%
                                     {appliedCoupon.expires_at
                                       ? ` — صالح حتى ${formatCouponExpiry(appliedCoupon.expires_at)}`
                                       : appliedCoupon.fromSavedSale
@@ -2097,10 +2194,16 @@ function FabricsIncomeContent() {
                               </div>
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-amber-900">
-                                  الخصم ({formatFabricNumber(couponPercent)}%)
+                                  الخصم ({couponDiscountLabel})
                                 </span>
                                 <span className="font-medium text-red-600">- {formatCurrency(discountValue)}</span>
                               </div>
+                              {couponBelowMin && (
+                                <p className="rounded-lg bg-red-50 px-2 py-1.5 text-[11px] font-medium leading-relaxed text-red-600">
+                                  الرصيد يُستخدم على مشتريات {formatCurrency(couponMinSubtotal)} أو أكثر —
+                                  الإجمالي الحالي {formatCurrency(safeSubtotal)}
+                                </p>
+                              )}
                               <div className="flex items-center justify-between gap-2 border-t border-amber-200 pt-1.5">
                                 <span className="font-bold text-amber-900">الإجمالي بعد الخصم</span>
                                 <span className="font-bold text-emerald-700">{formatCurrency(payableTotal)}</span>

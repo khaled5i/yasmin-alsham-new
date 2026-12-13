@@ -17,6 +17,7 @@ import { useWorkerPermissions } from '@/hooks/useWorkerPermissions'
 import { sendDeliveredWhatsApp, sendSecondProofReadyWhatsApp, sendReadyForPickupWhatsApp } from '@/utils/whatsapp'
 import OrderModal from '@/components/OrderModal'
 import StoreAlertsPanel from '@/components/fabric-store/StoreAlertsPanel'
+import CreditMessagesPanel from '@/components/CreditMessagesPanel'
 import EditOrderModal from '@/components/EditOrderModal'
 import MeasurementsModal from '@/components/MeasurementsModal'
 import PrintOrderModal from '@/components/PrintOrderModal'
@@ -37,15 +38,18 @@ import {
   ArrowDownUp,
   Zap,
   Inbox,
-  Truck
+  Truck,
+  Gift
 } from 'lucide-react'
 
 // أقسام الإشعارات — مصمَّمة لتقبل أنواعاً جديدة مستقبلاً (طلبات تحتاج مراجعة، إلخ)
-type NotificationCategory = 'second_proof' | 'completion' | 'delivery'
+type NotificationCategory = 'second_proof' | 'completion' | 'delivery' | 'credit'
 const NOTIFICATION_CATEGORIES: { key: NotificationCategory; labelAr: string; labelEn: string; icon: typeof BellRing }[] = [
   { key: 'second_proof', labelAr: 'البروفا الثانية', labelEn: 'Second Proof', icon: BellRing },
   { key: 'completion', labelAr: 'اكتمال الطلب', labelEn: 'Order Completed', icon: PackageCheck },
   { key: 'delivery', labelAr: 'الطلبات المُسلَّمة', labelEn: 'Delivered Orders', icon: Truck },
+  // رسائل رصيد محل الأقمشة: هدية الصاحبة، التذكير، المكافأة، استرجاع القديمات (2026-12-13)
+  { key: 'credit', labelAr: 'رسائل الرصيد', labelEn: 'Credit Messages', icon: Gift },
 ]
 
 type SortOption = 'newest' | 'oldest' | 'priority'
@@ -65,12 +69,14 @@ export default function NotificationsPage() {
   const [deliveryOrders, setDeliveryOrders] = useState<Order[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [category, setCategory] = useState<NotificationCategory>('second_proof')
+  const [creditCount, setCreditCount] = useState(0)
   const [sortBy, setSortBy] = useState<SortOption>('newest')
 
   // القائمة النشطة + مُحدّثها حسب القسم المختار
   const isCompletion = category === 'completion'
   const isDelivery = category === 'delivery'
   const isSecondProof = category === 'second_proof'
+  const isCredit = category === 'credit'
   const orders = isCompletion ? completionOrders : isDelivery ? deliveryOrders : secondProofOrders
   const updateActiveOrders = (updater: (prev: Order[]) => Order[]) => {
     if (isCompletion) setCompletionOrders(updater)
@@ -490,10 +496,12 @@ export default function NotificationsPage() {
   const secondProofNewCount = secondProofOrders.filter(o => o.second_proof_whatsapp_sent !== true).length
   const completionNewCount = completionOrders.length  // كل إشعارات الاكتمال تُعدّ جديدة (إرسال الواتساب يُخفيها)
   const deliveryNewCount = deliveryOrders.filter(o => o.delivery_whatsapp_sent !== true).length
-  const newCount = secondProofNewCount + completionNewCount + deliveryNewCount
+  const newCount = secondProofNewCount + completionNewCount + deliveryNewCount + creditCount
 
   // عدّاد يظهر على زر فلترة كل قسم
-  const categoryCount = (key: NotificationCategory) => key === 'completion'
+  const categoryCount = (key: NotificationCategory) => key === 'credit'
+    ? creditCount
+    : key === 'completion'
     ? completionOrders.length
     : key === 'delivery'
       ? deliveryOrders.length
@@ -579,7 +587,7 @@ export default function NotificationsPage() {
             </div>
 
             {/* فلتر الترتيب */}
-            <div className="sm:w-56">
+            <div className={`sm:w-56 ${isCredit ? 'hidden' : ''}`}>
               <label className="block text-xs font-medium text-gray-500 mb-1.5 flex items-center gap-1">
                 <ArrowDownUp className="w-3.5 h-3.5" /> {isArabic ? 'الترتيب' : 'Sort By'}
               </label>
@@ -596,8 +604,13 @@ export default function NotificationsPage() {
           </div>
         </motion.div>
 
+        {/* رسائل الرصيد: مركّبة دائماً كي يظهر عدّادها على زر القسم */}
+        <div className={isCredit ? '' : 'hidden'}>
+          <CreditMessagesPanel onCountChange={setCreditCount} />
+        </div>
+
         {/* القائمة */}
-        {isLoading ? (
+        {isCredit ? null : isLoading ? (
           <div className="py-16 flex flex-col items-center gap-3 text-gray-500">
             <Loader className="w-8 h-8 animate-spin text-pink-400" />
             <span>{isArabic ? 'جارٍ تحميل الإشعارات...' : 'Loading notifications...'}</span>

@@ -6,9 +6,11 @@
 import { formatGregorianDate, shiftDate } from '../lib/date-utils'
 import {
   formatCouponExpiry,
+  formatCouponMoney,
   issueDeliveryCoupon,
   type DeliveryDiscountCoupon,
 } from '../lib/services/discount-coupon-service'
+import { FABRICS_STORE_URL, SHOP_MAP_URL } from '../lib/shop-links'
 
 /**
  * هل نعمل داخل تطبيق Capacitor؟
@@ -23,11 +25,6 @@ function isCapacitorNative(): boolean {
   return capacitor?.isNativePlatform?.() === true
 }
 
-/** عرض نسبة الخصم بلا كسور زائدة: 20 لا 20.00 */
-function formatDiscountPercent(percent: number | null | undefined): string {
-  const value = Number(percent) || 0
-  return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, '')
-}
 
 interface OrderDetails {
   clientName: string
@@ -324,27 +321,110 @@ export function generateDeliveredMessage(
   clientName: string,
   coupon?: DeliveryDiscountCoupon | null
 ): string {
-  let message = `مرحباً ${clientName}\n\n`
-  message += `لقد تم تسليم فستانك بنجاح!\n\n`
+  let message = `مرحباً ${clientName} 🌸\n\n`
+  message += `تم تسليم فستانك، ونتمنى يكون أجمل فستان بمناسبتك ✨\n\n`
 
-  // هدية الخصم تظهر فقط عند نجاح توليد الكود، فلا تَعِد الرسالة بما لا يوجد
+  // الهدية تظهر فقط عند نجاح توليد الرصيد، فلا تَعِد الرسالة بما لا يوجد.
+  // الشرط (الحد الأدنى) مكتوب صريحاً بسطر واحد — قرار 2026-12-13.
   if (coupon?.code) {
-    const percent = formatDiscountPercent(coupon.discount_percent)
+    const credit = formatCouponMoney(coupon.discount_amount)
     const expiry = formatCouponExpiry(coupon.expires_at)
-    message += `🎁 *هدية خاصة لكِ:*\n`
-    message += `كود خصم ${percent}% على مشترياتك من *محل ياسمين الشام للأقمشة*\n`
-    message += `*الكود: ${coupon.code}*\n`
+    message += `🎁 *لكِ رصيد ${credit} ريال باسمك في محل ياسمين الشام للأقمشة*\n`
+    if (coupon.min_subtotal > 0) {
+      message += `يُخصم من مشترياتك بقيمة ${formatCouponMoney(coupon.min_subtotal)} ريال أو أكثر\n`
+    }
     message += expiry
-      ? `صالح لمدة شهر — حتى ${expiry}\n\n`
-      : `صالح لمدة شهر من تاريخه\n\n`
-    message += `يمكنك إستخدامه بشكل شخصي أو إهدائه لمن تحبين\n\n`
+      ? `صالح حتى ${expiry} · كود رصيدك: *${coupon.code}*\n\n`
+      : `كود رصيدك: *${coupon.code}*\n\n`
   }
 
-  message += `رابط المتجر الإلكتروني\n`
-  message += `https://www.yasmin-alsham.fashion/fabrics\n\n`
-  message += `موقع المحل\n`
-  message += `مقابل متجر ياسمين الشام للخياطة في الجهة المقابلة`
+  message += `📍 المحل مقابل ياسمين الشام للخياطة:\n`
+  message += `${SHOP_MAP_URL}\n\n`
+  message += `🛍️ أو تصفّحي أقمشتنا من هنا:\n`
+  message += FABRICS_STORE_URL
 
+  return message
+}
+
+// ── رسائل الرصيد (قائمة «رسائل الرصيد» بمركز الإشعارات، قرار 2026-12-13) ──
+// الإرسال يدوي بزر واتساب لحد ما يتربط رقم المحل بواتساب الرسمي (Cloud API).
+
+/** رصيد بمبلغ ثابت كما يظهر في الرسالة */
+export interface CreditMessageCoupon {
+  code: string
+  amount: number
+  minSubtotal: number
+  expiresAt: string | null
+}
+
+function greeting(clientName: string, emoji: string): string {
+  const name = String(clientName || '').trim()
+  return name ? `مرحباً ${name} ${emoji}\n\n` : `مرحباً ${emoji}\n\n`
+}
+
+function creditLines(coupon: CreditMessageCoupon): string {
+  const expiry = coupon.expiresAt ? formatCouponExpiry(coupon.expiresAt) : ''
+  let text = ''
+  if (coupon.minSubtotal > 0) {
+    text += `يُخصم من مشترياتك بقيمة ${formatCouponMoney(coupon.minSubtotal)} ريال أو أكثر\n`
+  }
+  text += expiry
+    ? `صالح حتى ${expiry} · كود رصيدك: *${coupon.code}*\n\n`
+    : `كود رصيدك: *${coupon.code}*\n\n`
+  return text
+}
+
+const SHOP_FOOTER =
+  `📍 المحل مقابل ياسمين الشام للخياطة:\n${SHOP_MAP_URL}\n\n` +
+  `🛍️ تصفّحي أقمشتنا:\n${FABRICS_STORE_URL}`
+
+/** بعد التسليم بـ4 أيام: رابط هدية تحوّله الزبونة لصاحبتها */
+export function generateFriendGiftMessage(
+  clientName: string,
+  gift: { url: string; friendDiscount: number; rewardAmount: number }
+): string {
+  let message = greeting(clientName, '🤍')
+  message += `إن شاء الله فستانك عجب الكل 😍\n\n`
+  message += `إذا سألتك صديقة «من وين فستانك؟» ابعتي لها هالرابط 🎁\n`
+  message += `${gift.url}\n\n`
+  message += `فيه هدية إلها: *خصم ${formatCouponMoney(gift.friendDiscount)} ريال* على أول قماش من محل ياسمين الشام للأقمشة`
+  if (gift.rewardAmount > 0) {
+    message += `، وأول ما تشتري *ينضاف لرصيدك ${formatCouponMoney(gift.rewardAmount)} ريال* 🤍`
+  }
+  return message
+}
+
+/** قبل انتهاء الرصيد بأسبوعين */
+export function generateCreditReminderMessage(clientName: string, coupon: CreditMessageCoupon): string {
+  let message = greeting(clientName, '🌙')
+  message += `تذكير: رصيدك *${formatCouponMoney(coupon.amount)} ريال* في محل ياسمين الشام للأقمشة لسا موجود ⏳\n`
+  message += creditLines(coupon)
+  message += `✨ وصلتنا أقمشة جديدة، شوفيها قبل ما يخلص رصيدك\n\n`
+  message += SHOP_FOOTER
+  return message
+}
+
+/** صاحبتها اشترت بكود الهدية وانضافت المكافأة لرصيدها */
+export function generateReferralRewardMessage(
+  clientName: string,
+  coupon: CreditMessageCoupon & { reward: number }
+): string {
+  let message = greeting(clientName, '🎉')
+  message += `صاحبتك اشترت من محل الأقمشة بهديتك، وانضاف لرصيدك *${formatCouponMoney(coupon.reward)} ريال* 🤍\n\n`
+  message += `🎁 *رصيدك صار ${formatCouponMoney(coupon.amount)} ريال* في محل ياسمين الشام للأقمشة\n`
+  message += creditLines(coupon)
+  message += SHOP_FOOTER
+  return message
+}
+
+/** زبونات كود الـ20% القديم: رصيد 100 جديد */
+export function generateWinbackMessage(clientName: string, coupon: CreditMessageCoupon): string {
+  let message = greeting(clientName, '🌸')
+  message += `اشتقنالك في ياسمين الشام 🤍\n\n`
+  message += `جددنا هديتك: صار لكِ *رصيد ${formatCouponMoney(coupon.amount)} ريال باسمك* في محل ياسمين الشام للأقمشة 🎁\n`
+  message += creditLines(coupon)
+  message += `✨ ووصلتنا أقمشة جديدة تستاهل تشوفيها\n\n`
+  message += SHOP_FOOTER
   return message
 }
 
@@ -432,7 +512,7 @@ export function reserveWhatsAppWindow(): {
 /**
  * إرسال رسالة "تم التسليم" عبر واتساب مع كود خصم الهدية.
  *
- * يُولَّد لكل طلب مُسلَّم كود خصم 20% صالح شهراً يُستخدَم في محل الأقمشة.
+ * يُولَّد لكل طلب مُسلَّم رصيد 100 ريال (على مشتريات 600 وفوق) صالح 90 يوماً في محل الأقمشة.
  * التوليد idempotent: إعادة فتح الرسالة لنفس الطلب تُعيد الكود نفسه ما دام
  * سارياً وغير مستخدَم. عند غياب معرّف الطلب أو فشل التوليد تُرسَل الرسالة
  * كما كانت بدون كود، فلا يتعطّل إشعار التسليم بسبب الهدية.

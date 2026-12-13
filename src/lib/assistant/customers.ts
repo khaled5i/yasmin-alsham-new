@@ -263,7 +263,7 @@ async function buildFile(client: SupabaseClient, key: string): Promise<ToolResul
       .ilike('customer_phone', like).is('deleted_at', null).order('created_at', { ascending: false }).limit(30), 'طلبات المتجر', missing),
     optional(client.from('appointments').select('appointment_date, appointment_time, customer_name, service_type, status, notes')
       .ilike('customer_phone', like).order('appointment_date', { ascending: false }).limit(10), 'المواعيد', missing),
-    optional(client.from('discount_coupons').select('code, discount_percent, source, issued_at, expires_at, redeemed_at, redeemed_discount')
+    optional(client.from('discount_coupons').select('code, discount_percent, discount_amount, min_subtotal, source, issued_at, expires_at, redeemed_at, redeemed_discount')
       .ilike('client_phone', like).order('issued_at', { ascending: false }).limit(10), 'الكوبونات', missing),
     optional(client.from(WHATSAPP_MESSAGES_TABLE).select('customer_name, direction, origin, message_type, body, sent_at')
       .like('customer_wa_id', like).order('sent_at', { ascending: false }).limit(FULL.whatsapp), 'واتساب', missing),
@@ -425,7 +425,7 @@ async function buildFile(client: SupabaseClient, key: string): Promise<ToolResul
       day: row.appointment_date, time: clean(row.appointment_time, 5), service: clean(row.service_type, 40), status: row.status, notes: clean(row.notes, 120),
     })),
     coupons: coupons.map(row => compact({
-      code: row.code, percent: amount(row.discount_percent), issued: day(row.issued_at), expires: day(row.expires_at), usedOn: day(row.redeemed_at),
+      code: row.code, percent: amount(row.discount_percent), credit: amount(row.discount_amount), minSpend: amount(row.min_subtotal), issued: day(row.issued_at), expires: day(row.expires_at), usedOn: day(row.redeemed_at),
     })),
     whatsapp: waRecent.length ? {
       hint: 'آخر الرسائل فقط (الأقدم أولًا). للمحادثة كاملة: whatsapp_conversation.',

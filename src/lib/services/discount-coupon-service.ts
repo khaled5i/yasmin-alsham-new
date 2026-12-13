@@ -1,8 +1,12 @@
 /**
  * أكواد خصم الهدية — التوليد عند التسليم والاستخدام في مبيعات الأقمشة.
  * ─────────────────────────────────────────────────────────────
- * • كل عميلة يُسلَّم طلبها وتُرسَل لها رسالة الواتساب تحصل على كود خصم 20%
- *   صالح شهراً واحداً، يُستخدَم مرة واحدة في محل ياسمين الشام للأقمشة.
+ * • كل عميلة يُسلَّم طلبها وتُرسَل لها رسالة الواتساب تحصل على «رصيد 100 ريال
+ *   باسمها» يُخصم من مشتريات الأقمشة بقيمة 600 ريال أو أكثر، صالح 90 يوماً
+ *   (قرار المالك 2026-12-13، بدل كود الـ20% لشهر الذي لم يُستخدَم مرة واحدة).
+ *   القيم ثابتة على الخادم في issue_delivery_credit_coupon.
+ * • أكواد الـ20% القديمة تبقى صالحة حتى تنتهي، فالتحقق والحجز يدعمان النوعين:
+ *   نسبة (discount_percent) أو مبلغ ثابت (discount_amount + min_subtotal).
  * • كل العمليات تمرّ عبر دوال قاعدة البيانات (migrations/89) لأن الحجز يجب أن
  *   يكون ذرياً: جهازان يسجّلان مبيعة بالكود نفسه في اللحظة ذاتها لا ينجح إلا أحدهما.
  * • إن لم تُطبَّق الهجرة بعد، تتعامل الدوال هنا بلطف: التسليم يتم بلا كود،
@@ -11,16 +15,13 @@
 
 import { supabase, isSupabaseConfigured } from '@/lib/supabase'
 
-/** نسبة خصم الهدية الافتراضية */
-export const DISCOUNT_COUPON_PERCENT = 20
-
-/** مدة صلاحية الكود بالأيام (شهر) */
-export const DISCOUNT_COUPON_VALID_DAYS = 30
-
 export interface DeliveryDiscountCoupon {
   id: string
   code: string
-  discount_percent: number
+  /** مبلغ الرصيد بالريال */
+  discount_amount: number
+  /** أقل إجمالي مشتريات يُقبل عنده الرصيد */
+  min_subtotal: number
   issued_at: string
   expires_at: string
   /** TRUE إذا وُلِّد الآن، FALSE إذا أُعيد كود سابق ما زال سارياً لنفس الطلب */
@@ -34,6 +35,10 @@ export interface CouponValidationResult {
   id: string | null
   code: string | null
   discount_percent: number | null
+  /** مبلغ ثابت بالريال — للرصيد الجديد؛ null لأكواد النسبة */
+  discount_amount: number | null
+  /** أقل إجمالي مشتريات (قبل الخصم) — null = بلا حد */
+  min_subtotal: number | null
   client_name: string | null
   client_phone: string | null
   issued_at: string | null
@@ -44,7 +49,7 @@ export interface CouponValidationResult {
 export interface RedeemedCoupon {
   id: string
   code: string
-  discount_percent: number
+  discount_percent: number | null
   expires_at: string
   redeemed_at: string
 }
@@ -70,7 +75,7 @@ function isMissingCouponFunction(error: { code?: string; message?: string } | nu
 }
 
 const MIGRATION_HINT =
-  '⚠️ دوال أكواد الخصم غير موجودة. يرجى تطبيق migrations/89-delivery-discount-coupons.sql'
+  '⚠️ دوال أكواد الخصم غير موجودة. يرجى تطبيق migrations/89 و supabase/migrations/20261213094144_delivery_credit_coupons.sql'
 
 export function normalizeCouponCode(code: string): string {
   return String(code || '')
@@ -94,8 +99,13 @@ export function formatCouponExpiry(expiresAt: string): string {
   return `${part('day')}/${part('month')}/${part('year')}`
 }
 
+/** «100» بدل «100.00» في النصوص الموجّهة للعميلة والموظفة */
+export function formatCouponMoney(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(2)
+}
+
 /**
- * توليد (أو استرجاع) كود هدية التسليم لطلب معيّن.
+ * توليد (أو استرجاع) رصيد هدية التسليم لطلب معيّن.
  * idempotent: إعادة فتح رسالة الواتساب لنفس الطلب تُعيد الكود نفسه ما دام سارياً.
  * يُعيد null إذا تعذّر التوليد — التسليم والرسالة يكملان بدون كود.
  */
@@ -108,12 +118,10 @@ export async function issueDeliveryCoupon(params: {
   if (!params.orderId) return null
 
   try {
-    const { data, error } = await supabase.rpc('issue_delivery_discount_coupon', {
+    const { data, error } = await supabase.rpc('issue_delivery_credit_coupon', {
       p_order_id: params.orderId,
       p_client_name: params.clientName || null,
       p_client_phone: params.clientPhone || null,
-      p_valid_days: DISCOUNT_COUPON_VALID_DAYS,
-      p_discount_percent: DISCOUNT_COUPON_PERCENT,
     })
 
     if (error) {
@@ -123,12 +131,14 @@ export async function issueDeliveryCoupon(params: {
     }
 
     const row = Array.isArray(data) ? data[0] : data
-    if (!row?.code) return null
+    const discountAmount = Number(row?.discount_amount)
+    if (!row?.code || !(discountAmount > 0)) return null
 
     return {
       id: row.id,
       code: row.code,
-      discount_percent: Number(row.discount_percent) || DISCOUNT_COUPON_PERCENT,
+      discount_amount: discountAmount,
+      min_subtotal: Number(row.min_subtotal) || 0,
       issued_at: row.issued_at,
       expires_at: row.expires_at,
       is_new: row.is_new === true,
@@ -149,6 +159,8 @@ export async function validateCoupon(code: string): Promise<CouponValidationResu
     id: null,
     code: null,
     discount_percent: null,
+    discount_amount: null,
+    min_subtotal: null,
     client_name: null,
     client_phone: null,
     issued_at: null,
@@ -178,6 +190,8 @@ export async function validateCoupon(code: string): Promise<CouponValidationResu
     id: row.id ?? null,
     code: row.code ?? null,
     discount_percent: row.discount_percent != null ? Number(row.discount_percent) : null,
+    discount_amount: row.discount_amount != null ? Number(row.discount_amount) : null,
+    min_subtotal: row.min_subtotal != null ? Number(row.min_subtotal) : null,
     client_name: row.client_name ?? null,
     client_phone: row.client_phone ?? null,
     issued_at: row.issued_at ?? null,
@@ -220,7 +234,7 @@ export async function redeemCoupon(params: {
   return {
     id: row.id,
     code: row.code,
-    discount_percent: Number(row.discount_percent) || 0,
+    discount_percent: row.discount_percent != null ? Number(row.discount_percent) : null,
     expires_at: row.expires_at,
     redeemed_at: row.redeemed_at,
   }
