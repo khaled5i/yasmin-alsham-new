@@ -1679,7 +1679,7 @@ function OrdersPageInner() {
                       </div>
 
                       {/* مراحل الطلب ومواعيده (بدل شارة الحالة وأسطر المواعيد) */}
-                      <OrderProgressMini order={order as any} tr={tr} className="mb-4" onClick={() => handleViewOrder(order)} />
+                      <OrderProgressMini order={order as any} tr={tr} className="mb-4" lateBasis={isWorkerView ? 'workshop' : 'customer'} onClick={() => handleViewOrder(order)} />
 
                       {/* زر الشكّاك — إنهاء عمل الشك وحده، حالة الطلب تبقى كما هي */}
                       {isShakWorker && order.has_shak_work && (
@@ -2082,7 +2082,7 @@ function OrdersPageInner() {
 
                   {/* مراحل الطلب ومواعيده — آخر شي على البطاقة */}
                   {!isWorkerView && (
-                    <OrderProgressMini order={order as any} tr={tr} surface="white" className="mt-2.5" onClick={() => handleViewOrder(order)} />
+                    <OrderProgressMini order={order as any} tr={tr} surface="white" className="mt-2.5" lateBasis={isWorkerView ? 'workshop' : 'customer'} onClick={() => handleViewOrder(order)} />
                   )}
                 </motion.div>
               )

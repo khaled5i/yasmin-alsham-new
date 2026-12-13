@@ -9,7 +9,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { Check, PackageCheck, Truck } from 'lucide-react'
 import { buildOrderProgress, dayKeyOf, type ProgressStep } from '@/lib/order-progress'
 import type { OrderProgressTrackOrder } from './OrderProgressTrack'
-import { daysWord, fullDate, relativeInfo, shortDate, stepLabels, type Tr } from './progress-copy'
+import { daysWord, deadlineInfo, fullDate, relativeInfo, shortDate, stepLabels, type LateBasis, type Tr } from './progress-copy'
 
 export default function OrderProgressMini({
   order,
@@ -17,6 +17,7 @@ export default function OrderProgressMini({
   className = '',
   onClick,
   surface = 'gradient',
+  lateBasis = 'workshop',
 }: {
   order: OrderProgressTrackOrder
   tr: Tr
@@ -24,6 +25,8 @@ export default function OrderProgressMini({
   onClick?: () => void
   /** gradient: خلفية وردية خفيفة؛ white: لوح أبيض هادئ (فوق بطاقة ملوّنة بحسب التجهيز) */
   surface?: 'gradient' | 'white'
+  /** customer للإدارة والاستقبال: «متأخر» فقط إن فات موعد الزبونة */
+  lateBasis?: LateBasis
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [isRtl, setIsRtl] = useState(true)
@@ -31,20 +34,26 @@ export default function OrderProgressMini({
     if (rootRef.current) setIsRtl(getComputedStyle(rootRef.current).direction === 'rtl')
   }, [])
 
-  const { steps, lastDoneIndex, current } = buildOrderProgress(order)
+  const { steps, lastDoneIndex, current, customerDaysLeft } = buildOrderProgress(order)
   const count = steps.length
   const currentYear = new Date().getFullYear()
   const { short, full } = stepLabels(tr, steps.some(step => step.key === 'second_proof'))
   const deliveryStep = steps.find(step => step.key === 'delivered') as ProgressStep
-  const deadlineDays = (step: ProgressStep): number | null =>
-    step.daysToPlanned ?? (step.key === 'finished' ? deliveryStep.daysToPlanned : null)
+  const deliveryInfo = deliveryStep.daysToPlanned != null
+    ? deadlineInfo(deliveryStep.daysToPlanned, customerDaysLeft, lateBasis, tr)
+    : null
+  /** مرحلة جارية متأخرة؟ البروفا على موعدها؛ «الإنهاء» على موعد التسليم؛ الجاهز لا يتأخر (الانتظار من الزبونة) */
+  const stepOverdue = (step: ProgressStep): boolean => {
+    if (step.state !== 'current' || step.key === 'delivered') return false
+    if (step.daysToPlanned != null) return step.daysToPlanned < 0
+    return step.key === 'finished' && Boolean(deliveryInfo?.late)
+  }
 
   const edge = `calc(100% / ${count * 2})`
   const fillRatio = count > 1 ? Math.max(0, lastDoneIndex) / (count - 1) : 0
 
   // ── السطر العلوي: أين الطلب الآن ──
-  const currentDays = current ? deadlineDays(current) : null
-  const currentOverdue = currentDays != null && currentDays < 0
+  const currentOverdue = Boolean(current && stepOverdue(current))
   const isReady = current?.key === 'delivered'
   const readyNotified = Boolean(order.admin_confirmed || dayKeyOf(order.ready_whatsapp_sent_at))
 
@@ -81,10 +90,14 @@ export default function OrderProgressMini({
 
   // ── عدّاد التسليم (حتى يُسلَّم الطلب) ──
   const due = deliveryStep.daysToPlanned
-  const deliveryChip = current && due != null ? (
+  const deliveryChip = current && due != null && deliveryInfo ? (
     <span
       className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${
-        due < 0 && !isReady ? 'bg-red-50 text-red-700 ring-1 ring-red-200' : 'bg-white/90 text-pink-700 ring-1 ring-pink-200'
+        deliveryInfo.late && !isReady
+          ? 'bg-red-50 text-red-700 ring-1 ring-red-200'
+          : deliveryInfo.warn && !isReady
+            ? 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+            : 'bg-white/90 text-pink-700 ring-1 ring-pink-200'
       }`}
       title={`${tr('موعد التسليم', 'Delivery date', 'डिलीवरी की तारीख')}: ${fullDate(deliveryStep.plannedKey)}`}
     >
@@ -93,7 +106,7 @@ export default function OrderProgressMini({
       {!isReady || due >= 0 ? (
         <span className="opacity-80">
           {due < 0
-            ? tr(`متأخر ${daysWord(-due, tr)}`, `${-due}d late`, `${-due} दिन देर`)
+            ? deliveryInfo.text
             : due === 0 ? tr('اليوم', 'today', 'आज')
             : due === 1 ? tr('غداً', 'tomorrow', 'कल')
             : daysWord(due, tr)}
@@ -131,7 +144,7 @@ export default function OrderProgressMini({
         {steps.map(step => {
           const isDone = step.state === 'done'
           const isCurrent = step.state === 'current'
-          const overdue = isCurrent && (deadlineDays(step) ?? 0) < 0
+          const overdue = stepOverdue(step)
           const dateKey = isDone ? step.doneKey : step.plannedKey
           const title = isDone
             ? (step.doneKey ? `${full(step.key)}: ${fullDate(step.doneKey)}` : `${full(step.key)} — ${tr('انتهت بلا توقيت مسجّل', 'done, time not recorded', 'पूरा, समय दर्ज नहीं')}`)

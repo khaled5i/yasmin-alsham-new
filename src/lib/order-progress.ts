@@ -42,6 +42,8 @@ export interface OrderProgressInput {
   has_second_proof?: boolean | null
   second_proof_date?: string | null
   due_date?: string | null
+  /** موعد الزبونة الحقيقي (موعد الورشة قبله بيومين) — للحكم على «متأخر» عند الإدارة */
+  customer_due_date?: string | null
   first_proof_reviewed_at?: string | null
   first_proof_customer_notified_at?: string | null
   second_proof_completed_at?: string | null
@@ -59,6 +61,8 @@ export interface OrderProgress {
   lastDoneIndex: number
   /** المرحلة الحالية (أول مرحلة لم تنتهِ) أو null إذا انتهى كل شيء */
   current: ProgressStep | null
+  /** أيام من اليوم إلى موعد الزبونة (سالب = فات) — null إن لم يُسجَّل */
+  customerDaysLeft: number | null
 }
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
@@ -144,9 +148,11 @@ export function buildOrderProgress(order: OrderProgressInput, todayKey: string =
     }
   })
 
+  const customerKey = dayKeyOf(order.customer_due_date)
   return {
     steps,
     lastDoneIndex: steps.reduce((acc, step, index) => (step.state === 'done' ? index : acc), -1),
     current: currentIndex >= 0 ? steps[currentIndex] : null,
+    customerDaysLeft: customerKey ? daysBetweenKeys(todayKey, customerKey) : null,
   }
 }

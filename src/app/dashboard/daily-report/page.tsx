@@ -68,7 +68,7 @@ const Tag = ({ children, tone = 'plain' }: { children: ReactNode; tone?: 'plain'
 const More = ({ shown, total }: { shown: number; total: number }) =>
   total > shown ? <p className="border-t border-[#e2e7dc] px-5 py-3 text-xs text-[#627367]">يظهر أول {number(shown)} من {number(total)}.</p> : null
 
-function OrderList({ rows, total, mode }: { rows: DailyOrderRow[]; total: number; mode: 'late' | 'upcoming' }) {
+function OrderList({ rows, total, mode, customerBasis = false }: { rows: DailyOrderRow[]; total: number; mode: 'late' | 'workshop' | 'upcoming'; customerBasis?: boolean }) {
   return (
     <>
       <ul className="divide-y divide-[#e2e7dc]">
@@ -78,13 +78,13 @@ function OrderList({ rows, total, mode }: { rows: DailyOrderRow[]; total: number
             <span className="min-w-0 flex-1 truncate">{row.client}</span>
             <span className="flex flex-wrap items-center gap-1.5">
               {row.urgent && <Tag tone="alert">مستعجل</Tag>}
-              {mode === 'late' && row.pastCustomerDate && <Tag tone="alert">تجاوز موعد العميلة</Tag>}
+              {mode === 'late' && !customerBasis && row.pastCustomerDate && <Tag tone="alert">تجاوز موعد العميلة</Tag>}
               {row.preBooking && <Tag>حجز مسبق</Tag>}
               {!row.cut && <Tag>لم يُقص</Tag>}
               {row.worker ? <Tag>{row.worker}</Tag> : <Tag tone="alert">بلا خياط</Tag>}
             </span>
-            <span className={`w-24 shrink-0 text-left text-xs font-semibold tabular-nums ${mode === 'late' ? 'text-[#b3261e]' : 'text-[#527367]'}`}>
-              {mode === 'late' ? `متأخر ${number(row.days)} يوم` : row.days === 0 ? 'اليوم' : shortDate(row.due)}
+            <span className={`w-24 shrink-0 text-left text-xs font-semibold tabular-nums ${mode === 'late' ? 'text-[#b3261e]' : mode === 'workshop' ? 'text-[#9a5b00]' : 'text-[#527367]'}`}>
+              {mode === 'late' ? `متأخر ${number(row.days)} يوم` : mode === 'workshop' ? `فات الورشة بـ${number(row.days)} يوم` : row.days === 0 ? 'اليوم' : shortDate(row.due)}
             </span>
           </li>
         ))}
@@ -96,10 +96,12 @@ function OrderList({ rows, total, mode }: { rows: DailyOrderRow[]; total: number
 
 function Facts({ facts }: { facts: DailyReportFacts }) {
   const maxOpen = Math.max(1, ...facts.workers.map(worker => worker.open))
+  // منذ 13 ديسمبر 2026: «متأخر» = فات موعد الزبونة؛ التقارير الأقدم محسوبة على موعد الورشة
+  const customerBasis = facts.lateBasis === 'customer'
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <Stat value={facts.late.total} label="طلب متأخر عن موعد الورشة" tone="alert" />
+        <Stat value={facts.late.total} label={customerBasis ? 'طلب فات موعد الزبونة' : 'طلب متأخر عن موعد الورشة'} tone="alert" />
         <Stat value={facts.dueToday.total} label="موعدها اليوم" tone="warn" />
         <Stat value={facts.proofsToday.length} label="بروفا اليوم" />
         <Stat value={facts.appointmentsToday.length} label="موعد اليوم" />
@@ -109,10 +111,20 @@ function Facts({ facts }: { facts: DailyReportFacts }) {
 
       <Section
         title="الطلبات المتأخرة" count={facts.late.total} href="/dashboard/orders" hrefLabel="فتح الطلبات"
-        note={facts.late.total ? `${number(facts.late.pastCustomerDate)} تجاوزت موعد العميلة · ${number(facts.late.unassigned)} بلا خياط · ${number(facts.late.preBooking)} حجز مسبق` : undefined}
+        note={facts.late.total
+          ? customerBasis
+            ? `فات موعد الزبونة نفسه · ${number(facts.late.unassigned)} بلا خياط · ${number(facts.late.preBooking)} حجز مسبق`
+            : `${number(facts.late.pastCustomerDate)} تجاوزت موعد العميلة · ${number(facts.late.unassigned)} بلا خياط · ${number(facts.late.preBooking)} حجز مسبق`
+          : undefined}
       >
-        {facts.late.total ? <OrderList rows={facts.late.rows} total={facts.late.total} mode="late" /> : <Empty>لا توجد طلبات متأخرة.</Empty>}
+        {facts.late.total ? <OrderList rows={facts.late.rows} total={facts.late.total} mode="late" customerBasis={customerBasis} /> : <Empty>لا توجد طلبات متأخرة.</Empty>}
       </Section>
+
+      {facts.pastWorkshop?.total ? (
+        <Section title="فات موعد الورشة — الزبونة لسا موعدها ما إجا" count={facts.pastWorkshop.total} note="مو تأخير: تنبيه للورشة بس، لأن موعد الورشة قبل موعد الزبونة بيومين.">
+          <OrderList rows={facts.pastWorkshop.rows} total={facts.pastWorkshop.total} mode="workshop" />
+        </Section>
+      ) : null}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Section title="موعدها اليوم" count={facts.dueToday.total}>

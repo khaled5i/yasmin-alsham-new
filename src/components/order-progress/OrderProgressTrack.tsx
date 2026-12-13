@@ -8,14 +8,14 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Check, CheckCheck, Clock, MessageCircle, Truck } from 'lucide-react'
 import { buildOrderProgress, dayKeyOf, type OrderProgressInput, type ProgressStep } from '@/lib/order-progress'
-import { daysWord, fullDate, relativeInfo, shortDate, stepLabels, type Tr } from './progress-copy'
+import { daysWord, deadlineInfo, fullDate, relativeInfo, shortDate, stepLabels, type LateBasis, type Tr } from './progress-copy'
 
 export interface OrderProgressTrackOrder extends OrderProgressInput {
   admin_confirmed?: boolean | null
   ready_whatsapp_sent_at?: string | null
 }
 
-export default function OrderProgressTrack({ order, tr }: { order: OrderProgressTrackOrder; tr: Tr }) {
+export default function OrderProgressTrack({ order, tr, lateBasis = 'workshop' }: { order: OrderProgressTrackOrder; tr: Tr; lateBasis?: LateBasis }) {
   // اتجاه الشريط يتبع اتجاه الصفحة الفعلي (العربي يمين←يسار)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [isRtl, setIsRtl] = useState(true)
@@ -23,7 +23,7 @@ export default function OrderProgressTrack({ order, tr }: { order: OrderProgress
     if (rootRef.current) setIsRtl(getComputedStyle(rootRef.current).direction === 'rtl')
   }, [])
   const progress = buildOrderProgress(order)
-  const { steps, lastDoneIndex, current } = progress
+  const { steps, lastDoneIndex, current, customerDaysLeft } = progress
   const count = steps.length
   const currentYear = new Date().getFullYear()
   const hasSecond = steps.some(step => step.key === 'second_proof')
@@ -31,10 +31,17 @@ export default function OrderProgressTrack({ order, tr }: { order: OrderProgress
   const { short: shortLabel, full: fullLabel } = stepLabels(tr, hasSecond)
 
   const deliveryStep = steps.find(step => step.key === 'delivered') as ProgressStep
-  /** موعد المرحلة الفعلي: «الإنهاء» بلا موعد خاص فموعده موعد التسليم */
-  const deadlineDays = (step: ProgressStep): number | null =>
-    step.daysToPlanned ?? (step.key === 'finished' ? deliveryStep.daysToPlanned : null)
-  const currentOverdue = Boolean(current && (deadlineDays(current) ?? 0) < 0)
+  /** موعد التسليم: «متأخر» بحسب lateBasis (للإدارة: موعد الزبونة لا موعد الورشة) */
+  const deliveryInfo = deliveryStep.daysToPlanned != null
+    ? deadlineInfo(deliveryStep.daysToPlanned, customerDaysLeft, lateBasis, tr)
+    : null
+  /** مرحلة جارية متأخرة؟ البروفا على موعدها؛ «الإنهاء» على موعد التسليم؛ الجاهز لا يتأخر (الانتظار من الزبونة) */
+  const stepOverdue = (step: ProgressStep): boolean => {
+    if (step.state !== 'current' || step.key === 'delivered') return false
+    if (step.daysToPlanned != null) return step.daysToPlanned < 0
+    return step.key === 'finished' && Boolean(deliveryInfo?.late)
+  }
+  const currentOverdue = Boolean(current && stepOverdue(current))
   // خط التقدم بين مركز أول نقطة ومركز آخر نقطة
   const edge = `calc(100% / ${count * 2})`
   const fillRatio = count > 1 ? Math.max(0, lastDoneIndex) / (count - 1) : 0
@@ -80,11 +87,11 @@ export default function OrderProgressTrack({ order, tr }: { order: OrderProgress
     )
   }
   // عدّاد التسليم ظاهر دائماً ما لم يُسلَّم الطلب (وما لم يكن هو المرحلة الحالية بنفسه)
-  const deliveryCountdown = current && current.key !== 'delivered' && deliveryStep.daysToPlanned != null ? (
+  const deliveryCountdown = current && current.key !== 'delivered' && deliveryInfo ? (
     <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-pink-200 bg-white px-2 py-0.5 text-[11px] font-bold text-pink-700">
       <Truck className="h-3.5 w-3.5" />
       <span className="tabular-nums" dir="ltr">{shortDate(deliveryStep.plannedKey, currentYear)}</span>
-      <span className={`rounded-full px-1.5 ${relativeInfo(deliveryStep.daysToPlanned, tr).tone}`}>{relativeInfo(deliveryStep.daysToPlanned, tr).text}</span>
+      <span className={`rounded-full px-1.5 ${deliveryInfo.tone}`}>{deliveryInfo.text}</span>
     </span>
   ) : current?.key === 'delivered' && deliveryStep.daysToPlanned != null ? (
     // الفستان جاهز: مرور الموعد تأخير من الزبونة لا من المحل، فلا أحمر
@@ -114,7 +121,7 @@ export default function OrderProgressTrack({ order, tr }: { order: OrderProgress
         {steps.map(step => {
           const isCurrent = step.state === 'current'
           const isDone = step.state === 'done'
-          const overdue = isCurrent && (deadlineDays(step) ?? 0) < 0
+          const overdue = stepOverdue(step)
           const dateKey = isDone ? step.doneKey : step.plannedKey
           const title = isDone
             ? (step.doneKey ? `${fullLabel(step.key)}: ${fullDate(step.doneKey)}` : `${fullLabel(step.key)} — ${tr('انتهت بلا توقيت مسجّل', 'done, time not recorded', 'पूरा, समय दर्ज नहीं')}`)

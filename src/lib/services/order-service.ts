@@ -1552,29 +1552,34 @@ export const orderService = {
       ) {
         finalUpdates.delivered_with_outstanding_balance = false
       }
-      if (
-        (updates.status === 'completed' || updates.status === 'delivered') &&
-        !finalUpdates.admin_completed_at
-      ) {
-        finalUpdates.admin_completed_at = nowIso
-      }
-
       // عند الانتقال إلى "مكتمل" أو "تم التسليم" نقرأ الحالة الحالية مرة واحدة حتى لا
       // نعيد إظهار إشعار سبق إرساله أو إخفاؤه عند تعديل الطلب لاحقاً دون تغيير حالته.
       let existingStatus: string | null = null
       let existingWorkerCompletedAt: string | null = null
+      let existingAdminCompletedAt: string | null = null
       if (updates.status === 'completed' || updates.status === 'delivered') {
         try {
           const { data: existing } = await supabase
             .from('orders')
-            .select('status, worker_completed_at')
+            .select('status, worker_completed_at, admin_completed_at')
             .eq('id', id)
             .single()
           existingStatus = existing?.status ?? null
           existingWorkerCompletedAt = existing?.worker_completed_at ?? null
+          existingAdminCompletedAt = existing?.admin_completed_at ?? null
         } catch {
           // في حال فشل الجلب نكمل بأمان (نضبط التوقيت كاحتياط)
         }
+      }
+
+      // وقت اعتماد المدير: يُسجَّل أول مرة فقط. قبل 13 ديسمبر 2026 كان التسليم يكتب فوقه بيوم
+      // التسليم، فيبدو الفستان كأنه جهز يوم استلمته الزبونة (تأخير وهمي).
+      if (
+        (updates.status === 'completed' || updates.status === 'delivered') &&
+        !finalUpdates.admin_completed_at &&
+        !existingAdminCompletedAt
+      ) {
+        finalUpdates.admin_completed_at = nowIso
       }
 
       // عند تحويل حالة الطلب إلى "مكتمل": نضبط توقيت الإنهاء في worker_completed_at كأن

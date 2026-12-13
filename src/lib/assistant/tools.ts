@@ -351,8 +351,9 @@ export interface AssistantBriefingItem {
 /** بنود قصيرة من الأرقام فقط (بلا Opus)، الأهم أولًا. */
 export function buildBriefing(facts: DailyReportFacts, workload: { tailors: WorkloadRow[]; unassignedDueNext7: number }): AssistantBriefingItem[] {
   const items: AssistantBriefingItem[] = []
-  if (facts.late.pastCustomerDate) items.push({ tone: 'alert', text: `${facts.late.pastCustomerDate} طلب تجاوز موعد العميلة نفسه`, ask: 'شو الطلبات اللي تجاوزت موعد العميلة؟ ومين خياطها؟' })
-  if (facts.late.total) items.push({ tone: 'alert', text: `${facts.late.total} طلب متأخر عن موعد الورشة${facts.late.unassigned ? ` (${facts.late.unassigned} بلا خياط)` : ''}`, ask: 'اعرضلي الطلبات المتأخرة عن موعد الورشة مرتبة حسب التأخير.' })
+  // «متأخر» = فات موعد العميلة نفسه (13 ديسمبر 2026: لا تأخير وهمي على موعد الورشة الداخلي)
+  if (facts.late.total) items.push({ tone: 'alert', text: `${facts.late.total} طلب فات موعد الزبونة${facts.late.unassigned ? ` (${facts.late.unassigned} بلا خياط)` : ''}`, ask: 'شو الطلبات اللي فات موعد الزبونة؟ ومين خياطها؟' })
+  if (facts.pastWorkshop?.total) items.push({ tone: 'info', text: `${facts.pastWorkshop.total} طلب فات موعد الورشة (الزبونة لسا موعدها ما إجا)`, ask: 'شو الطلبات اللي فات موعد ورشتها والزبونة لسا موعدها ما إجا؟' })
   const atRisk = workload.tailors.filter(row => row.atRisk)
   if (atRisk.length) {
     const names = atRisk.slice(0, 3).map(row => `${row.tailor} (${row.dueNext7 + row.late} مقابل ${row.weeklyRate} بالأسبوع)`).join('، ')

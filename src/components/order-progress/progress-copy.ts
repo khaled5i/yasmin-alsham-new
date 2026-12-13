@@ -32,6 +32,30 @@ export function relativeInfo(days: number, tr: Tr): { text: string; tone: string
   return { text: tr(`بعد ${daysWord(days, tr)}`, `in ${days} days`, `${days} दिन में`), tone: 'bg-slate-100 text-slate-700' }
 }
 
+/**
+ * على أي موعد يُحكم بـ«متأخر» لموعد الإنهاء/التسليم (13 ديسمبر 2026، قرار المالك: لا تأخير وهمي):
+ *   • customer (الإدارة والاستقبال): «متأخر» بالأحمر فقط إن فات موعد الزبونة الحقيقي.
+ *     فات موعد الورشة والزبونة لم يحن موعدها ⇒ «فات موعد الورشة» بالبرتقالي، لا تأخير.
+ *   • workshop (العمال ومدير الورشة): موعد الورشة كما كان — هو هامشهم المقصود.
+ * البروفات لها مواعيدها الخاصة ولا تتأثر.
+ */
+export type LateBasis = 'customer' | 'workshop'
+
+export interface DeadlineInfo { text: string; tone: string; late: boolean; warn: boolean }
+
+export function deadlineInfo(workshopDays: number, customerDays: number | null, basis: LateBasis, tr: Tr): DeadlineInfo {
+  if (basis === 'workshop' || customerDays == null) {
+    return { ...relativeInfo(workshopDays, tr), late: workshopDays < 0, warn: false }
+  }
+  if (customerDays < 0) {
+    return { text: tr(`متأخر ${daysWord(-customerDays, tr)}`, `${-customerDays} day${customerDays === -1 ? '' : 's'} late`, `${-customerDays} दिन देर`), tone: 'bg-red-100 text-red-700', late: true, warn: false }
+  }
+  if (workshopDays < 0) {
+    return { text: tr('فات موعد الورشة', 'Past workshop date', 'वर्कशॉप तारीख निकल गई'), tone: 'bg-amber-100 text-amber-800', late: false, warn: true }
+  }
+  return { ...relativeInfo(workshopDays, tr), late: false, warn: false }
+}
+
 export function stepLabels(tr: Tr, hasSecond: boolean) {
   const short = (key: ProgressStepKey): string => {
     switch (key) {

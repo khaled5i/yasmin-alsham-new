@@ -1802,7 +1802,8 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
   // • تغيير الحالة: للمدير فقط — والباقي يرون الحالة دون تعديل
   // • الطباعة: للمدير ومدير الورشة — اختيار العمال: canEditAssignment
   // • سبب خطأ التعديل: للمدير فقط — تسجيل ملخص التصميم: مدير الورشة فقط
-  // • موعد التسليم المعروض هو due_date الداخلي؛ customer_due_date لا يظهر هنا أبداً
+  // • موعد التسليم المعروض هو due_date الداخلي؛ تاريخ customer_due_date لا يظهر هنا أبداً،
+  //   لكن «متأخر» عند الإدارة يُحكم عليه بموعد الزبونة (lateBasis) — 13 ديسمبر 2026
   // ==========================================================================
   const renderModernPanel = () => {
     const statusInfo = getStatusInfo(order.status)
@@ -1866,7 +1867,7 @@ export default function OrderModal({ order: initialOrder, workers, isOpen, onClo
             </span>
           ))}
         </div>
-        <OrderProgressTrack order={order} tr={tr} />
+        <OrderProgressTrack order={order} tr={tr} lateBasis={isWorkerView ? 'workshop' : 'customer'} />
       </section>
     )
 
