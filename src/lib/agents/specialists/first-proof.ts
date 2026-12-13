@@ -14,7 +14,7 @@ const LATER_STAGE = `(o.cut_at is not null or o.second_proof_completed_at is not
 
 export const firstProofSpec: AgentSpec = {
   key: 'first_proof',
-  version: '2026-12-09.1',
+  version: '2026-12-13.1',
   metricsSql: day => `
     select
       (select count(*) from orders o where o.deleted_at is null and not coalesce(o.is_pre_booking, false) and o.proof_delivery_date = ${D(day)}) planned,
@@ -137,14 +137,11 @@ export const firstProofSpec: AgentSpec = {
 - مدة الاختبار (seconds) تُسجَّل من 2026-12-09 فقط وقد تكون فارغة. اختبار كل قياساته مطابقة في ثوانٍ قليلة مع تعديل لاحق على نفس الطلب مؤشر اختبار شكلي؛ يحتاج أكثر من حالة قبل أن يُقال.
 - تعديل سببه customer_error ليس خللًا عندنا. تعديل بلا نص (text فارغ) لا يستطيع الخياط تنفيذه بدقة، وهو نقص عند من سجّله.
 - هوية من على التابلت مسجّلة من 2026-12-08: قبل هذا التاريخ اسم المختبِر قد يكون اسم صاحب الجهاز لا من اختبر فعلًا.`,
-  checklist: `1. المتأخر (overdue): بروفات فات موعدها. رتّبها بخطرها: الأقرب لموعد الزبونة أولًا. المتأخر أكثر من 3 أيام أو الذي فات موعد زبونته «مهم» على الأقل. انتبه: بروفا بلا اختبار ولا رسالة قد تكون تمت ولم تُسجَّل؛ قل ذلك كاحتمال حين يكون الطلب قد قُصّ (cut = true).
-2. القادم (upcoming): بروفا موعدها خلال يومين وطلبها بلا مقاس أو بلا ملخص لن تجهز: خطر يُرفع اليوم لا بعد التأخير.
-3. اختبارات أمس (tests_yesterday): اقرأ ما كُتب. فرق مسجَّل في قياس أساسي (صدر، خصر، كتف، طول) يستحق ذكره مع رقم الطلب. اختبار بلا أي قياس (checks = 0) شكلي.
-4. الرسالة قبل الاختبار (notified_before_test): كل حالة أمس تُذكر برقم طلبها.
-5. تعديلات أمس (alterations_yesterday): اقرأ النصوص. صنّف ما يتكرر (تضييق خصر، طول، أكمام، صدر). تعديل بلا نص أو بلا سبب نقص تسجيل. طلب عليه أكثر من تعديل بروفا أولى يستحق نظرة.
-6. نسبة التعديلات: alterations_30d مقابل done_30d، وتغيّر الأسباب (error_types_30d). ارتفاع واضح في خطأ المقاس أو الاستقبال يُرفع ويُذكر أنه يخص وكيل الاستقبال أيضًا.
-7. الاختبار الذي لم يلتقط (passed_then_error_30d): اقرأ النصوص؛ هل الخطأ مما يُرى على المانيكان (قياس، قصّة) أم يظهر على الجسم فقط؟ الأول ضعف اختبار، والثاني طبيعي.
-8. الالتزام بالموعد خلال الأسبوع (done_late_7d مقابل done_7d).`,
+  checklist: `1. الاختبار الذي لم يلتقط (passed_then_error_30d): أهم بند. اقرأ النصوص: هل الخطأ مما يُرى على المانيكان (قياس، قصّة، طول) فكان على الاختبار أن يلتقطه؟ هل يتكرر عند نفس المختبِر أو في نفس النقطة؟ هذا ضعف في سير العمل يُرفع مع أرقام الطلبات والتعديلات.
+2. تعديلات أمس وأسبابها (alterations_yesterday، error_types_30d): صنّف النقاط المتكررة (خصر، طول، أكمام، صدر، كتف) ومن أين جاءت على الأرجح (مقاس، قص، خياط، فهم التصميم). ثلاث حالات فأكثر لنفس النقطة نمط. ما يرجع للمقاس أو الاستقبال اذكر أنه يخص وكيل الاستقبال أيضًا.
+3. جدية الاختبار (tests_yesterday): اختبار بلا أي قياس (checks = 0)، أو فرق مسجَّل في قياس أساسي لم يتبعه تعديل، أو مدة قصيرة جدًا تتكرر عند نفس الشخص (المدة مسجّلة من 12-09 فقط). الحالة الواحدة لا تكفي.
+4. الرسالة قبل الاختبار (notified_before_test): الزبونة أُبلغت والبروفا لم تُختبر بعد — خطأ ترتيب يُرفع إن تكرر.
+5. المتأخر والقادم (overdue، upcoming، done_late_7d): ليست أولوية المالك. لا ترفع تأخيرًا بحد ذاته. استعملها دليلًا فقط إن كشفت خطأ يتكرر في سير العمل (بروفات تُجهَّز بلا مقاس فترجع، أو تُختبر بعد إبلاغ الزبونة)، وارفع الخطأ لا التأخير.`,
   schema: `orders: order_number, client_name, status, proof_delivery_date (موعد البروفا الأولى), first_proof_review_status, first_proof_reviewed_at, first_proof_customer_notified_at, first_proof_customer_appointment, cut_at, due_date, customer_due_date, taken_by, measurement_taken_by, measurement_source, has_measurements, worker_id, is_pre_booking, deleted_at.
 order_quality_review_attempts (محاولات الاختبار): order_id → orders.id, stage ('first_proof' | 'second_proof' | 'final_dress' | 'post_delivery'), attempt_number, status (passed | failed), design_matches, discrepancy_text, reviewed_by → users.id, created_at. (measurement_checks عمود JSON: [{label_ar, expected_value, matched}])
 quality_test_sessions (جلسات الاختبار، من 2026-12-09): order_id, stage, user_id, opened_at, closed_at, outcome, attempt_id, duration_ms, active_ms, hidden_count.

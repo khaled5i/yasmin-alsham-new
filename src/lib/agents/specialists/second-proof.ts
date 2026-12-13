@@ -10,7 +10,7 @@ const CUTTER = `coalesce(nullif(btrim(o.cutter_name), ''), (select cu.full_name 
 
 export const secondProofSpec: AgentSpec = {
   key: 'second_proof',
-  version: '2026-12-09.1',
+  version: '2026-12-13.1',
   metricsSql: day => `
     select
       (select count(*) from orders o where o.deleted_at is null and o.has_second_proof and ${SECOND_PROOF_PLANNED} = ${D(day)}) planned,
@@ -130,14 +130,11 @@ export const secondProofSpec: AgentSpec = {
 - كثير من الخياطين لا يضغطون «جاهزة»؛ لذلك النظام يعتبر البروفا منتهية أيضًا بالاختبار أو برسالة الزبونة.
 - تعديل بعد البروفا الثانية أغلى من تعديل بعد الأولى: الفستان مخيّط والموعد قريب. تعديلان على نفس الطلب في هذه المرحلة حالة تستحق نظرًا خاصًا.
 - مدة الاختبار وهوية المختبِر مسجّلتان بدقة من 2026-12-08/09 فقط.`,
-  checklist: `1. المتأخر (overdue): رتّب بالخطر على الزبونة (days_to_customer). لكل حالة مهمة قل أين عالق الطلب: لم تنتهِ البروفا الأولى، لم يُقص، بلا خياط، أم عند الخياط. ما فات موعد زبونته أو بقي له يومان «عاجل» إن كان مؤكدًا.
-2. القادم (upcoming): بروفا خلال يومين ولم يُقص قماشها أو بلا خياط خطر يُرفع اليوم.
-3. الجاهز غير المختبَر (ready_untested): فستان ينتظر الاختبار أكثر من 24 ساعة وقت ضائع من موعد الزبونة.
-4. اختبارات أمس: اقرأ الفروق والملاحظات. «تعديلات البروفا الأولى لم تُنفَّذ» خلل صريح يُرفع مع الطلب والخياط.
-5. الرسالة قبل الاختبار (notified_before_test).
-6. تعديلات أمس: اقرأ النصوص وصنّف ما يتكرر. خطأ خياط أو قص يُذكر مع الاسم إن كان مسجّلًا على الطلب. تعديل بلا نص أو بلا سبب نقص تسجيل.
-7. التكرار (repeat_alterations_30d) وتغيّر الأسباب (error_types_30d): ارتفاع خطأ القص أو الخياطة مقارنة بالشهر السابق نمط يُرفع.
-8. الالتزام بالموعد: marked_late_7d مقابل marked_ready_7d.`,
+  checklist: `1. تعديلات البروفا الأولى التي لم تُنفَّذ (first_proof_fixes_missed_30d، اختبارات أمس): أهم بند. خطأ صريح في الشغل: أي نقطة لم تُنفَّذ، على أي طلب، وعند أي خياط (إن كان مسجّلًا). هل يتكرر عند نفس الخياط أو في نفس النقطة؟ اقرأ تعديل البروفا الأولى ووقته مقارنة بوقت القص قبل أن تنسبه.
+2. تعديلات البروفا الثانية وأسبابها (alterations_yesterday، repeat_alterations_30d، error_types_30d): صنّف ما يتكرر، ومن أين جاء على الأرجح. طلب يرجع مرتين على نفس النقطة دليل على خطأ لم يُعالج من جذره. ارتفاع خطأ القص أو الخياطة مقارنة بالشهر السابق نمط.
+3. جدية الاختبار: اختبار لا يجيب «هل نُفّذت تعديلات البروفا الأولى؟»، أو نجح ثم ظهر الخطأ عند الزبونة. هذا ما يجعل الخطأ يصل للزبونة.
+4. الرسالة قبل الاختبار (notified_before_test) إن تكررت.
+5. المتأخر والقادم والجاهز غير المختبَر (overdue، upcoming، ready_untested): ليست أولوية المالك. لا ترفع تأخيرًا بحد ذاته؛ إن كان أثرًا لخطأ في سير العمل فارفع الخطأ وسببه واذكر التأخير دليلًا.`,
   schema: `orders: order_number, client_name, status, has_second_proof, second_proof_date, due_date, customer_due_date, second_proof_completed, second_proof_completed_at, second_proof_marked_late, second_proof_review_status, second_proof_reviewed_at, second_proof_customer_notified_at, cut_at, cutter_id, cutter_name, worker_id → workers.id, first_proof_reviewed_at, is_pre_booking, deleted_at.
 workers: id, user_id → users.id, worker_type. users: id, full_name.
 order_quality_review_attempts: order_id, stage, attempt_number, status, design_matches, discrepancy_text, previous_alterations_applied, reviewed_by → users.id, created_at.

@@ -40,6 +40,12 @@ const MAX_CYCLE_ATTEMPTS = 2
 const CHAT_TIMEOUT_MS = 10 * 60_000
 const CHAT_HISTORY = 8
 const LIMIT_COOLDOWN_MS = 60 * 60_000
+/** ملاحظة مفتوحة لم يرفعها وكيلها ولم يقل إنها ما زالت قائمة منذ أسبوع ⇒ تُغلق وحدها. */
+const STALE_DAYS = 7
+/** الرنين على جوال المالك (تذكيرات الفقاعة) بين 9 الصبح و10 الليل بتوقيت الرياض؛ خارجها يؤجَّل لـ9:30. */
+const RING_FROM_HOUR = 9
+const RING_TO_HOUR = 22
+const MAX_CHATS_BETWEEN_AGENTS = 5
 const SECRET_NOTE = '(حُجب: فيه ما يشبه مفتاحًا سريًا أو رمز دخول)'
 
 export async function loadAgentsLib(root) {
@@ -101,8 +107,12 @@ export function dbStore(db) {
       return data.id
     },
     updateRun: (id, patch) => must(db.from('agent_runs').update(patch).eq('id', id)),
-    claimQueued: async host => {
-      const rows = await must(db.from('agent_runs').select('id, agent_key, kind, run_date, request').eq('status', 'queued').order('created_at').limit(1))
+    /** آخر يوم نجح فيه تشغيل من هذا النوع لهذا الوكيل (yyyy-mm-dd) أو null. */
+    lastDone: async (key, kind) => dayOf((await must(db.from('agent_runs').select('run_date').eq('agent_key', key).eq('kind', kind).eq('status', 'done').order('run_date', { ascending: false }).limit(1)))?.[0]?.run_date) || null,
+    claimQueued: async (host, kind) => {
+      let query = db.from('agent_runs').select('id, agent_key, kind, run_date, request').eq('status', 'queued')
+      if (kind) query = query.eq('kind', kind)
+      const rows = await must(query.order('created_at').limit(1))
       if (!rows?.length) return null
       const claimed = await must(db.from('agent_runs').update({ status: 'processing', started_at: nowIso(), bridge_host: host }).eq('id', rows[0].id).eq('status', 'queued').select('id'))
       return claimed?.length ? rows[0] : null
@@ -162,6 +172,7 @@ export function fileStore(file, lib) {
     insertRun: async row => ((row.kind === 'daily' || row.kind === 'weekly') && state.runs.some(item => item.agent_key === row.agent_key && item.run_date === row.run_date && item.kind === row.kind) ? null : add('runs', row)),
     updateRun: async (id, change) => patch('runs', id, change),
     claimQueued: async () => null,
+    lastDone: async (key, kind) => state.runs.filter(row => row.agent_key === key && row.kind === kind && row.status === 'done').map(row => row.run_date).sort().pop() ?? null,
     resetStuck: async () => {},
     insertMessage: async row => { add('messages', row) },
     report: async (kind, date) => state.reports.find(row => row.kind === kind && row.report_date === date) ?? null,
@@ -405,7 +416,7 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
     })
     const call = await callAgent({
       key: agent.key, mode: 'daily', system, material, ...modelOf(agent), timeoutMs: SPECIALIST_TIMEOUT_MS, maxTurns: 45,
-      context: { maxFindings: agent.max_findings, openTopics: mine.filter(isOpen).map(row => row.fingerprint), agents: Object.keys(roster) },
+      context: { maxFindings: agent.max_findings, openTopics: mine.filter(isOpen).map(row => row.fingerprint), agents: Object.keys(roster), whatsappCheck: !spec.noWhatsappCheck },
       done: op => op.op === 'finish',
     })
     const { reply, ops, note, durationMs } = call
@@ -413,12 +424,20 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
     if (!finish && !ops.some(op => op.op === 'finding') && !reply?.text) throw new Error('الوكيل لم يكتب شيئًا')
     if (Object.keys(facts.metrics).length) await store.saveMetrics(agent.key, day, facts.metrics)
     const { saved, closed, lessons } = await persistSpecialistOps(agent, ops, mine, runDate, runId, memory)
+    // ما زال قائمًا كما هو: يبقى مفتوحًا (آخر ظهور اليوم) بلا «تكررت» ولا يعود لتقرير المالك.
+    const unchanged = []
+    for (const topic of finish?.unchanged ?? []) {
+      const row = mine.find(item => item.fingerprint === topic && isOpen(item))
+      if (!row || saved.some(item => item.topic === topic)) continue
+      await store.updateFinding(row.id, { last_seen: runDate })
+      unchanged.push({ topic, title: row.title })
+    }
     const summary = safeText(finish?.summary ?? (reply?.text ? reply.text.slice(0, 1200) : null))
-    const output = { day, data_gaps: finish?.data_gaps ?? [], closed, lessons, findings: saved, ...(finish ? {} : { note: 'لم يستدعِ الوكيل finish_report؛ الملخص من رده النصي' }), ...(note ? { warning: note } : {}) }
+    const output = { day, data_gaps: finish?.data_gaps ?? [], closed, lessons, findings: saved, unchanged, ...(finish ? {} : { note: 'لم يستدعِ الوكيل finish_report؛ الملخص من رده النصي' }), ...(note ? { warning: note } : {}) }
     await store.updateRun(runId, runPatch(reply, durationMs, {
       facts, summary, health: finish?.health ?? 'watch', output, error: null, prompt_version: `${prompts.PROMPTS_VERSION}/${spec.version}`,
     }, call))
-    log('agents:', agent.key, 'done', `${Math.round(durationMs / 1000)}s`, `${saved.length} finding(s)`, `${closed.length} closed`, `${lessons.length} lesson(s)`, reply?.model ?? '', call.fallbackFrom ? `(fallback from ${call.fallbackFrom})` : '')
+    log('agents:', agent.key, 'done', `${Math.round(durationMs / 1000)}s`, `${saved.length} finding(s)`, `${closed.length} closed`, `${unchanged.length} unchanged`, `${lessons.length} lesson(s)`, reply?.model ?? '', call.fallbackFrom ? `(fallback from ${call.fallbackFrom})` : '')
     return { facts, ops, summary, health: finish?.health ?? 'watch', saved, closed, lessons, reply, durationMs, material, system }
   }
 
@@ -430,7 +449,7 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
     const material = prompts.followupMaterial({ today: runDate, day, question, finding: about ? toHistory(about) : null, facts, metricsHistory })
     const call = await callAgent({
       key: agent.key, mode: 'followup', system, material, ...modelOf(agent), timeoutMs: SPECIALIST_TIMEOUT_MS, maxTurns: 30,
-      context: { maxFindings: 2, openTopics: mine.filter(isOpen).map(row => row.fingerprint), agents: Object.keys(roster) },
+      context: { maxFindings: 2, openTopics: mine.filter(isOpen).map(row => row.fingerprint), agents: Object.keys(roster), whatsappCheck: !spec.noWhatsappCheck },
     })
     const { reply, ops, durationMs } = call
     const answer = safeText((reply?.text ?? '').trim())
@@ -454,6 +473,8 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
       store.agents(), store.runs(runDate), store.findings({ since: types.addDays(runDate, -HISTORY_DAYS) }), loadMemory('manager'), store.instructions('manager'), store.settings(),
     ])
     const specialists = agents.filter(agent => agent.role === 'specialist' && specOf(agent))
+    const resting = new Set()
+    for (const agent of specialists) if (!reportRunOf(runs, agent.key) && await restingToday(agent, runDate)) resting.add(agent.key)
     const names = namesOf(agents)
     const refs = {}
     const refById = new Map()
@@ -468,9 +489,10 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
     const today = new Set()
     const blocks = specialists.map(agent => {
       const run = reportRunOf(runs, agent.key)
-      const status = !agent.enabled ? 'disabled' : !run ? 'missing' : run.status === 'done' ? 'done' : 'failed'
+      const status = !agent.enabled ? 'disabled' : !run ? (resting.has(agent.key) ? 'resting' : 'missing') : run.status === 'done' ? 'done' : 'failed'
       const mine = findings.filter(row => row.agent_key === agent.key)
-      const todays = status === 'done' ? mine.filter(row => row.last_run_id === run.id || (row.last_seen === runDate && isOpen(row))) : []
+      const quiet = new Set((run?.output?.unchanged ?? []).map(item => item.topic))
+      const todays = status === 'done' ? mine.filter(row => !quiet.has(row.fingerprint) && (row.last_run_id === run.id || (dayOf(row.last_seen) === runDate && isOpen(row)))) : []
       for (const row of todays) today.add(row.id)
       return {
         key: agent.key, name: agent.name, status, shadow: Boolean(agent.shadow), health: run?.health ?? null, summary: run?.summary ?? null,
@@ -481,7 +503,7 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
           responsible: row.responsible ? types.RESPONSIBLE_AR[row.responsible] ?? row.responsible : null, responsible_name: row.responsible_name ?? null,
           confidence: types.CONFIDENCE_AR[row.confidence] ?? row.confidence, fresh: row.status === 'new',
         })),
-        closedToday: run?.output?.closed ?? [], lessonsToday: run?.output?.lessons ?? [],
+        closedToday: run?.output?.closed ?? [], unchangedToday: run?.output?.unchanged ?? [], lessonsToday: run?.output?.lessons ?? [],
         feedback: { useful: mine.filter(row => row.owner_feedback === 'useful').length, notUseful: mine.filter(row => row.owner_feedback === 'not_useful').length },
       }
     })
@@ -525,8 +547,9 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
       alerts.push({ id, title: op.title, body: op.body })
       if (settings.alerts_live) {
         const sent = await notifyOwners({ title: `تحذير: ${op.title}`, body: op.body.slice(0, 220), tag: `agent-alert-${id}`, urgency: 'high' })
-        if (sent > 0) await store.updateAlert(id, { status: 'sent', sent_at: nowIso() })
-        log('agents: alert', op.title, settings.alerts_live ? `pushed to ${sent} device(s)` : 'recorded')
+        const rung = await ringOwners({ title: `تحذير من الوكلاء: ${op.title}`, body: op.body })
+        if (sent + rung > 0) await store.updateAlert(id, { status: 'sent', sent_at: nowIso() })
+        log('agents: alert', op.title, `pushed to ${sent} device(s), rung for ${rung} owner(s)`)
       }
     }
     const report = ops.find(item => item.op === 'report')
@@ -594,7 +617,9 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
     const settings = await store.settings()
     if (settings.digest_push && round.reportId) {
       const sent = await notifyOwners({ title: 'تقرير الوكلاء اليوم', body: round.report.title, tag: 'agents-daily' })
-      if (sent > 0) await store.updateReport(round.reportId, { notified_at: nowIso() })
+      const rung = await ringOwners(digestReminder('تقرير الوكلاء', round.report))
+      if (sent + rung > 0) await store.updateReport(round.reportId, { notified_at: nowIso() })
+      log('agents: daily report', `pushed to ${sent} device(s), rung for ${rung} owner(s)`)
     }
     return { rounds, report: round.report }
   }
@@ -659,7 +684,8 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
     await store.updateRun(runId, runPatch(reply, durationMs, { summary: saved.report.title, error: null, prompt_version: prompts.PROMPTS_VERSION }, call))
     if (settings.digest_push) {
       const sent = await notifyOwners({ title: 'التقرير الأسبوعي للوكلاء', body: saved.report.title, tag: 'agents-weekly' })
-      if (sent > 0) await store.updateReport(saved.reportId, { notified_at: nowIso() })
+      const rung = await ringOwners(digestReminder('التقرير الأسبوعي للوكلاء', saved.report))
+      if (sent + rung > 0) await store.updateReport(saved.reportId, { notified_at: nowIso() })
     }
     log('agents: weekly report written', `${Math.round(durationMs / 1000)}s`)
     return { report: saved.report, reply, material }
@@ -753,7 +779,86 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
     return sent
   }
 
+  /**
+   * المالك يقرأ على الفقاعة لا على المتصفح: تذكير يرن على جواله (assistant_reminders، نفس «ذكّرني…»).
+   * لمن: حسابات المدير الأكبر التي تستعمل لوحة الوكلاء (من طلب تشغيلًا أو محادثة، ومن غيّر الإعدادات)؛ وإن لم يوجد أحد فكل المدراء.
+   */
+  async function ownerIds() {
+    const [{ data: runs }, settings, { data: users }] = await Promise.all([
+      db.from('agent_runs').select('requested_by').not('requested_by', 'is', null).order('created_at', { ascending: false }).limit(300),
+      store.settings(),
+      db.from('users').select('id').eq('role', 'admin').eq('is_active', true),
+    ])
+    const admins = (users ?? []).map(user => user.id)
+    const users2 = new Set([...(runs ?? []).map(row => row.requested_by), settings?.updated_by].filter(id => id && admins.includes(id)))
+    return users2.size ? [...users2] : admins
+  }
+
+  /** الآن بين 9 الصبح و10 الليل؛ وإلا 9:30 الصبح التالية (لا رنين بالليل). */
+  function ringTime() {
+    const { date, hour } = types.riyadhToday()
+    if (hour >= RING_FROM_HOUR && hour < RING_TO_HOUR) return nowIso()
+    const day = hour >= RING_TO_HOUR ? types.addDays(date, 1) : date
+    return new Date(`${day}T09:30:00+03:00`).toISOString()
+  }
+
+  async function ringOwners({ title, body }) {
+    if (store.kind !== 'db') return 0
+    try {
+      const ids = await ownerIds()
+      if (!ids.length) return 0
+      const due = ringTime()
+      const rows = ids.map(user_id => ({ kind: 'reminder', user_id, title: String(title).slice(0, 200), body: String(body ?? '').slice(0, 1000) || null, due_at: due }))
+      const { error } = await db.from('assistant_reminders').insert(rows)
+      if (error) throw new Error(error.message)
+      return rows.length
+    } catch (error) {
+      log('agents: ring failed', errorText(error, 200))
+      return 0
+    }
+  }
+
+  /** نص التذكير: عنوان التقرير وبنوده مختصرة، وأين التفصيل والتقييم. */
+  function digestReminder(label, report) {
+    const lines = (report.highlights ?? []).map(item => `• ${String(item.text ?? '').replace(/\s+/g, ' ').trim()}`)
+    const tail = '\nالتفصيل وتقييم كل بند (مفيد / غير مفيد) في لوحة الوكلاء.'
+    let body = ''
+    for (const line of lines) {
+      if ((body + line + '\n').length + tail.length > 1000) break
+      body += `${line}\n`
+    }
+    return { title: `${label}: ${report.title}`, body: `${body.trim()}${tail}` }
+  }
+
   // ------------------------------------------------------------ الدورة والجدولة
+
+  /** وكيل يعمل كل كذا يوم (spec.everyDays) وآخر تشغيل ناجح له أحدث من ذلك: يرتاح اليوم. */
+  async function restingToday(agent, runDate) {
+    const every = Math.max(1, Math.floor(Number(specOf(agent)?.everyDays) || 1))
+    if (every === 1) return false
+    const last = await store.lastDone(agent.key, 'daily')
+    return Boolean(last) && last < runDate && last > types.addDays(runDate, -every)
+  }
+
+  /** ملاحظات مفتوحة لم يرفعها وكيلها ولم يقل إنها ما زالت قائمة منذ أسبوع: تُغلق وحدها. */
+  async function expireStale(runDate) {
+    const cutoff = types.addDays(runDate, -STALE_DAYS)
+    const rows = (await store.findings({ since: cutoff })).filter(row => isOpen(row) && dayOf(row.last_seen) < cutoff)
+    for (const row of rows) {
+      await store.updateFinding(row.id, { status: 'resolved', resolved_at: nowIso(), resolved_note: `أُغلقت وحدها: لم يذكرها وكيلها منذ ${dayOf(row.last_seen)}` })
+    }
+    if (rows.length) log('agents:', `${rows.length} stale finding(s) closed`)
+  }
+
+  /** محادثات المالك المنتظرة تُجاب بين وكيل والذي بعده، فلا تنتظر الدورة كلها (~25 دقيقة). */
+  async function drainChats() {
+    for (let index = 0; index < MAX_CHATS_BETWEEN_AGENTS; index++) {
+      const row = await store.claimQueued(host, 'chat')
+      if (!row) return
+      await runQueued(row)
+    }
+  }
+  const drainChatsSafe = () => drainChats().catch(error => log('agents: chat between agents failed', errorText(error)))
 
   /** صف تشغيل لهذا الوكيل والتاريخ: يُعاد استعمال الموجود إن لم ينجح، وnull إن كان ناجحًا (لا يُعاد). */
   async function claimRun(agentKey, kind, runDate) {
@@ -783,12 +888,16 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
   async function dailyCycle(runDate) {
     const agents = await store.agents()
     log('agents: daily cycle', runDate)
+    await expireStale(runDate).catch(error => log('agents: stale check failed', errorText(error)))
     for (const agent of agents.filter(item => item.role === 'specialist' && item.enabled)) {
       if (!specOf(agent)) continue
+      await drainChatsSafe()
+      if (await restingToday(agent, runDate)) { log('agents:', agent.key, 'resting today (runs every few days)'); continue }
       const runId = await claimRun(agent.key, 'daily', runDate)
       if (!runId) continue
       await withRetry(agent.key, runId, () => specialistDaily(agent, runDate, runId))
     }
+    await drainChatsSafe()
     const managerId = await claimRun('manager', 'daily', runDate)
     if (!managerId) return null
     return withRetry('manager', managerId, () => managerCycle(runDate, managerId))
@@ -819,7 +928,10 @@ export async function createAgentsRunner({ root, db, env, host, log, workDir, as
       if (row.kind === 'weekly' || (agent.role === 'manager' && row.request === 'weekly')) return weeklyRun(runDate, row.id)
       if (agent.role === 'manager') {
         if (row.request === 'cycle') {
+          await expireStale(runDate).catch(error => log('agents: stale check failed', errorText(error)))
           for (const item of agents.filter(one => one.role === 'specialist' && one.enabled && specOf(one))) {
+            await drainChatsSafe()
+            if (await restingToday(item, runDate)) continue
             const runId = await claimRun(item.key, 'daily', runDate)
             if (runId) await withRetry(item.key, runId, () => specialistDaily(item, runDate, runId))
           }

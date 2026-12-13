@@ -9,7 +9,7 @@ const NOT_PRE = `not coalesce(o.is_pre_booking, false)`
 
 export const finalDressSpec: AgentSpec = {
   key: 'final_dress',
-  version: '2026-12-09.1',
+  version: '2026-12-13.1',
   metricsSql: day => `
     select
       (select count(*) from orders o where o.deleted_at is null and ${FINISHED_AT} >= ${dayStart(day)} and ${FINISHED_AT} < ${dayStart(day, 1)}) finished,
@@ -131,13 +131,11 @@ export const finalDressSpec: AgentSpec = {
 - المبلغ المتبقي على الطلبات المسلَّمة القديمة غير موثوق تاريخيًا (كثير منها يظهر عليه متبقٍ ولم يُحدَّث). اعتمد على طلبات آخر 30 يومًا فقط حين تتكلم عن التسليم مع متبقٍ.
 - 67 طلبًا قديمًا مسلَّمًا بلا تاريخ تسليم: تاريخ قديم لا يُرفع.
 - الطلبات الجاهزة المتراكمة منذ أشهر حالة معروفة؛ الجديد فيها هو ما تجاوز 7 أيام حديثًا أو ما عليه متبقٍ كبير.`,
-  checklist: `1. ما تجاوز موعد الزبونة (past_customer_date): كل طلب جديد دخل هذه القائمة «عاجل» إن كان الفستان بعيدًا عن النهاية (stage). رتّب بالأيام وبمكان الوقوف. قل ما الذي يُفعل الآن: اتصال بالزبونة، تقديم على غيره، إسناد.
-2. الخطر القادم (customer_date_next_3d): طلب موعده خلال 3 أيام وما زال «قبل البروفا الأولى» أو «لم يُقص» أو «مقصوص بلا خياط» لن يلحق: ارفعه قبل أن يتأخر. شك لم ينتهِ (shak_pending) يُذكر.
-3. ما انتهى أمس (finished_yesterday): كم بعد موعد الورشة؟ هل اختُبر؟ فستان عليه 3 تعديلات فأكثر وانتهى بلا اختبار نهائي يستحق ذكره.
-4. ما سُلّم أمس (delivered_yesterday): ما لم يكن جاهزًا في موعد الزبونة (ready_late_days)، والتسليم مع متبقٍ.
-5. الجاهز غير المستلم (ready_waiting): ما دخل حديثًا فوق 7 أيام، وما لم تُرسل له رسالة، وما عليه متبقٍ كبير. اقترح اتصالًا لا رسالة ثانية لمن أُرسلت له من قبل.
-6. ما رجع بعد التسليم (after_delivery_alterations_30d): اقرأ النصوص والأسباب. ما سببه خطأ داخلي وظهر خلال أيام من التسليم دليل على ضعف الفحص الأخير. صنّف ما يتكرر.
-7. الاتجاه (delivery_trend_14d، finished_after_customer_date_30d من finished_30d): هل نسبة ما يجهز بعد موعد الزبونة ترتفع؟`,
+  checklist: `1. ما رجع بعد التسليم (after_delivery_alterations_30d): أهم بند. اقرأ النصوص والأسباب. خطأ داخلي ظهر عند الزبونة بعد الاستلام يعني أن الفحص الأخير لم يلتقطه. صنّف النقاط المتكررة ومن أين جاءت على الأرجح (خياط، قص، مقاس، شك). ثلاث حالات لنفس النقطة نمط.
+2. شكوى الزبونة عند التجربة أو بعد الاستلام: افتح الواتساب لطلبات أمس والمسلَّمة حديثًا. «التعديل ما انعمل»، «الفستان مو مثل الرسمة»، «القماش غلط»: خطأ حقيقي يُرفع برقم الطلب والمرحلة التي وقع فيها.
+3. ما انتهى أمس (finished_yesterday): فستان عليه 3 تعديلات فأكثر وانتهى بلا اختبار نهائي خطر أن يصل الخطأ للزبونة.
+4. تغطية الاختبار النهائي (final_tests_14d): نقص بيانات يمنع معرفة أين تفلت الأخطاء. ارفعه مرة في الأسبوع لا كل يوم.
+5. التأخير والجاهز غير المستلم والمتبقي (past_customer_date، customer_date_next_3d، ready_waiting، delivery_trend_14d): ليست أولوية المالك الآن. لا ترفع منها شيئًا. إن كان التأخير أثرًا لخطأ في الشغل (رجع الفستان مرتين لنفس الخطأ) فارفع الخطأ، واذكر التأخير دليلًا.`,
   schema: `orders: order_number, client_name, client_phone, status (pending | in_progress | completed | delivered), due_date, customer_due_date, delivery_date, worker_completed_at, admin_completed_at, final_review_status, final_reviewed_at, post_delivery_review_status, ready_whatsapp_sent_at, completion_notified, delivery_notified, delivered_with_outstanding_balance, remaining_amount, price, paid_amount, worker_id, cut_at, has_second_proof, has_shak_work, shak_completed, is_urgent, is_pre_booking, deleted_at.
 alterations: alteration_number, original_order_id, alteration_type ('after_delivery' لما بعد التسليم), error_type, notes, error_notes, taken_by, created_at.
 order_quality_review_attempts: order_id, stage ('final_dress' | 'post_delivery'), status, discrepancy_text, reviewed_by, created_at.`,

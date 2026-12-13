@@ -23,7 +23,9 @@ const fabricUnitPrices = (day: string) => `
 
 export const financeSpec: AgentSpec = {
   key: 'finance',
-  version: '2026-12-09.1',
+  version: '2026-12-13.1',
+  everyDays: 2,
+  noWhatsappCheck: true,
   metricsSql: day => [`
     with pc as (${PRICE_CHANGES})
     select

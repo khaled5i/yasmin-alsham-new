@@ -30,7 +30,9 @@ const contradictions = (day: string) => `
 
 export const systemSpec: AgentSpec = {
   key: 'system',
-  version: '2026-12-09.1',
+  version: '2026-12-13.1',
+  everyDays: 2,
+  noWhatsappCheck: true,
   metricsSql: day => [`
     select
       (select count(*) from print_jobs p where ${IN_DAY('p.created_at', day)}) print_jobs,

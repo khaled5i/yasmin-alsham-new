@@ -64,6 +64,9 @@ const db = createClient(ENV.NEXT_PUBLIC_SUPABASE_URL, ENV.SUPABASE_SERVICE_ROLE_
 const CTX = (() => { try { return JSON.parse(fs.readFileSync(CTX_FILE, 'utf8')) } catch { return {} } })()
 /** الوكلاء المتخصصون الموجودون الآن (الثابتون + ما أضافه المالك)، من المشغّل. */
 const AGENT_KEYS = Array.isArray(CTX.agents) && CTX.agents.length ? CTX.agents.map(String) : [...types.SPECIALIST_KEYS]
+/** فتح الوكيل الواتساب في هذا التشغيل؟ ملاحظة «مشكلة» أو «خطر» عن طلبات بعينها تُرفض قبله (أولوية المالك 2026-12-13). */
+let whatsappChecked = false
+const NEEDS_WHATSAPP = !IS_MANAGER && CTX.whatsappCheck !== false
 const readOps = () => { try { const ops = JSON.parse(fs.readFileSync(OUT_FILE, 'utf8')); return Array.isArray(ops) ? ops : [] } catch { return [] } }
 const writeOps = ops => fs.writeFileSync(OUT_FILE, JSON.stringify(ops))
 const text = (value, isError = false) => ({ content: [{ type: 'text', text: value }], ...(isError ? { isError: true } : {}) })
@@ -153,6 +156,7 @@ const FINISH_TOOL = {
       summary: { type: 'string', description: 'من 3 إلى 6 أسطر للمدير: كيف كان القسم أمس مقارنة بالمعتاد، أهم ما رفعته، وما تغيّر.' },
       health: { type: 'string', enum: ['good', 'watch', 'bad'] },
       data_gaps: { type: 'array', items: { type: 'string' }, description: 'ما لم تستطع الحكم عليه لنقص البيانات.' },
+      unchanged: { type: 'array', items: { type: 'string' }, description: 'مواضيع (topic) ملاحظاتك المفتوحة التي ما زالت قائمة بلا تغيير مهم: تبقى مفتوحة ولا تعود للمالك.' },
     },
     required: ['summary', 'health'],
   },
@@ -274,6 +278,9 @@ async function reportFinding(args) {
   const checked = types.validateFinding(args)
   if (!checked.ok) return text(`لم تُقبل الملاحظة — ${checked.error}`, true)
   const finding = checked.value
+  if (NEEDS_WHATSAPP && !whatsappChecked && finding.evidence.orders.length && (finding.type === 'problem' || finding.type === 'risk')) {
+    return text('لم تُقبل الملاحظة — لم تفتح الواتساب في هذا التشغيل. افتح محادثة زبونة الطلب (whatsapp_conversation برقمها من order_file) أو whatsapp_inbox: كثيرًا ما يفسّر كلامها الأمر (لم تأتِ، طلبت التأجيل) أو يكشف الخطأ الحقيقي. ثم ارفعها إن بقيت صحيحة.', true)
+  }
   const ops = readOps()
   const others = ops.filter(op => !(op.op === 'finding' && op.topic === finding.topic))
   const max = Number(CTX.maxFindings) || 8
@@ -334,8 +341,12 @@ function finishReport(args) {
   const health = String(args?.health ?? '')
   if (!['good', 'watch', 'bad'].includes(health)) return text('health: واحدة من good | watch | bad.', true)
   const gaps = (Array.isArray(args?.data_gaps) ? args.data_gaps : []).map(item => oneLine(item, 240)).filter(Boolean).slice(0, 6)
+  const open = Array.isArray(CTX.openTopics) ? CTX.openTopics : []
   const ops = readOps().filter(op => op.op !== 'finish')
-  ops.push({ op: 'finish', summary, health, data_gaps: gaps })
+  const touched = new Set(ops.filter(op => op.op === 'finding' || op.op === 'close').map(op => op.topic))
+  const unchanged = [...new Set((Array.isArray(args?.unchanged) ? args.unchanged : []).map(item => clean(item, 60).toLowerCase()))]
+    .filter(topic => open.includes(topic) && !touched.has(topic))
+  ops.push({ op: 'finish', summary, health, data_gaps: gaps, unchanged })
   writeOps(ops)
   return text('أُنهي التقرير. اكتب «تم».')
 }
@@ -440,8 +451,8 @@ const HANDLERS = {
   order_file: args => readTool(tools.orderFile, args),
   alteration_details: args => readTool(tools.alterationDetails, args),
   query_database: queryDatabase,
-  whatsapp_inbox: args => readTool(whatsappTools.whatsappInbox, args),
-  whatsapp_conversation: args => readTool(whatsappTools.whatsappConversation, args),
+  whatsapp_inbox: args => { whatsappChecked = true; return readTool(whatsappTools.whatsappInbox, args) },
+  whatsapp_conversation: args => { whatsappChecked = true; return readTool(whatsappTools.whatsappConversation, args) },
   report_finding: reportFinding,
   close_finding: closeFinding,
   save_lesson: saveLesson,

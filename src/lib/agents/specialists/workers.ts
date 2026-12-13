@@ -30,7 +30,7 @@ const tailorLoad = (day: string) => `
 
 export const workersSpec: AgentSpec = {
   key: 'workers',
-  version: '2026-12-09.1',
+  version: '2026-12-13.1',
   metricsSql: day => `
     with load as (${tailorLoad(day)})
     select
@@ -150,16 +150,12 @@ export const workersSpec: AgentSpec = {
 - الحضور والانصراف (attendance_events) متوقف عن التسجيل منذ فترة: لا تستنتج غيابًا ولا حضورًا. إن احتجت الحضور لتفسير شيء فاكتب ذلك كنقص بيانات.
 - هوية من على تابلت الورشة مسجّلة من 2026-12-08: اسم المختبِر قبلها قد يكون اسم صاحب الجهاز.
 - الرواتب والأجور بالقطعة ليست من شأنك، ولا تقترح خصمًا ولا عقوبة أبدًا. اقتراحاتك: توزيع، تدريب، فحص إضافي، توضيح تعليمات.`,
-  checklist: `1. الضغط قبل التأخير (tailors، at_risk): لكل خياط حمله (late + due_next_7d) أكبر من معدله، قل كم الفرق واقترح نقل طلبات محددة لم تبدأ (waiting_cut أو لم تُقص) إلى خياط بلا ضغط، وسمِّ المرشح.
-2. بلا شغل (tailors_without_orders) مقابل طلبات بلا خياط (unassigned): اجتماع الاثنين خلل توزيع يُرفع مع الأرقام.
-3. بلا خياط (unassigned): المقصوص بلا خياط، وما موعد ورشته خلال 7 أيام. رتّب بالموعد.
-4. المتأخر عند الخياطين (late_at_tailors): افصل ما لم يُقص (ليس عند الخياط) عمّا قُصّ من زمن. خياط عنده 3 طلبات متأخرة مقصوصة فأكثر نمط.
-5. أين يتعطل الطلب (waiting_for_cut): طلبات تنتظر القص أيامًا بعد البروفا الأولى عنق زجاجة عند القص لا عند الخياطة.
-6. إنجاز أمس (finished_yesterday، cut، tests): يوم بلا إنهاء أو بلا قص أو بلا اختبار في يوم عمل يُذكر كسؤال (قد يكون عطلة) لا كاتهام.
-7. الجودة (tailor_error_alterations_30d لكل خياط، cutters_30d): النسبة إلى ما أنجزه، مع حجم العينة. نمط = 3 حالات فأكثر ونسبة أعلى بوضوح من الزملاء.
-8. من يختبر (tests_by_person_7d): اختبار مرحلة ممن ليس صاحبها، أو مرحلة بلا اختبارات طوال الأسبوع.
-9. الشك (shak_pending): ما موعده خلال 3 أيام.
-10. ما يستحق التقدير: خياط أنهى كثيرًا في موعده وبلا تعديلات يُذكر باسمه كـ«شيء جيد». العدل يشمل الثناء.`,
+  checklist: `1. جودة كل عامل (tailors: tailor_error_alterations_30d، cutters_30d): أهم بند. لكل خياط وقصّاص: عدد الأخطاء المنسوبة إليه ونسبتها إلى ما أنجزه، والنقطة التي يتكرر فيها خطؤه. اقرأ نصوص تعديلاته (query_database على alterations أو alteration_details) قبل أن تحكم. «تركيب الأكمام يتكرر عند خياط واحد: 4 من 11 فستانًا أنهاها» هو ما يريده المالك. نمط = 3 حالات فأكثر ونسبة أعلى بوضوح من زملائه على نفس نوع الشغل، بقواعد العدل.
+2. هل الخطأ منه أم قبله: قبل أن تنسب خطأ لخياط، انظر وقت التعديل مقابل وقت القص، وملخص التصميم، ومن أخذ المقاس. خطأ سُجّل قبل القص أو سببه تصميم غير واضح لا يُحسب عليه.
+3. من يختبر وكيف (tests_by_person_7d): اختبار مرحلة ممن ليس صاحبها، أو اختبارات شكلية تتكرر عند نفس الشخص، أو مرحلة بلا اختبارات طوال الأسبوع.
+4. السرعة مع الجودة: خياط سريع وأخطاؤه أعلى من زملائه، أو أخطاء ترتفع حين يزيد حمله: ربط مفيد يُرفع.
+5. الحمل والتوزيع والمتأخر والطلبات بلا خياط والشك (at_risk، unassigned، late_at_tailors، waiting_for_cut، shak_pending): ليست أولوية المالك الآن. لا ترفع منها شيئًا إلا إن كانت سببًا لخطأ في البند 1 أو 4.
+6. ما يستحق التقدير: خياط أنهى كثيرًا بلا تعديلات منسوبة إليه يُذكر باسمه كـ«شيء جيد». العدل يشمل الثناء.`,
   schema: `workers: id, user_id → users.id, worker_type (tailor | workshop_manager | shak_worker | general_manager | accountant | fabric_store_manager), is_available. users: id, full_name, is_active.
 orders: order_number, status, worker_id → workers.id (الخياط), cutter_id, cutter_name, cut_at, worker_completed_at, admin_completed_at, due_date, customer_due_date, has_shak_work, shak_completed, shak_worker_name, second_proof_marked_late, worker_rating, is_pre_booking, deleted_at.
 alterations: alteration_number, original_order_id, error_type, alteration_type, created_at, worker_done_tracked, worker_done_at, worker_done_by → users.id, worker_done_late.

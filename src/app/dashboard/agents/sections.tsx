@@ -154,6 +154,26 @@ export function FindingsTab({ agents }: { agents: AgentRow[] }) {
 
 // ---------------------------------------------------------------- التقرير
 
+/** تقييم بند التقرير بضغطة: يُكتب على كل الملاحظات التي يستند إليها، فيقرؤه الوكيل والمدير غدًا. */
+function HighlightRating({ findings, onChanged }: { findings: Finding[]; onChanged: () => void }) {
+  const { busy, error, act } = useAction(onChanged)
+  const current = findings.every(item => item.owner_feedback === 'useful') ? 'useful' : findings.every(item => item.owner_feedback === 'not_useful') ? 'not_useful' : null
+  const rate = async (value: 'useful' | 'not_useful') => {
+    const next = current === value ? null : value
+    for (const finding of findings) {
+      if (!(await act(value, { action: 'finding_feedback', id: finding.id, feedback: next, note: finding.owner_note ?? undefined }))) return
+    }
+  }
+  return (
+    <div className="mr-2 mt-2 flex flex-wrap items-center gap-2">
+      <Button onClick={() => void rate('useful')} disabled={!!busy} kind={current === 'useful' ? 'primary' : 'soft'}><ThumbsUp size={15} />مفيد</Button>
+      <Button onClick={() => void rate('not_useful')} disabled={!!busy} kind={current === 'not_useful' ? 'primary' : 'soft'}><ThumbsDown size={15} />غير مفيد</Button>
+      {busy && <Loader2 size={16} className="animate-spin text-[#527367]" />}
+      <ErrorNote>{error}</ErrorNote>
+    </div>
+  )
+}
+
 export function ReportView({ report, cited, onChanged }: { report: Report; cited: Finding[]; onChanged?: () => void }) {
   const byId = useMemo(() => new Map(cited.map(item => [item.id, item])), [cited])
   return (
@@ -174,6 +194,7 @@ export function ReportView({ report, cited, onChanged }: { report: Report; cited
                   <Tag tone={severityTone(item.severity)}>{item.severity === 'positive' ? 'جيد' : SEVERITY_AR[item.severity]}</Tag>
                   <p className="min-w-0 flex-1 text-sm font-semibold leading-7">{item.text}</p>
                 </div>
+                {onChanged && linked.length > 0 && <HighlightRating findings={linked} onChanged={onChanged} />}
                 {linked.length > 0 && <ul className="mr-2 mt-2 divide-y divide-[#eef1ea] rounded-xl border border-[#e2e7dc]">{linked.map(finding => <FindingCard key={finding.id} finding={finding} onChanged={onChanged} />)}</ul>}
               </li>
             )
