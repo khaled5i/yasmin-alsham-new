@@ -114,6 +114,7 @@ const ORDER_LIST_COLUMNS = [
   'delivery_whatsapp_sent',
   'delivery_dismissed',
   'delivered_with_outstanding_balance',
+  'paid_off_system', // انسلم واندفع برا السيستم (20261213130359)
   // شريط مراحل الطلب: أوقات رسائل البروفا وجاهز للاستلام (migration 20261208091025)
   'first_proof_customer_notified_at',
   'second_proof_customer_notified_at',
@@ -278,6 +279,8 @@ export interface Order {
   delivery_whatsapp_sent?: boolean
   delivery_dismissed?: boolean
   delivered_with_outstanding_balance?: boolean
+  /** انسلم واندفع كامل برا السيستم: الباقي صفر بدون دخل إضافي (20261213130359) */
+  paid_off_system?: boolean
   // شريط مراحل الطلب (migration 20261208091025)
   first_proof_customer_notified_at?: string | null
   first_proof_customer_appointment?: string | null

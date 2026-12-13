@@ -1118,6 +1118,8 @@ export async function getUnrecordedDeliveredOrders(
       .select('id, order_number, client_name, taken_by, price, paid_amount, delivery_date, order_received_date, updated_at, created_at')
       .eq('branch', branch)
       .eq('status', 'delivered')
+      // اندفعت كاملة برا السيستم (20261213130359): مو «غير مسجّلة»
+      .eq('paid_off_system', false)
       .order('created_at', { ascending: false })
 
     if (error) {

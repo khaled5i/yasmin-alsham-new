@@ -548,10 +548,13 @@ export default function DeliveredOrdersPage() {
           <div className={deliveredOrders.length === 0 ? "space-y-6" : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"}>
             {deliveredOrders.map((order, index) => {
               const paymentBreakdown = computePaymentBreakdown(order)
-              const outstandingBalance = Math.max(
-                0,
-                (Number(order.price) || 0) - (Number(order.paid_amount) || 0),
-              )
+              // paid_off_system: اندفع كامل برا السيستم، فلا باقي عليه
+              const outstandingBalance = order.paid_off_system
+                ? 0
+                : Math.max(
+                    0,
+                    (Number(order.price) || 0) - (Number(order.paid_amount) || 0),
+                  )
               const isSilentDelivery = order.delivered_with_outstanding_balance === true
               const hasOutstandingBalance = outstandingBalance >= 0.005
 
