@@ -95,6 +95,7 @@ public final class BubbleService extends Service implements CallRecordings.Notif
     private int proposals;
     private int proofsToday;
     private BroadcastReceiver unlockReceiver;
+    private boolean startFailed;
 
     static void start(Context context, String action) {
         Intent intent = new Intent(context, BubbleService.class).setAction(action);
@@ -113,8 +114,16 @@ public final class BubbleService extends Service implements CallRecordings.Notif
         windows = (WindowManager) getSystemService(WINDOW_SERVICE);
         createChannels();
         Reminders.createChannels(this);
-        ServiceCompat.startForeground(this, SERVICE_NOTIFICATION_ID, serviceNotification(),
-                Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0);
+        try {
+            ServiceCompat.startForeground(this, SERVICE_NOTIFICATION_ID, serviceNotification(),
+                    Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0);
+        } catch (Exception refused) {
+            // أندرويد رفض تشغيلها بالخلفية (مثلًا بعد التحديث): منسجّل السبب ومنوقف بهدوء؛ بترجع لما ينفتح التطبيق.
+            CrashLog.note(this, refused);
+            startFailed = true;
+            stopSelf();
+            return;
+        }
         main.post(tick);
         main.postDelayed(badgeTick, 3_000);
         // USER_PRESENT لا يُستقبل من الـ manifest منذ أندرويد 8: يُسجَّل هنا ما دامت الخدمة شغّالة.
@@ -129,7 +138,7 @@ public final class BubbleService extends Service implements CallRecordings.Notif
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (!prefs.serviceEnabled()) { stopSelf(); return START_NOT_STICKY; }
+        if (startFailed || !prefs.serviceEnabled()) { stopSelf(); return START_NOT_STICKY; }
         String action = intent == null ? ACTION_START : String.valueOf(intent.getAction());
         switch (action) {
             case ACTION_REFRESH_BUBBLE:
@@ -215,9 +224,11 @@ public final class BubbleService extends Service implements CallRecordings.Notif
     private final Runnable badgeTick = new Runnable() {
         @Override public void run() {
             main.removeCallbacks(this);
-            if (Auth.isLinked(BubbleService.this)) worker.execute(BubbleService.this::refreshBadge);
-            com.yasminalsham.selfupdate.SelfUpdate.maybeCheck(BubbleService.this, Updates.config(), 0);
             main.postDelayed(this, BADGE_MS);
+            try {
+                if (Auth.isLinked(BubbleService.this)) worker.execute(BubbleService.this::refreshBadge);
+                com.yasminalsham.selfupdate.SelfUpdate.maybeCheck(BubbleService.this, Updates.config(), 0);
+            } catch (Throwable ignored) { /* الدورة الجاية بتعيد */ }
         }
     };
 

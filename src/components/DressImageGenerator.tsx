@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import toast from 'react-hot-toast'
-import { AlertTriangle, Check, CheckCircle2, ChevronLeft, ChevronRight, CreditCard, Download, Laptop, Layers, Loader2, PenLine, Sparkles, Trash2, Wand2, X, Zap } from 'lucide-react'
+import { AlertTriangle, Check, CheckCircle2, ChevronLeft, ChevronRight, CreditCard, Download, Laptop, Layers, Loader2, PenLine, Sparkles, Trash2, Tv, Wand2, X, Zap } from 'lucide-react'
 import UnifiedNotesInput from './UnifiedNotesInput'
 import type { DesignSummaryNote } from './InteractiveImageAnnotation'
 import { getAuthHeader } from '@/lib/client-auth'
@@ -43,6 +43,8 @@ const MAX_INLINE_IMAGE_CHARS = 1_450_000
 // «توليد تلقائي»: بعد رفع صور تصميم جديدة ننتظر قليلًا (قد تُرفع صور أخرى) ثم نبدأ توليدًا سريعًا عبر الكمبيوتر.
 const AUTO_KEY = 'yasmin:dress-auto-generate'
 const AUTO_DELAY_MS = 10_000
+/** صفحة إضافة طلب: بعد آخر تعديل على خانة القماش، والمعلومات الأساسية بدأت (الموظفة انتقلت لها، فالتصميم جاهز). */
+const STAGED_DELAY_MS = 5_000
 
 // «تعديل بالذكاء الاصطناعي»: الصورة المولّدة تُرسل بدقتها الأصلية تقريبًا حتى لا تضيع تفاصيل القماش.
 const EDIT_LONG_SIDE = 1536
@@ -115,6 +117,22 @@ export async function linkDressJobsToOrder(jobIds: string[], orderId: string) {
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
+/** «اعرض عالشاشة»: يبعت الصورة لتلفزيون المحل (تطبيق displayscreen) أو يخفيها. */
+async function sendToDisplayScreen(action: 'show' | 'hide', url?: string) {
+  const response = await fetch('/api/display-screen/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...await getAuthHeader() },
+    body: JSON.stringify({ action, url }),
+  })
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw new Error(typeof data.error === 'string' ? data.error : 'تعذّر الإرسال إلى الشاشة')
+  }
+}
+
+/** خانة القماش للمقارنة: فراغات زائدة لا تُعدّ تغييرًا. */
+const fabricKey = (value?: string | null) => (value || '').trim().replace(/\s+/g, ' ')
+
 type VoiceNote = { id: string; data: string; timestamp: number; duration?: number; transcription?: string; translatedText?: string; translationLanguage?: string }
 
 export interface DressImageGeneratorProps {
@@ -155,6 +173,17 @@ export interface DressImageGeneratorProps {
    * يظهر تنبيه «تغيّر التصميم بعد توليد الصورة» حتى لا تُخاط أو تُطبع صورة قديمة.
    */
   designChangedAt?: number
+  /**
+   * صفحة إضافة طلب (قرار المالك 2026-12-13): المعلومات الأساسية صارت آخر قسم، فالتوليد التلقائي يبدأ حين تبدأ الموظفة
+   * بتعبئتها (true) والتصميم مكتمل وخانة القماش مكتوبة، بعد ٥ ثوانٍ من آخر تعديل على القماش؛ وإن لم يبدأ فمع الحفظ.
+   * غير محدد: السلوك القديم (١٠ ثوانٍ بعد آخر تعديل على التصميم).
+   */
+  basicInfoStarted?: boolean
+  /**
+   * بصمة الرسمة والملخص (عدد الخطوط والتعليقات ونصوص الملخص وآخر تعديل). إن تغيّرت بعد التوليد، أو تغيّر القماش
+   * أو الصور، يُعاد التوليد مرة عند حفظ الطلب الجديد. الحذف يغيّر البصمة أيضًا (designChangedAt لا يتغيّر بالمسح).
+   */
+  designKey?: string
 }
 
 /** النص المحسّن هو الأساس، والتفريغ الأصلي مرجع لكشف أخطاء التنقيح. الملخص الممسوح عمدًا لا يُرسل. */
@@ -184,7 +213,7 @@ async function readOrderImages(orderId: string): Promise<string[]> {
 export default function DressImageGenerator({
   photos, getDesignImages, summaryNotes, fabric, disabled = false, className = '',
   orderId, images: controlledImages, onImagesChange, onFinalDesign, finalDesignComments, onFinalDesignAfterRemoval,
-  autoGenerateSignal = 0, designChangedAt = 0, hasDrawing, onBridgeJob,
+  autoGenerateSignal = 0, designChangedAt = 0, hasDrawing, onBridgeJob, basicInfoStarted, designKey = '',
 }: DressImageGeneratorProps) {
   const { isArabic } = useTranslation()
   const tr = (ar: string, en: string) => (isArabic ? ar : en)
@@ -202,6 +231,9 @@ export default function DressImageGenerator({
   const [elapsed, setElapsed] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [lightbox, setLightbox] = useState<number | null>(null)
+  /** الصورة المعروضة الآن على شاشة المحل (من هذا الجهاز)، وهل الإرسال جارٍ. */
+  const [onScreenUrl, setOnScreenUrl] = useState<string | null>(null)
+  const [screenBusy, setScreenBusy] = useState(false)
   const busyRef = useRef(false)
   const orderIdRef = useRef(orderId)
   orderIdRef.current = orderId
@@ -215,6 +247,19 @@ export default function DressImageGenerator({
   onBridgeJobRef.current = onBridgeJob
   /** مهمة الكمبيوتر الجارية لطلب جديد (لإبلاغ الصفحة بوصول صورها أو فشلها). */
   const reportedJobRef = useRef<string | null>(null)
+  /**
+   * ما قرأه آخر توليد من خانة القماش وصور التصميم. إن تغيّرت خانة القماش أو أُضيفت صورة بعده ثم حُفظ الطلب الجديد
+   * يُعاد التوليد مرة واحدة تلقائيًا (قرار المالك 2026-12-12: التوليد المبكر رسم 2193 بلا لون القماش و2197 بلا المرجع).
+   */
+  const captureRef = useRef<{ fabric: string; photos: string[]; design: string } | null>(null)
+  const designKeyRef = useRef(designKey)
+  designKeyRef.current = designKey
+  /** وضع صفحة إضافة طلب: التوليد مع بداية المعلومات الأساسية، وإعادته عند الحفظ إن تغيّر شي بعده. */
+  const staged = basicInfoStarted !== undefined
+  const stagedFabric = staged ? fabricKey(fabric) : ''
+  const regenFiredRef = useRef(false)
+  /** مهمة ألغتها إعادة التوليد عند الحفظ لأن مدخلاتها قديمة: إلغاؤها لا يُعرض خطأً. */
+  const supersededRef = useRef<string | null>(null)
   const hasEditsRef = useRef(false)
   hasEditsRef.current = finalDesignHasEdits(finalDesignComments)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -337,10 +382,13 @@ export default function DressImageGenerator({
   useEffect(() => {
     if (autoGenerateSignal > lastSignalRef.current || designChangedAt > openedAtRef.current) touchedRef.current = true
     lastSignalRef.current = autoGenerateSignal
-    const eligible = autoEnabled && touchedRef.current && !autoFiredRef.current && designReady && generated.length === 0 && startedAt === null
+    // صفحة إضافة طلب: لا يبدأ وهي ترسم أو تسجّل الملخص (التوليد المبكر رسم 2202 قبل أي ملاحظة)، بل حين تنتقل
+    // للمعلومات الأساسية وتكتب القماش.
+    const ready = staged ? basicInfoStarted === true && stagedFabric !== '' : touchedRef.current
+    const eligible = autoEnabled && ready && !autoFiredRef.current && designReady && generated.length === 0 && startedAt === null
     if (!eligible) setAutoAt(null)
-    else if (!disabled) setAutoAt(Date.now() + AUTO_DELAY_MS)
-  }, [autoGenerateSignal, designChangedAt, designReady, generated.length, startedAt, disabled, autoEnabled])
+    else if (!disabled) setAutoAt(Date.now() + (staged ? STAGED_DELAY_MS : AUTO_DELAY_MS))
+  }, [autoGenerateSignal, designChangedAt, designReady, generated.length, startedAt, disabled, autoEnabled, staged, basicInfoStarted, stagedFabric])
 
   // الحفظ أثناء العدّ: الموظفة انتهت والتصميم مكتمل، فيبدأ التوليد فورًا وتربط الصفحة مهمته بالطلب بعد حفظه.
   useEffect(() => {
@@ -348,6 +396,13 @@ export default function DressImageGenerator({
     setAutoAt(null)
     autoFireRef.current(true)
   }, [disabled, autoAt])
+
+  // صفحة إضافة طلب: حُفظ الطلب ولم يبدأ توليد بعد (القماش فاضي، أو لم تمرّ على المعلومات الأساسية): يبدأ مع الحفظ.
+  useEffect(() => {
+    if (!staged || !disabled || autoAt !== null || autoFiredRef.current || orderIdRef.current) return
+    if (!designReady || generated.length > 0 || busyRef.current) return
+    autoFireRef.current(true)
+  }, [disabled]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (autoAt === null) return
@@ -420,6 +475,7 @@ export default function DressImageGenerator({
     if (designImages.length === 0) {
       throw new Error(tr('لا يوجد رسم للأمام أو الخلف بعد؛ ارسمي التصميم أولاً', 'Draw the front or back design first'))
     }
+    captureRef.current = { fabric: fabricKey(fabric), photos: imagePhotos, design: designKeyRef.current }
     const [fabricLarge, ...referenceData] = await Promise.all([
       fabricChoice ? prepareImageData(fabricChoice, FABRIC_LONG_SIDE) : Promise.resolve(null),
       ...references.map(photo => prepareImageData(photo, REFERENCE_LONG_SIDE, 0.8)),
@@ -460,6 +516,7 @@ export default function DressImageGenerator({
     if (designImages.length === 0) {
       throw new Error(tr('لا يوجد رسم للأمام أو الخلف بعد؛ ارسمي التصميم أولاً', 'Draw the front or back design first'))
     }
+    captureRef.current = { fabric: fabricKey(fabric), photos: imagePhotos, design: designKeyRef.current }
     const photos = imagePhotos.slice(0, QUICK_MAX_PHOTOS)
     const prepare = async (side: number, quality: number) =>
       (await Promise.all(photos.map(photo => prepareImageData(photo, side, quality)))).filter((item): item is string => !!item)
@@ -606,7 +663,12 @@ export default function DressImageGenerator({
     setRunningKind(kind)
     setStartedAt(Date.now())
     try {
-      const body = kind === 'quick' ? await buildQuickBody() : kind === 'edit' ? await buildEditBody() : await buildRequestBody()
+      // النافذة بلا صورة قماش ولا مرجع مختارة والطلب فيه صور: تُرسل كلها ويصنّفها كاتب الوصف كالتوليد السريع،
+      // بدل رسم قماش تقريبي من الكلام (تجارب 2191 يوم 2026-12-10 خرجت «القماش تقريبي» والقماش مرفوع).
+      const pickedNothing = kind === 'design' && !fabricChoice && references.length === 0 && imagePhotos.length > 0
+      const body = kind === 'quick' || pickedNothing
+        ? { ...await buildQuickBody(), notes: notes.trim().slice(0, 4000) }
+        : kind === 'edit' ? await buildEditBody() : await buildRequestBody()
       const images = mode === 'bridge' ? await generateViaBridge(body) : await generateViaApi(body)
       const urls = images.map(image => image.url)
       setEngineByUrl(current => ({ ...current, ...Object.fromEntries(images.map(image => [image.url, image.engine])) }))
@@ -651,6 +713,11 @@ export default function DressImageGenerator({
       const failedJob = reportedJobRef.current
       reportedJobRef.current = null
       if (failedJob && mountedRef.current) onBridgeJobRef.current?.(failedJob, 'failed')
+      // أُلغيت لأن إعادة التوليد عند الحفظ حلّت محلها: ليس خطأً.
+      if (failedJob && failedJob === supersededRef.current) {
+        supersededRef.current = null
+        return
+      }
       const message = caught instanceof Error ? caught.message : tr('تعذّر توليد صورة الفستان', 'Could not generate the dress image')
       if (mountedRef.current) {
         setError(message)
@@ -707,6 +774,61 @@ export default function DressImageGenerator({
     }
     await generate('bridge', 'quick')
   }
+
+  /**
+   * إعادة التوليد عند حفظ طلب جديد تغيّرت خانة قماشه أو أُضيفت له صورة بعد آخر توليد: مهمة جديدة على الكمبيوتر
+   * بالمدخلات الكاملة، والصفحة تربطها بالطلب (onBridgeJob) فيضيف الجسر صورتها ويجعلها «التصميم النهائي»
+   * ما لم تعدّل عليه موظفة (regen في input_meta). المهمة القديمة إن كانت جارية تُلغى. لا متابعة هنا: الصفحة تنتقل بعد الحفظ.
+   */
+  const regenerateOnSave = async () => {
+    regenFiredRef.current = true
+    const running = busyRef.current ? reportedJobRef.current : null
+    // توليد جارٍ ليس على الكمبيوتر (مدفوع أو تعديل): لا نلمسه.
+    if (busyRef.current && !running) return
+    try {
+      const info = await fetchBridgeInfo()
+      if (!info?.online || !info.allowed) return
+      const quick = await buildQuickBody()
+      const body = { ...quick, meta: { ...quick.meta, regen: true } }
+      if (running) {
+        supersededRef.current = running
+        await fetch(`/api/dress-image-jobs/${running}/`, { method: 'DELETE', headers: await getAuthHeader() }).catch(() => {})
+      }
+      // مهمة واحدة لكل حساب: إلغاء القديمة قد يتأخر لحظة.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const response = await fetch('/api/dress-image-jobs/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...await getAuthHeader() },
+          body: JSON.stringify(body),
+        })
+        const data = await response.json().catch(() => ({}))
+        if (response.ok && typeof data.jobId === 'string') {
+          onBridgeJobRef.current?.(data.jobId, 'started')
+          toast(tr('تغيّر التصميم أو القماش أو الصور بعد توليد الصورة: صورة جديدة تُولَّد الآن وتُضاف إلى الطلب', 'The design, fabric or photos changed after the image was made: a new image is being generated for the order'), { icon: '🔄', duration: 6000 })
+          return
+        }
+        if (response.status !== 429) return
+        await sleep(1500)
+      }
+    } catch (caught) {
+      console.warn('dress image: regenerate on save failed', caught)
+    }
+  }
+
+  // حفظ طلب جديد: إن تغيّر أي شي بعد آخر توليد (خانة القماش، صور التصميم إضافةً أو حذفًا، والرسمة أو الملخص في
+  // وضع صفحة إضافة طلب)، يُعاد التوليد مرة بالمدخلات الكاملة (قرار المالك 2026-12-13: «إذا صار تعديل على أي شي
+  // بعد التوليد يرجع يولّد وقت يحفظ الطلب»). العدّ التنازلي الجاري يبدأ توليدًا بالمدخلات الحالية عند الحفظ، فلا حاجة لإعادة.
+  useEffect(() => {
+    if (!disabled || orderIdRef.current || !onBridgeJobRef.current) return
+    if (regenFiredRef.current || autoAt !== null || !designReady) return
+    const captured = captureRef.current
+    if (!captured) return
+    const fabricChanged = fabricKey(fabric) !== captured.fabric
+    const photoAdded = imagePhotos.some(photo => !captured.photos.includes(photo))
+    const photoRemoved = staged && captured.photos.some(photo => !imagePhotos.includes(photo))
+    const designEdited = staged && designKeyRef.current !== captured.design
+    if (fabricChanged || photoAdded || photoRemoved || designEdited) void regenerateOnSave()
+  }, [disabled]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const openPicker = () => {
     const candidates = generated.map(url => ({ engine: engineByUrl[url] ?? '', url }))
@@ -941,8 +1063,11 @@ export default function DressImageGenerator({
             {imagePhotos.length > 0 && !fabricChoice && (
               <p className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                {tr('بدون صورة القماش يخترع الذكاء الاصطناعي قماشًا من الوصف. اختاري صورة القماش هنا، وليس في الصور المرجعية.',
-                  'Without a fabric photo the AI invents a fabric from the text. Pick the fabric here, not under the reference photos.')}
+                {references.length === 0
+                  ? tr('لم تختاري صورة: سيُرسل كل صور التصميم ويحدد الذكاء الاصطناعي صورة القماش بنفسه. أو اختاري صورة القماش هنا.',
+                    'No photo picked: all design photos are sent and the AI finds the fabric photo itself. Or pick the fabric here.')
+                  : tr('بدون صورة القماش يخترع الذكاء الاصطناعي قماشًا من الوصف. اختاري صورة القماش هنا، وليس في الصور المرجعية.',
+                    'Without a fabric photo the AI invents a fabric from the text. Pick the fabric here, not under the reference photos.')}
               </p>
             )}
           </section>
@@ -1249,6 +1374,20 @@ export default function DressImageGenerator({
   ) : null
 
   const current = lightbox !== null ? generated[lightbox] : null
+  const toggleDisplayScreen = async (url: string) => {
+    if (screenBusy) return
+    const hide = onScreenUrl === url
+    setScreenBusy(true)
+    try {
+      await sendToDisplayScreen(hide ? 'hide' : 'show', url)
+      setOnScreenUrl(hide ? null : url)
+      toast.success(hide ? tr('اختفت الصورة عن الشاشة', 'Removed from the screen') : tr('انبعتت الصورة للشاشة', 'Sent to the screen'))
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : tr('تعذّر الإرسال إلى الشاشة', 'Could not reach the screen'))
+    } finally {
+      setScreenBusy(false)
+    }
+  }
   const lightboxView = current && typeof document !== 'undefined' ? createPortal(
     <div className="fixed inset-0 z-[10001] flex flex-col bg-black/95" onClick={() => setLightbox(null)}>
       <div className="flex items-center justify-between gap-2 p-3" onClick={event => event.stopPropagation()}>
@@ -1284,6 +1423,17 @@ export default function DressImageGenerator({
               className="flex items-center gap-1.5 rounded-full bg-pink-500/85 px-4 py-2 text-sm font-medium text-white hover:bg-pink-600 disabled:opacity-50"
             >
               <Layers className="h-4 w-4" /> {tr('اختيار الأمام والخلف', 'Pick front & back')}
+            </button>
+          )}
+          {/^https?:\/\//i.test(current) && (
+            <button
+              type="button"
+              onClick={() => void toggleDisplayScreen(current)}
+              disabled={screenBusy}
+              className="flex items-center gap-1.5 rounded-full bg-sky-500/85 px-4 py-2 text-sm font-medium text-white hover:bg-sky-600 disabled:opacity-50"
+            >
+              {screenBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Tv className="h-4 w-4" />}
+              {onScreenUrl === current ? tr('إخفاء عن الشاشة', 'Hide from screen') : tr('اعرض عالشاشة', 'Show on screen')}
             </button>
           )}
           <button type="button" onClick={() => downloadImage(current)} className="flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-sm font-medium text-white hover:bg-white/25">
@@ -1491,7 +1641,9 @@ export default function DressImageGenerator({
           <div className="flex items-center justify-between gap-3">
             <span className="flex flex-col">
               <span className="text-sm font-bold text-gray-800">{tr('توليد تلقائي حين يكتمل التصميم', 'Auto-generate once the design is complete')}</span>
-              <span className="text-xs text-gray-500">{tr('حين تجهز الرسمة والملخص والصور: توليد سريع عبر كمبيوتري (بلا تكلفة) بعد ١٠ ثوانٍ من آخر تعديل، أو فورًا عند حفظ الطلب', 'When the sketch, summary and photos are ready: quick generation on my computer (no cost) 10 s after the last change, or right away when the order is saved')}</span>
+              <span className="text-xs text-gray-500">{staged
+                ? tr('حين تجهز الرسمة والملخص والصور وتبدئي بالمعلومات الأساسية وتكتبي القماش: توليد سريع عبر كمبيوتري (بلا تكلفة). أي تعديل بعده يرجع يولّد عند حفظ الطلب', 'Once the sketch, summary and photos are ready and you start the basic information and type the fabric: quick generation on my computer (no cost). Any change after it regenerates when the order is saved')
+                : tr('حين تجهز الرسمة والملخص والصور: توليد سريع عبر كمبيوتري (بلا تكلفة) بعد ١٠ ثوانٍ من آخر تعديل، أو فورًا عند حفظ الطلب', 'When the sketch, summary and photos are ready: quick generation on my computer (no cost) 10 s after the last change, or right away when the order is saved')}</span>
             </span>
             <span className="shrink-0 rounded-full bg-pink-600 px-3 py-1 text-xs font-bold text-white">
               {tr('مفعّل دائمًا', 'Always on')}

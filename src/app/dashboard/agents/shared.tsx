@@ -2,6 +2,7 @@
 
 /** أدوات مشتركة للوحة «مساعد ياسمين الشام»: أنواع ما يرجعه /api/agents/، نداء المسار، وقطع الواجهة الصغيرة. */
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { ChevronDown } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import {
   AGENT_NAMES, CONFIDENCE_AR, FINDING_STATUS_AR, FINDING_TYPE_AR, HEALTH_AR, RESPONSIBLE_AR, SEVERITY_AR, agentNameOf, modelLabel,
@@ -53,6 +54,8 @@ export interface Run {
   output: {
     data_gaps?: string[]; closed?: { topic: string; title: string; reason: string }[]; lessons?: string[]; findings?: { id: string; topic?: string; fresh?: boolean }[]; note?: string
     notes?: string[]; directives?: { agent: string; text: string }[]
+    /** ملاحظات ما زالت قائمة بلا تغيير منذ التشغيل السابق. */
+    unchanged?: { topic: string; title: string }[]
   } | null
   created_at: string
   started_at: string | null
@@ -101,6 +104,8 @@ export interface Overview {
   citedFindings: Finding[]
   openFindings: Pick<Finding, 'id' | 'agent_key' | 'severity' | 'status' | 'type' | 'owner_feedback'>[]
   alerts: Alert[]
+  /** وكلاء «تحت المقارنة»: ملاحظاتهم لا تدخل تقرير المدير ولا يقرر فيها، فلا تُحسب مع المفتوحة. */
+  trialAgents?: string[]
 }
 
 export { AGENT_NAMES, CONFIDENCE_AR, FINDING_STATUS_AR, FINDING_TYPE_AR, HEALTH_AR, RESPONSIBLE_AR, SEVERITY_AR }
@@ -133,6 +138,8 @@ export function useView<T>(view: string, query: Record<string, string> = {}, ena
     if (!quiet) { setLoading(true); setError('') }
     try {
       setData(await agentsApi<T>({ view, query: JSON.parse(key) as Record<string, string> }))
+      // تحميل ناجح يمسح خطأ محاولة سابقة، حتى لا يبقى شريط الخطأ فوق بيانات سليمة.
+      setError('')
     } catch (e) {
       if (!quiet) setError(e instanceof Error ? e.message : 'تعذر التحميل.')
     } finally {
@@ -198,13 +205,23 @@ export const Tag = ({ children, tone = 'plain' }: { children: ReactNode; tone?: 
 export const severityTone = (severity: Severity | 'positive'): Tone => (severity === 'urgent' ? 'alert' : severity === 'important' ? 'warn' : severity === 'positive' ? 'good' : 'plain')
 export const healthTone = (health: RunHealth | null): Tone => (health === 'bad' ? 'alert' : health === 'watch' ? 'warn' : health === 'good' ? 'good' : 'plain')
 
+/** لون الأهمية: شريط على حافة السطر بدل شارة، ونص ملوّن في سطر التفاصيل. */
+export type SeverityTone = Severity | 'positive'
+export const SEVERITY_BAR: Record<SeverityTone, string> = { urgent: 'bg-[#c9372c]', important: 'bg-[#e0a100]', normal: 'bg-[#c3ccbf]', positive: 'bg-[#2f7a55]' }
+export const SEVERITY_TEXT: Record<SeverityTone, string> = { urgent: 'text-[#b3261e]', important: 'text-[#a15c00]', normal: 'text-[#627367]', positive: 'text-[#2f7a55]' }
+export const SEVERITY_LABEL: Record<SeverityTone, string> = { ...SEVERITY_AR, positive: 'شيء جيد' }
+const HEALTH_DOT: Record<RunHealth | 'none', string> = { good: 'bg-emerald-500', watch: 'bg-amber-400', bad: 'bg-[#c9372c]', none: 'bg-[#c3ccbf]' }
+export const HealthDot = ({ health }: { health: RunHealth | null | undefined }) => (
+  <span aria-hidden className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${HEALTH_DOT[health ?? 'none']}`} />
+)
+
 export function Card({ title, note, action, children }: { title?: string; note?: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <section className="overflow-hidden rounded-2xl border border-[#ced7c8] bg-white">
+    <section className="overflow-hidden rounded-2xl border border-[#dbe2d6] bg-white">
       {(title || action) && (
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e7dc] bg-[#edf1e7] px-5 py-3.5">
-          <div>
-            {title && <h2 className="text-base font-bold">{title}</h2>}
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e8ece3] px-4 py-3 md:px-5">
+          <div className="min-w-0">
+            {title && <h2 className="text-[15px] font-bold">{title}</h2>}
             {note && <p className="mt-0.5 text-xs leading-5 text-[#627367]">{note}</p>}
           </div>
           {action}
@@ -212,6 +229,58 @@ export function Card({ title, note, action, children }: { title?: string; note?:
       )}
       {children}
     </section>
+  )
+}
+
+/** تبويبات صغيرة داخل القسم (أو فلتر بعدّاد). تتمرر أفقيًا على الجوال إن لم تتسع. */
+export function Segmented<T extends string>({ value, onChange, items, label }: {
+  value: T; onChange: (value: T) => void; label: string; items: { key: T; label: string; count?: number; dot?: string }[]
+}) {
+  return (
+    <div role="tablist" aria-label={label} className="flex max-w-full gap-1 overflow-x-auto rounded-xl bg-[#e6ebe0] p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {items.map(item => (
+        <button
+          key={item.key} type="button" role="tab" aria-selected={value === item.key} onClick={() => onChange(item.key)}
+          className={`inline-flex shrink-0 grow items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors sm:px-3 ${value === item.key ? 'bg-white text-[#183d32] shadow-sm' : 'text-[#527367] hover:text-[#183d32]'}`}
+        >
+          {item.dot && <span aria-hidden className={`h-2 w-2 rounded-full ${item.dot}`} />}
+          {item.label}
+          {item.count !== undefined && <span className="text-xs font-bold tabular-nums opacity-70">{item.count}</span>}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** زر أيقونة مربع (تقييم، تحديث، تنقّل). active = مختار. */
+export function IconButton({ label, onClick, active, disabled, tone = 'plain', children }: {
+  label: string; onClick?: () => void; active?: boolean; disabled?: boolean; tone?: 'plain' | 'good' | 'bad'; children: ReactNode
+}) {
+  const on = tone === 'good' ? 'border-[#2f7a55] bg-[#2f7a55] text-white' : tone === 'bad' ? 'border-[#b3261e] bg-[#b3261e] text-white' : 'border-[#183d32] bg-[#183d32] text-white'
+  return (
+    <button
+      type="button" aria-label={label} title={label} aria-pressed={active} disabled={disabled} onClick={onClick}
+      className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${active ? on : 'border-[#dbe2d6] bg-white text-[#527367] hover:border-[#9fb0a2] hover:text-[#183d32]'}`}
+    >
+      {children}
+    </button>
+  )
+}
+
+/** عنوان يُفتح ويُغلق: التفاصيل تظهر عند الطلب فقط. */
+export function Disclosure({ title, count, note, defaultOpen = false, children }: { title: string; count?: number; note?: string; defaultOpen?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(defaultOpen)
+  return (
+    <div>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)} className="flex w-full items-center gap-2 px-4 py-3 text-right md:px-5">
+        <span className="min-w-0 flex-1">
+          <span className="text-sm font-bold">{title}{count !== undefined && <span className="mr-1.5 font-normal text-[#627367]">({count})</span>}</span>
+          {note && <span className="mt-0.5 block text-xs leading-5 text-[#627367]">{note}</span>}
+        </span>
+        <ChevronDown size={18} className={`shrink-0 text-[#627367] transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && children}
+    </div>
   )
 }
 
@@ -235,7 +304,7 @@ export function Button({ children, onClick, disabled, kind = 'soft', type = 'but
 
 export function Toggle({ checked, onChange, label, hint, disabled }: { checked: boolean; onChange: (value: boolean) => void; label: string; hint?: string; disabled?: boolean }) {
   return (
-    <label className="flex cursor-pointer items-start justify-between gap-4 px-5 py-3.5">
+    <label className="flex cursor-pointer items-start justify-between gap-4 px-4 py-3.5 md:px-5">
       <span>
         <span className="block text-sm font-semibold">{label}</span>
         {hint && <span className="mt-0.5 block text-xs leading-5 text-[#627367]">{hint}</span>}

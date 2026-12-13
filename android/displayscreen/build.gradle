@@ -1,0 +1,85 @@
+apply plugin: 'com.android.application'
+
+// OneDrive يقفل مجلد build أحيانًا أثناء المزامنة: -PdisplayScreenBuildDir=<مجلد خارج OneDrive>
+if (project.hasProperty('displayScreenBuildDir')) {
+    layout.buildDirectory = file(project.property('displayScreenBuildDir'))
+}
+
+// «شاشة العرض» على تلفزيون المحل (أندرويد TV): تسمع قناة Supabase Realtime وتعرض صورة الفستان
+// اللي كبست الموظفة عليها «اعرض عالشاشة» فوق الكاميرات. انظر README-ar.md و src/lib/server/display-screen.ts.
+def siteEnv = [:]
+def siteEnvFile = new File(rootProject.projectDir, '../.env.local')
+if (siteEnvFile.exists()) {
+    siteEnvFile.eachLine('UTF-8') { rawLine ->
+        def line = rawLine.trim()
+        if (line && !line.startsWith('#')) {
+            def separator = line.indexOf('=')
+            if (separator > 0) {
+                def key = line.substring(0, separator).trim()
+                def value = line.substring(separator + 1).trim()
+                if ((value.startsWith('"') && value.endsWith('"'))
+                        || (value.startsWith("'") && value.endsWith("'"))) {
+                    value = value.substring(1, value.length() - 1)
+                }
+                siteEnv[key] = value
+            }
+        }
+    }
+}
+
+def displaySecret = (siteEnv['DISPLAY_SCREEN_SECRET'] ?: '') as String
+if (displaySecret.length() < 32) {
+    logger.warn('displayscreen: DISPLAY_SCREEN_SECRET is missing from .env.local; the app will ignore every message.')
+}
+
+def buildConfigString = { String value ->
+    def escaped = (value ?: '')
+            .replace('\\', '\\\\')
+            .replace('"', '\\"')
+            .replace('\r', '')
+            .replace('\n', '')
+    return "\"${escaped}\""
+}
+
+android {
+    namespace = "com.yasminalsham.displayscreen"
+    compileSdk = rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "com.yasminalsham.displayscreen"
+        minSdkVersion 26
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "1.0.0"
+
+        buildConfigField "String", "SUPABASE_URL",
+                buildConfigString(siteEnv['NEXT_PUBLIC_SUPABASE_URL'] as String)
+        buildConfigField "String", "SUPABASE_ANON_KEY",
+                buildConfigString(siteEnv['NEXT_PUBLIC_SUPABASE_ANON_KEY'] as String)
+        // نفس DISPLAY_SCREEN_SECRET على Vercel: اسم القناة والتوقيع. تغييره = بناء جديد + تحديث Vercel.
+        buildConfigField "String", "DISPLAY_SECRET", buildConfigString(displaySecret)
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    buildTypes {
+        release {
+            // توزيع داخلي: نفس مفتاح debug الثابت على كمبيوتر المالك، مثل بقية تطبيقات المحل.
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core:$androidxCoreVersion"
+    implementation "com.squareup.okhttp3:okhttp:4.12.0"
+}

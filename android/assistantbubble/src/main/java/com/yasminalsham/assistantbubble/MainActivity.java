@@ -106,7 +106,28 @@ public final class MainActivity extends Activity {
         super.onResume();
         render();
         if (prefs.serviceEnabled()) BubbleService.start(this, BubbleService.ACTION_START);
-        com.yasminalsham.selfupdate.SelfUpdate.maybeCheck(this, Updates.config(), 15 * 60_000L);
+        try { com.yasminalsham.selfupdate.SelfUpdate.maybeCheck(this, Updates.config(), 15 * 60_000L); } catch (Throwable ignored) { /* */ }
+    }
+
+    /** آخر انهيار (CrashLog): بطاقة حمرا فوق، فيها السبب وزر «ابعت الخطأ». */
+    private void crashCard() {
+        String crash = CrashLog.last(this);
+        if (crash.isEmpty()) return;
+        LinearLayout box = card("صار خطأ بالتطبيق", false, "ابعت الخطأ (واتساب أو أي مكان) ليتصلّح. بعدها اضغط «امسحه».");
+        ((GradientDrawable) box.getBackground()).setStroke(dp(2), WARN);
+        String[] lines = crash.split("\n");
+        StringBuilder head = new StringBuilder();
+        for (int i = 0; i < lines.length && i < 9; i++) head.append(lines[i]).append('\n');
+        TextView trace = text(head.toString().trim(), 11, DARK, false);
+        trace.setTextDirection(View.TEXT_DIRECTION_LTR);
+        trace.setTextIsSelectable(true);
+        trace.setPadding(0, dp(8), 0, 0);
+        box.addView(trace);
+        box.addView(button("ابعت الخطأ", true, v -> {
+            Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, crash);
+            startActivity(Intent.createChooser(send, "ابعت الخطأ"));
+        }));
+        box.addView(button("امسحه", false, v -> { CrashLog.clear(this); render(); }));
     }
 
     private TextView tabButton(View.OnClickListener onClick) {
@@ -148,6 +169,7 @@ public final class MainActivity extends Activity {
 
     private void renderInbox() {
         list.removeAllViews();
+        crashCard();
         org.json.JSONArray items = Inbox.list(this);
         if (items.length() == 0) {
             TextView empty = text("ما في إشعارات لسا.\nردود المساعد، تنبيهات الواتساب والطلبات، المكالمات الفائتة والتذكيرات بيتجمعوا هون.", 14, MUTED, false);
@@ -357,6 +379,7 @@ public final class MainActivity extends Activity {
 
     private void renderSettings() {
         list.removeAllViews();
+        crashCard();
         TextView intro = text("زر عائم نص شفاف فوق كل التطبيقات يفتح المساعد. لما ترن زبونة بتطلع بطاقة فيها طلبها وزر «افتح طلبها»، "
                 + "وتسجيل المكالمة بيروح للمساعد ليلخّص شو بدها ويقترح عليك.", 14, MUTED, false);
         intro.setPadding(0, dp(6), 0, dp(4));
@@ -495,7 +518,7 @@ public final class MainActivity extends Activity {
         }));
         String lastCheck = com.yasminalsham.selfupdate.SelfUpdate.lastStatus(this);
         if (!lastCheck.isEmpty()) updates.addView(text("آخر فحص: " + lastCheck, 12, MUTED, false));
-        list.addView(updates);
+        // card() بيضيف البطاقة للقائمة بنفسه: إضافتها مرة تانية سكّرت التطبيق بـ 1.6.0 و1.6.1.
 
         TextView version = text("الإصدار " + BuildConfig.VERSION_NAME, 11, MUTED, false);
         version.setPadding(0, dp(16), 0, 0);

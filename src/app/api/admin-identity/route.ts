@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { getStaffServiceClient, requireActiveStaff } from '@/lib/server/api-auth'
 import { hashDeviceToken, isPlausibleDeviceToken, isUuid } from '@/lib/server/workshop-device'
-import { ADMIN_IDENTITY_OPTIONS, adminIdentityOptionName } from '@/lib/admin-identity'
+import { ADMIN_IDENTITY_OPTIONS, SHARED_ADMIN_ACCOUNT_ID, adminIdentityOptionName } from '@/lib/admin-identity'
 
 export const dynamic = 'force-dynamic'
 
@@ -95,18 +95,18 @@ export async function POST(request: NextRequest) {
   const key = body.device_key
   if (!isPlausibleDeviceToken(key)) return fail('bad_request')
   const callerId = auth.staff.userId
-  const callerIsAdmin = auth.staff.role === 'admin'
+  // تعديل المالك 13 ديسمبر 2026: السؤال والتحويل للحساب المشترك القديم فقط (admin@yasminalsh.com)
+  const callerIsAdmin = auth.staff.role === 'admin' && callerId === SHARED_ADMIN_ACCOUNT_ID
   const userAgent = request.headers.get('user-agent')?.slice(0, 300) ?? null
+
+  if (!callerIsAdmin) {
+    return body.action === 'status'
+      ? NextResponse.json({ ok: true, state: 'none' }, noStore)
+      : fail('not_allowed', 403)
+  }
 
   try {
     const device = await findDevice(admin, key)
-    // غير الـ admin لا يرى ولا يجيب إلا على جهاز هو صاحب إجابته الأولى أو المعتمد له
-    const related = !!device && (device.pending_user_id === callerId || device.confirmed_user_id === callerId)
-    if (!callerIsAdmin && !related) {
-      return body.action === 'status'
-        ? NextResponse.json({ ok: true, state: 'none' }, noStore)
-        : fail('not_allowed', 403)
-    }
 
     if (body.action === 'status') {
       if (device) {

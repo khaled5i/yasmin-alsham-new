@@ -80,6 +80,7 @@ const GLOSSARY = [
   'ماسك = fitted, body-hugging',
   'سمكة / حورية = mermaid silhouette (fitted down to the knee, then flares out)',
   'إي لاين / إيلاين / ايلاين / إيلان = A-line',
+  'A-S / AS written on the skirt = إيلاين صغير, a gentle A-line; AK / A-K = إيلاين كبير, a wide A-line. These are cut codes, NOT staff initials',
   'ستريت = straight column',
   'سكني / سكيني = skinny: a narrow, close-fitting straight column. It is a CUT, not a colour (the colour cream / off-white is سكري)',
   'كلوش = flared circle skirt; نص كلوش = half-circle; ربع كلوش = quarter-circle (a gentle flare); دبل كلوش = double circle skirt (two full flared layers, very full)',
@@ -99,6 +100,9 @@ const GLOSSARY = [
   'كسرات / تكسير / تكسيرات = pleats (folds pressed or stitched into the fabric)',
   'قصّة = a seam line where two panels or fabrics meet',
   'حركة = a design feature (drape, cape, panel, layer) — describe it from the sketch',
+  'مبطّن X / مبطن بـX = lined with X: X is the layer UNDER the outer fabric (its lining or backing), NOT the visible fabric of that part. E.g. «مبطن جازار» written on the skirt = the skirt keeps its outer fabric (e.g. the شك) with gazar underneath it; the skirt is not plain gazar',
+  'بونجيه / بونجية / بوجيه = pongee, a kind of lining fabric. «بطانة بونجيه» = a pongee lining; «بدون بونجيه» = without that lining. It only says which lining is underneath: it never makes the outer fabric plain or changes its colour',
+  'شغل بارز = raised, three-dimensional work (3D beadwork, appliqué or embroidery standing out from the fabric) on the area it points to. It is not a حاشية unless the words say حاشية',
   'بطانة = lining; مبطّن = lined; جيبون = petticoat under the skirt for volume (not visible); جيبون نايلون = a stiff nylon-net petticoat (more volume)',
   'شلحة = a slip: the opaque inner dress worn under a sheer or beaded fabric',
   'كورسيه = corset: a boned, structured, fitted bodice',
@@ -162,7 +166,7 @@ READING THE SKETCHES (drawn by reception staff over a grey body template, someti
 - Sleeves: length, width, cuff and shape exactly as drawn on both views; no sleeves if none are drawn.
 - AN EMPTY VIEW: a sketch that shows only the grey body template — no drawn lines, no handwriting — is not a design of that view and tells you nothing: it does NOT mean a bare back, no sleeves or a plain surface. The same holds when only one sketch is given. Build the missing view from the other sketch, the notes and the photos: the same silhouette, length, sleeves, fabrics and embellishment seen from the other side, with a neckline that continues the other view's shoulders and straps at the same height (for a back: closed, with a concealed centre-back zipper), and nothing added. Say in the ANALYSIS that the view was empty.
 - A sketch drawn over a photo of a dress: that dress IS the design base. Keep its visible construction, layers, panels and embellishment wherever the drawing and the words do not change them; the words written on each area name that area's fabric or finish.
-- Ignore the grey template body, its guide lines and drawn hands, initials (e.g. HA, AK, AL), and measurement numbers (inches; use them only as proportions). Never render text or numbers.
+- Ignore the grey template body, its guide lines and drawn hands, initials (e.g. HA, AL; but A-S / AS and AK on the skirt are A-line cut codes, see the glossary), and measurement numbers (inches; use them only as proportions). Never render text or numbers.
 
 FABRICS — build the FABRIC MAP from ALL sources together
 - List every fabric mentioned anywhere: the fabric field, the FABRIC photo, the design notes, the handwriting, and the fabrics visible in a sketch drawn over a photo. A fabric written on a part of the sketch is that part's fabric. Never invent a fabric no source mentions, and never drop a fabric a source mentions.

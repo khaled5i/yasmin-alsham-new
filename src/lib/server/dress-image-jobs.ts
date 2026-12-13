@@ -71,6 +71,8 @@ export function buildInputMeta(body: unknown, input: { designImages: { view: str
     referencePhotos: references,
     // «توليد سريع»: كل الصور بلا تصنيف، والكاتب يصنّفها (تحليله محفوظ في analysis).
     ...((input.unclassifiedImages?.length ?? 0) > 0 && { quick: true, quickPhotos }),
+    // إعادة توليد عند حفظ طلب جديد تغيّر قماشه أو صوره: الجسر يجعل صورتها «التصميم النهائي» بدل الأقدم ما لم يُعدَّل عليه.
+    ...(meta?.regen === true && { regen: true }),
     fabric: input.fabric,
     notes: input.notes.slice(0, 2000),
     summaryChars: input.summary.length,

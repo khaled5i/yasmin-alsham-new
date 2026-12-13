@@ -50,8 +50,8 @@ android {
         applicationId "com.yasminalsham.assistantbubble"
         minSdkVersion 26
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 9
-        versionName "1.6.0"
+        versionCode 11
+        versionName "1.6.2"
 
         buildConfigField "String", "SUPABASE_URL",
                 buildConfigString(siteEnv['NEXT_PUBLIC_SUPABASE_URL'] as String)

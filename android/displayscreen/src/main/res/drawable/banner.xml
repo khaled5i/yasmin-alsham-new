@@ -1,0 +1,9 @@
+<!-- بانر قائمة تطبيقات أندرويد TV (320×180). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180">
+    <path android:fillColor="#9D174D" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M112,38h96a6,6 0,0 1,6 6v68a6,6 0,0 1,-6 6h-96a6,6 0,0 1,-6 -6v-68a6,6 0,0 1,6 -6zM115,47v62h90v-62z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M140,128h40v6h-40z" />
+    <path android:fillColor="#FBCFE8" android:pathData="M153,55h14l-2,10l16,34h-42l16,-34z" />
+</vector>

@@ -3,9 +3,9 @@
 /**
  * «مين أنت؟» لأجهزة حساب المدير الأكبر (طلب المالك 10 ديسمبر 2026).
  *
- * يعمل إذا كان الداخل بحساب admin، أو على جهاز سبق أن دخل بحساب admin (مفتاحه في localStorage)
- * ليُسأل السؤال الثاني من حساب من اختير. لا يعمل على تابلت الورشة ولا إيباد الاستقبال
- * (تلك لها شاشتها WorkshopIdentityGate).
+ * يعمل فقط إذا كان الداخل بالحساب المشترك القديم admin@yasminalsh.com (تعديل المالك 13 ديسمبر 2026)؛
+ * باقي حسابات الأدمن وباقي الحسابات ما تنسأل. لا يعمل على تابلت الورشة ولا إيباد الاستقبال
+ * (تلك لها شاشتها WorkshopIdentityGate). السؤال الثاني للتأكيد يطلع أيضاً من الحساب المشترك فقط.
  *
  *  • السؤال يطلع مرة باليوم على الأكثر. الإجابة الأولى تحوّل الجهاز فوراً لحساب المختار (تعديل المالك
  *    10 ديسمبر 2026)، والثانية بيوم آخر للتأكيد: تطابقتا ⇒ الجهاز لصاحبه نهائياً؛ اختلفتا ⇒ يخرج الحساب
@@ -30,7 +30,7 @@ import {
   endWorkshopIdentitySwitch,
   readStoredDevice,
 } from '@/lib/workshop-device-client'
-import { ADMIN_DEVICE_STORAGE_KEY, type AdminIdentityOption } from '@/lib/admin-identity'
+import { ADMIN_DEVICE_STORAGE_KEY, SHARED_ADMIN_ACCOUNT_ID, type AdminIdentityOption } from '@/lib/admin-identity'
 
 const API = '/api/admin-identity/'
 const USER_STORAGE_KEYS = ['yasmin-auth-user', 'yasmin-staff-permissions-cache-v2', 'yasmin-assistant-last-v1']
@@ -93,7 +93,8 @@ async function call(body: Record<string, unknown>): Promise<AdminIdentityRespons
 export default function AdminIdentityQuestion() {
   const pathname = usePathname()
   const user = useAuthStore(state => state.user)
-  const isAdmin = user?.role === 'admin'
+  // تعديل المالك 13 ديسمبر 2026: الشاشة للحساب المشترك القديم فقط (admin@yasminalsh.com)
+  const isSharedAdmin = user?.role === 'admin' && user?.id === SHARED_ADMIN_ACCOUNT_ID
   const userId = user?.id ?? null
 
   const [options, setOptions] = useState<AdminIdentityOption[]>([])
@@ -153,10 +154,9 @@ export default function AdminIdentityQuestion() {
   }, [])
 
   useEffect(() => {
-    if (!userId) return
+    if (!userId || !isSharedAdmin) return
     if (readStoredDevice()) return // تابلت الورشة / إيباد الاستقبال: لها شاشتها
-    // غير الـ admin: فقط على جهاز سبق أن دخل بحساب admin (للسؤال الثاني من حساب المختار)
-    const key = isAdmin ? readOrCreateDeviceKey() : readDeviceKey()
+    const key = readOrCreateDeviceKey()
     if (!key) return
     keyRef.current = key
     let cancelled = false
@@ -174,7 +174,7 @@ export default function AdminIdentityQuestion() {
       .catch(() => undefined)
 
     return () => { cancelled = true }
-  }, [isAdmin, userId, switchToOwner])
+  }, [isSharedAdmin, userId, switchToOwner])
 
   const answer = async (option: AdminIdentityOption) => {
     const key = keyRef.current

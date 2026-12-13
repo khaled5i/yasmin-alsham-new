@@ -79,7 +79,11 @@ export function createFlowEngine({ env = {}, log = () => {} } = {}) {
       const before = await markTiles(page, left)
       log('flow: sending', `#${ticket}`, `${names.length} refs`, `${promptText.length} chars`)
       await page.clickElement(JS.sendButton, 'send button')
-      const mediaId = await waitForResult(page, before, left())
+      // الشبكة تعرض البطاقات القديمة على دفعات: صورة قديمة ظهرت بعد التعليم أُخذت مرة كأنها النتيجة بعد 0.3 ثانية
+      // (طلب 2208، 2026-12-13). لا توليد ينتهي بأقل من 20 ثانية، فكل ما يظهر في أول 8 ثوانٍ قديم.
+      await sleep(8_000)
+      const seen = await page.evaluate(`[...document.querySelectorAll('img[data-media-id]')].map(img => img.getAttribute('data-media-id'))`)
+      const mediaId = await waitForResult(page, [...before, ...seen], left())
       log('flow: generated', `#${ticket}`, `${Math.round((Date.now() - began) / 1000)}s`)
       const file = await download(cdp, page, mediaId, left())
       return file

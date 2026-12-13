@@ -103,6 +103,58 @@ function log(...parts) {
   try { fs.appendFileSync(path.join(LOG_DIR, `bridge-${line.slice(0, 10)}.log`), `${line}\n`) } catch { /* السجل اختياري */ }
 }
 
+// ---------------------------------------------------------------- انقطاع النت
+
+// نت كمبيوتر المحل ينقطع دقائق متقطعة («fetch failed» طول يوم 2026-12-12): ضاعت صورة 2204 الأولى لأن حفظ
+// النتيجة فشل بصمت، وفشل «التصميم النهائي» لـ 2204 الثانية بلا إعادة. لذلك:
+//   - كل طلبات القاعدة تُعاد تلقائيًا بضع ثوانٍ إن لم يصل الاتصال أصلًا (netFetch، آمن لأي طلب).
+//   - كتابة نتيجة التوليد وإرفاقها بالطلب تُعاد دقائق (retryNet)، فلا تضيع صورة تولّدت.
+
+const NET_ERROR = /fetch failed|network|ECONN|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|socket|UND_ERR|terminated|other side closed|\b50[234]\b|bad gateway|service unavailable|gateway timeout/i
+const isNetError = error => NET_ERROR.test(`${error?.message ?? error ?? ''} ${error?.cause?.code ?? ''} ${error?.cause?.message ?? ''}`)
+/** الطلب لم يخرج من الكمبيوتر أصلًا (لا اسم ولا اتصال): إعادته آمنة حتى للإضافة والرفع. */
+const CONNECT_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
+const IDEMPOTENT = new Set(['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE'])
+const sleepMs = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+/** fetch لعميل Supabase: يعيد 3 مرات (1، 3، 6 ث) حين يفشل الاتصال؛ القراءة تُعاد أيضًا إن انقطع الاتصال في نصّها. */
+async function netFetch(input, init) {
+  const method = String(init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase()
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fetch(input, init)
+    } catch (error) {
+      const safe = CONNECT_CODES.has(error?.cause?.code) || (IDEMPOTENT.has(method) && isNetError(error))
+      if (!safe || attempt >= 3 || init?.signal?.aborted) throw error
+      await sleepMs([1000, 3000, 6000][attempt])
+    }
+  }
+}
+
+/**
+ * يعيد عملية حتى تنجح ما دام الخطأ انقطاع نت (٣، ٦، ١٢، ٢٤، ٤٥ ث ثم كل دقيقة؛ ≈ ٨ دقائق بالمجموع).
+ * fn ترمي عند الخطأ؛ خطأ غير شبكي يُرمى فورًا.
+ */
+async function retryNet(label, fn, { tries = 12 } = {}) {
+  const waits = [3, 6, 12, 24, 45]
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn()
+    } catch (error) {
+      if (!isNetError(error) || attempt >= tries) throw error
+      const wait = waits[attempt - 1] ?? 60
+      log(`${label}: network down, retry ${attempt} in ${wait}s`, String(error?.message || error).slice(0, 120))
+      await sleepMs(wait * 1000)
+    }
+  }
+}
+
+/** نتيجة Supabase ({ data, error }) ⇒ data، أو يرمي الخطأ (لـ retryNet). */
+function must(result, label) {
+  if (result?.error) throw new Error(`${label}: ${result.error.message || result.error}`)
+  return result?.data
+}
+
 // ---------------------------------------------------------------- تشغيل البرامج
 
 /** يقتل برنامجًا وكل ما شغّله (على ويندوز لا يموت الأبناء مع الأب). */
@@ -1045,7 +1097,7 @@ function supabaseClient() {
   const url = ENV.NEXT_PUBLIC_SUPABASE_URL
   const key = ENV.SUPABASE_SERVICE_ROLE_KEY
   if (!url || !key) throw new Error('NEXT_PUBLIC_SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY missing in .env.local')
-  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
+  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: netFetch } })
 }
 
 /** مكتبة إشعارات الهاتف (من اعتماديات المشروع)؛ null إن لم تكن مثبتة. */
@@ -1135,12 +1187,6 @@ async function uploadImage(db, file, suffix = '') {
 const FINAL_FOLDER = 'ai-dress/final'
 const ATTACH_SWEEP_MS = 10_000
 
-/** مهمة طلب جديد: رقم الطلب يصلها بعد حفظه (PATCH من الموقع)، فيُقرأ من جديد عند الانتهاء. */
-async function jobOrderId(db, jobId) {
-  const { data } = await db.from('ai_dress_jobs').select('order_id').eq('id', jobId).maybeSingle()
-  return data?.order_id ?? null
-}
-
 /** روابط صور مهمة منتهية: input_meta.images، وإلا image_url. */
 function jobUrls(job) {
   const list = Array.isArray(job.input_meta?.images)
@@ -1169,18 +1215,22 @@ async function uploadFinalHalves(db, url) {
 }
 
 const hasFinalDesign = comments => Array.isArray(comments) && comments.some(comment => comment && (comment.compositeImage || comment.image))
+/** تصميم نهائي رسمت أو علّقت عليه موظفة: لا يُستبدل أبدًا. */
+const finalDesignEdited = comments => Array.isArray(comments) && comments.some(comment =>
+  (comment?.drawings?.length ?? 0) > 0 || (comment?.annotations?.length ?? 0) > 0)
 
 /**
  * «التصميم النهائي» (أمام وخلف) من الصورة حين لا يكون للطلب تصميم نهائي، فبدونه لا تظهر الصورة في طباعة الورشة.
  * لا يستبدل تصميمًا اعتمدته الموظفة، ولا يضيف تصميمًا لصورة حُذفت من الطلب. نفس بنية createFinalDesignFromImages.
+ * replace (إعادة التوليد عند حفظ طلب تغيّر قماشه أو صوره): يستبدل تصميمًا نهائيًا موجودًا ما لم يُرسم أو يُعلَّق عليه.
  */
-async function setFinalDesignIfMissing(db, orderId, url) {
+async function setFinalDesignIfMissing(db, orderId, url, { replace = false } = {}) {
   const readOrder = async () => {
     const { data, error } = await db.from('orders').select('final_design_comments, ai_generated_images, updated_at').eq('id', orderId).maybeSingle()
     if (error || !data) throw new Error(`read order: ${error?.message ?? 'not found'}`)
     return data
   }
-  const wanted = order => !hasFinalDesign(order.final_design_comments)
+  const wanted = order => (replace ? !finalDesignEdited(order.final_design_comments) : !hasFinalDesign(order.final_design_comments))
     && Array.isArray(order.ai_generated_images) && order.ai_generated_images.includes(url)
   if (!wanted(await readOrder())) return false
   const { front, back } = await uploadFinalHalves(db, url)
@@ -1204,20 +1254,64 @@ async function setFinalDesignIfMissing(db, orderId, url) {
  * يضيف صور المهمة إلى الطلب (بلا تكرار)، ومن صورة التصميم الأولى «التصميم النهائي» إن لم يكن للطلب واحد.
  * ثم يمسح علامة stage = 'attach' التي يضعها الموقع حين يربط طلبًا بمهمة انتهت قبل حفظه. لا يرمي أخطاء.
  */
-async function attachToOrder(db, jobId, orderId, urls, { finalDesign }) {
+async function attachToOrder(db, jobId, orderId, urls, { finalDesign, replaceFinal = false }) {
+  let ok = true
   for (const url of urls) {
-    const { error } = await db.rpc('ai_dress_job_append_image', { p_order_id: orderId, p_url: url })
-    if (error) log('append to order failed', orderId, error.message)
+    try {
+      await retryNet('append to order', async () => must(await db.rpc('ai_dress_job_append_image', { p_order_id: orderId, p_url: url }), 'append'))
+    } catch (error) {
+      ok = false
+      log('append to order failed', orderId, String(error?.message || error).slice(0, 300))
+    }
   }
   if (finalDesign && urls[0]) {
     try {
-      if (await setFinalDesignIfMissing(db, orderId, urls[0])) log('final design set', orderId, 'job', jobId)
+      if (await retryNet('final design', () => setFinalDesignIfMissing(db, orderId, urls[0], { replace: replaceFinal }))) log('final design set', orderId, 'job', jobId, replaceFinal ? '(regen)' : '')
     } catch (error) {
+      ok = false
       log('final design failed', orderId, String(error?.message || error).slice(0, 300))
     }
   }
   const { error } = await db.from('ai_dress_jobs').update({ stage: null }).eq('id', jobId).eq('stage', 'attach')
   if (error) log('attach mark clear failed', jobId, error.message)
+  return ok
+}
+
+/**
+ * input_meta.attach: 'pending' من لحظة معرفة طلب المهمة حتى تنجح الإضافة والتصميم النهائي ('done').
+ * إن انقطع النت طويلًا أو انقطع الجسر بينهما، تكمل الجولة (retryPendingAttach) لاحقًا. المهام الأقدم بلا العلامة لا تُلمس.
+ */
+async function setAttachMark(db, jobId, meta, value) {
+  meta.attach = value
+  await retryNet('attach mark', async () => must(await db.from('ai_dress_jobs').update({ input_meta: meta }).eq('id', jobId), 'attach mark'))
+}
+
+const ATTACH_RETRY_MS = 60_000
+/** المهام التي يُرفقها الجسر الآن (حتى لا تكررها الجولة في الوقت نفسه). */
+const attachingJobs = new Set()
+
+/** جولة كل دقيقة: مهمة منتهية مربوطة بطلب وإرفاقها لم يكتمل (attach = 'pending') منذ دقيقة على الأقل، في آخر يومين. */
+async function retryPendingAttach(db) {
+  const since = new Date(Date.now() - 2 * 86_400_000).toISOString()
+  const settled = new Date(Date.now() - 60_000).toISOString()
+  const { data, error } = await db.from('ai_dress_jobs').select('id, order_id, image_url, input_meta')
+    .eq('status', 'done').not('order_id', 'is', null).eq('input_meta->>attach', 'pending')
+    .gte('finished_at', since).lte('finished_at', settled).limit(5)
+  if (error) { log('attach retry sweep failed', error.message); return }
+  for (const job of data ?? []) {
+    if (attachingJobs.has(job.id)) continue
+    attachingJobs.add(job.id)
+    try {
+      log('attach retry', job.id, 'order', job.order_id)
+      const meta = { ...(job.input_meta ?? {}) }
+      const ok = await attachToOrder(db, job.id, job.order_id, jobUrls(job), { finalDesign: meta.edit !== true, replaceFinal: meta.regen === true })
+      if (ok) await setAttachMark(db, job.id, meta, 'done')
+    } catch (error) {
+      log('attach retry failed', job.id, String(error?.message || error).slice(0, 300))
+    } finally {
+      attachingJobs.delete(job.id)
+    }
+  }
 }
 
 /** مهام انتهت قبل حفظ طلبها ثم رُبطت به (stage = 'attach'): الموقع أضاف الصور، والجسر يكمل التصميم النهائي. */
@@ -1227,7 +1321,7 @@ async function attachLinkedJobs(db) {
   if (error) { log('attach sweep failed', error.message); return }
   for (const job of data ?? []) {
     log('attach linked job', job.id, 'order', job.order_id)
-    await attachToOrder(db, job.id, job.order_id, jobUrls(job), { finalDesign: job.input_meta?.edit !== true })
+    await attachToOrder(db, job.id, job.order_id, jobUrls(job), { finalDesign: job.input_meta?.edit !== true, replaceFinal: job.input_meta?.regen === true })
   }
 }
 
@@ -1272,28 +1366,42 @@ async function processJob(db, job) {
       : { capturedAt: lib.validCapturedAt(input.capturedAt) ?? createdAt, approxFabric: result.approxFabric })
     for (const drawing of result.drawings) {
       if (!drawing.file) { meta.images.push({ engine: drawing.engine, error: drawing.error.slice(0, 300), seconds: drawing.seconds }); continue }
-      const url = await uploadImage(db, drawing.file, suffix)
+      // انقطاع النت هنا كان يُفشل مهمة رسمت صورتها: يُعاد الرفع دقائق.
+      const url = await retryNet('upload image', () => uploadImage(db, drawing.file, suffix))
       meta.images.push({ engine: drawing.engine, url, seconds: drawing.seconds })
     }
     const urls = meta.images.filter(item => item.url).map(item => item.url)
-    await update({
+    // حفظ النتيجة يُعاد حتى ينجح (كان يفشل بصمت فتبقى المهمة «قيد التوليد» وتلغيها الموظفة وتضيع الصورة).
+    await retryNet('save job result', async () => must(await update({
       status: 'done', stage: null, image_url: urls[0], prompt: result.prompt, input_meta: meta,
       prompt_engine: result.promptEngine, image_engine: meta.images.filter(item => item.url).map(item => item.engine).join('+'),
       input: null, finished_at: new Date().toISOString(),
-    })
+    }), 'save job result'))
     log('job done', job.id, `${Math.round((Date.now() - started) / 1000)}s`, result.promptEngine,
       meta.images.map(item => `${item.engine}:${item.url ? 'ok' : 'failed'}:${item.seconds}s`).join(' '))
     // رقم الطلب يُقرأ بعد إنهاء المهمة: طلب جديد حُفظ أثناء التوليد يربطه الموقع بها (PATCH). إن ربطه بعد هذه القراءة
     // فالمهمة «منتهية» عنده، فيضيف الصور بنفسه ويترك التصميم النهائي لـ attachLinkedJobs. خطأ هنا لا يُفشل مهمة انتهت.
+    // قراءة رقم الطلب تُعاد إن انقطع النت: قراءة فاشلة كانت تُفهم «بلا طلب» فلا تُرفق الصورة.
+    attachingJobs.add(job.id)
     try {
-      const orderId = (await jobOrderId(db, job.id)) ?? job.order_id
-      if (orderId && urls.length) await attachToOrder(db, job.id, orderId, urls, { finalDesign: !lib.isDressEditInput(input) })
+      const orderId = (await retryNet('read job order', async () => must(await db.from('ai_dress_jobs').select('order_id').eq('id', job.id).maybeSingle(), 'read job order')))?.order_id ?? job.order_id
+      if (orderId && urls.length) {
+        await setAttachMark(db, job.id, meta, 'pending')
+        const ok = await attachToOrder(db, job.id, orderId, urls, { finalDesign: !lib.isDressEditInput(input), replaceFinal: meta.regen === true })
+        if (ok) await setAttachMark(db, job.id, meta, 'done')
+      }
     } catch (error) {
       log('attach to order failed', job.id, String(error?.message || error).slice(0, 300))
+    } finally {
+      attachingJobs.delete(job.id)
     }
   } catch (error) {
     log('job failed', job.id, String(error?.message || error).slice(0, 500))
-    await update({ status: 'failed', stage: null, error: friendlyError(error), input: null, finished_at: new Date().toISOString() })
+    try {
+      await retryNet('save job failure', async () => must(await update({ status: 'failed', stage: null, error: friendlyError(error), input: null, finished_at: new Date().toISOString() }), 'save job failure'))
+    } catch (saveError) {
+      log('save job failure failed', job.id, String(saveError?.message || saveError).slice(0, 300))
+    }
   }
 }
 
@@ -1403,15 +1511,43 @@ async function main() {
     log('another bridge is already running; exiting')
     process.exit(3)
   }
+  // الجسر كان يتوقف فجأة بلا أثر بالسجل (3 مرات يوم 2026-12-12، منها أثناء توليد 2208). خطأ وعد غير ملتقط
+  // (غالبًا انقطاع نت داخل مهمة دورية) كان يُنهي Node كله: يُسجَّل الآن ويستمر الجسر. الخطأ غير الملتقط
+  // المتزامن يُسجَّل ثم يخرج، فيعيد run-bridge.cmd التشغيل وترجع مهمته للدور.
+  process.on('unhandledRejection', error => log('unhandled rejection (bridge keeps running)', String(error?.stack || error?.message || error).slice(0, 600)))
+  process.on('uncaughtException', error => {
+    log('CRASH uncaught exception', String(error?.stack || error?.message || error).slice(0, 800))
+    process.exit(1)
+  })
   const db = supabaseClient()
   await detectEngines()
   log('bridge started', { version: BRIDGE_VERSION, host: HOST, promptEngines: engines.promptEngines, imageEngine: engines.imageEngine })
   if (!engines.imageEngine) log('WARNING: no image engine — the site will show the computer as offline until Codex is logged in')
 
-  // مهام بقيت «قيد التوليد» من تشغيل سابق انقطع على هذا الكمبيوتر.
-  await db.from('ai_dress_jobs')
-    .update({ status: 'failed', stage: null, error: 'توقف الكمبيوتر أثناء التوليد؛ أعيدي المحاولة', input: null, finished_at: new Date().toISOString() })
-    .eq('status', 'processing').eq('bridge_host', HOST)
+  // مهام بقيت «قيد التوليد» من تشغيل سابق انقطع على هذا الكمبيوتر: ترجع للدور مرة واحدة (مدخلاتها ما زالت محفوظة)،
+  // بدل «فشل» لا يعيده أحد (2208 يوم 2026-12-12). مهمة انقطعت مرتين، أو بلا مدخلات، تفشل كما كانت.
+  try {
+    const stuck = await retryNet('read interrupted jobs', async () => must(await db.from('ai_dress_jobs')
+      .select('id, input, input_meta').eq('status', 'processing').eq('bridge_host', HOST), 'read interrupted jobs'), { tries: 4 }) ?? []
+    for (const job of stuck) {
+      const meta = { ...(job.input_meta ?? {}) }
+      const requeued = Number(meta.requeued) || 0
+      if (job.input && requeued < 1) {
+        meta.requeued = requeued + 1
+        const { error } = await db.from('ai_dress_jobs')
+          .update({ status: 'pending', stage: null, started_at: null, bridge_host: null, input_meta: meta })
+          .eq('id', job.id).eq('status', 'processing')
+        log('interrupted job requeued', job.id, error ? `FAILED ${error.message}` : '')
+      } else {
+        await db.from('ai_dress_jobs')
+          .update({ status: 'failed', stage: null, error: 'توقف الكمبيوتر أثناء التوليد؛ أعيدي المحاولة', input: null, finished_at: new Date().toISOString() })
+          .eq('id', job.id).eq('status', 'processing')
+        log('interrupted job failed', job.id)
+      }
+    }
+  } catch (error) {
+    log('interrupted jobs check failed', String(error?.message || error).slice(0, 300))
+  }
 
   await heartbeat(db)
   setInterval(() => { void heartbeat(db) }, HEARTBEAT_MS)
@@ -1465,6 +1601,7 @@ async function main() {
   const startStamp = codeStamp()
   let lastCodeCheck = Date.now()
   let lastAttachSweep = 0
+  let lastAttachRetry = 0
   let restartPending = false
   // رسائل المساعد تُلتقط كل ثانية (لا تنتظر دورة الرسم كل 3 ثوانٍ): استعلام صغير على فهرس الرسائل المنتظرة.
   setInterval(() => { if (!restartPending) void assistant?.tick() }, 1000)
@@ -1483,6 +1620,10 @@ async function main() {
       if (!restartPending && Date.now() - lastAttachSweep > ATTACH_SWEEP_MS) {
         lastAttachSweep = Date.now()
         await attachLinkedJobs(db)
+      }
+      if (!restartPending && Date.now() - lastAttachRetry > ATTACH_RETRY_MS) {
+        lastAttachRetry = Date.now()
+        void retryPendingAttach(db).catch(error => log('attach retry sweep crashed', String(error?.message || error).slice(0, 300)))
       }
       if (!restartPending && engines.imageEngine && running.size < concurrency) {
         const job = await claimNext(db)

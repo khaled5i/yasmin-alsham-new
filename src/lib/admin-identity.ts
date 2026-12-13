@@ -10,6 +10,13 @@
  * الهجرة: supabase/migrations/20261210135429_admin_device_identity.sql
  */
 
+/**
+ * الحساب المشترك القديم admin@yasminalsh.com («مدير النظام») — المالك قرر ما حدا يستخدمه.
+ * تعديل المالك 13 ديسمبر 2026: «مين أنت؟» والتحويل التلقائي يصيران لهذا الحساب فقط؛ باقي حسابات
+ * الأدمن (خالد، المدير ابو خالد…) وباقي الحسابات ما تنسأل ولا تتحوّل.
+ */
+export const SHARED_ADMIN_ACCOUNT_ID = '3b282eee-572c-4781-9b38-bdfdfdb4d2c8'
+
 export interface AdminIdentityOption {
   id: string
   name: string

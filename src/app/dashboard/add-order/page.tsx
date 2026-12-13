@@ -738,6 +738,17 @@ function AddOrderContent() {
     drawings: formData.imageDrawings,
     notes: formData.designSummaryNotes,
   }), [formData.savedDesignComments, formData.imageAnnotations, formData.imageDrawings, formData.designSummaryNotes])
+  // بصمة الرسمة والملخص: تغيّرها بعد توليد الصورة (خط جديد أو ممسوح، تعليق، ملخص) يعيد التوليد عند الحفظ.
+  const designKey = useMemo(() => {
+    const strokes = formData.savedDesignComments.reduce((sum, comment) => sum + (comment.drawings?.length ?? 0) + (comment.annotations?.length ?? 0), 0)
+    const summary = formData.designSummaryNotes.map(note => `${note.transcription ?? ''}|${note.sourceTranscription ?? ''}`).join('\n')
+    return [designChangedAt, strokes, formData.imageDrawings.length, formData.imageAnnotations.length,
+      formData.savedDesignComments.map(comment => comment.image ? comment.view ?? '1' : '').join(','),
+      formData.customDesignImage ? 1 : 0, customDesignImageFile ? 1 : 0, summary].join(':')
+  }, [designChangedAt, formData.savedDesignComments, formData.designSummaryNotes, formData.imageDrawings.length, formData.imageAnnotations.length, formData.customDesignImage, customDesignImageFile])
+  // الموظفة بدأت بالمعلومات الأساسية (آخر قسم): التصميم خلص، فيبدأ التوليد التلقائي حين يُكتب القماش (قرار المالك 2026-12-13).
+  const [basicInfoStarted, setBasicInfoStarted] = useState(false)
+  const markBasicInfoStarted = useCallback(() => setBasicInfoStarted(true), [])
   // «رسمة فعلًا» (شرط لتوليد صورة الفستان): خط مرسوم على الأمام أو الخلف، الظاهر الآن أو المحفوظ، أو صورة تصميم مرفوعة.
   const hasDesignDrawing = useMemo(() => (
     formData.imageDrawings.length > 0 ||
@@ -887,6 +898,7 @@ function AddOrderContent() {
   const handleClearAllFields = useCallback(() => {
     resetToInitial()
     setCustomDesignImageFile(null)
+    setBasicInfoStarted(false)
     setDesignMode('sketch')
     // حذف تعليقات التصميم والعرض النشط من localStorage
     localStorage.removeItem(DESIGN_COMMENTS_STORAGE_KEY)
@@ -1892,6 +1904,8 @@ function AddOrderContent() {
               autoGenerateSignal={designUploadSignal}
               designChangedAt={designChangedAt}
               hasDrawing={hasDesignDrawing}
+              basicInfoStarted={basicInfoStarted}
+              designKey={designKey}
               onBridgeJob={handleDressJob}
               getDesignImages={getDesignImagesForSummary}
               summaryNotes={formData.designSummaryNotes}
@@ -1922,7 +1936,7 @@ function AddOrderContent() {
             </div>
 
             {/* المعلومات الأساسية — آخر قسم قبل أزرار الحفظ (طلب المالك 2026-12-12): الرسم أول شي */}
-            <div id="basic-information-section" className="bg-white/80 backdrop-blur-sm rounded-2xl p-8 border border-pink-100 scroll-mt-24">
+            <div id="basic-information-section" onFocusCapture={markBasicInfoStarted} onClickCapture={markBasicInfoStarted} className="bg-white/80 backdrop-blur-sm rounded-2xl p-8 border border-pink-100 scroll-mt-24">
               <div className="flex items-center justify-between mb-6">
                 <h3 className="text-xl font-bold text-gray-800 flex items-center space-x-2 space-x-reverse">
                   <User className="w-5 h-5 text-pink-600" />

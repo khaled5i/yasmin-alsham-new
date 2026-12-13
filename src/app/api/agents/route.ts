@@ -139,6 +139,8 @@ async function overview(db: Db) {
     settings: settings.data, agents: agents.data ?? [], runs: runs.data ?? [], active: active.data ?? [],
     report: report.data ?? null, weekly: weekly.data ?? null, citedFindings: cited.data ?? [],
     openFindings: findings.data ?? [], alerts: alerts.data ?? [],
+    // وكلاء «تحت المقارنة»: يعملون وتُحفظ ملاحظاتهم، لكنها لا تدخل تقرير المدير ولا يقرر فيها.
+    trialAgents: Object.entries(AGENT_SPECS).filter(([, spec]) => spec.trial).map(([key]) => key),
   })
 }
 
