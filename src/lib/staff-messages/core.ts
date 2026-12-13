@@ -47,6 +47,8 @@ export interface NewStaffMessage {
   body?: string | null
   attachments?: StaffAttachment[]
   important?: boolean
+  /** تنويه «لازم يرد» (مع important فقط) */
+  requiresReply?: boolean
   replyTo?: string | null
   orderId?: string | null
   orderNumber?: string | null
@@ -89,6 +91,8 @@ export async function createStaffMessages(db: SupabaseClient, input: NewStaffMes
     order_id: input.orderId ?? null,
     order_number: input.orderNumber ?? null,
     source_ref: input.sourceRef ?? null,
+    // العمود من هجرة 20261213…_staff_message_requires_reply: لا يُرسل إلا حين يلزم، حتى لا يفشل الحفظ قبل تطبيقها
+    ...(input.important && input.requiresReply ? { requires_reply: true } : {}),
   }
 
   // 1) المحادثات المقصودة

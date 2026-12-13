@@ -164,6 +164,7 @@ export async function loadThreadView(
       translations: row.translations ?? {},
       attachments: (row.attachments ?? []).map((a: StaffAttachment) => ({ ...a })),
       important: row.important,
+      requires_reply: Boolean(row.requires_reply),
       broadcast_id: row.broadcast_id,
       broadcast_count: row.broadcast_id ? (broadcasts ?? []).filter(b => b.broadcast_id === row.broadcast_id).length : undefined,
       reply_to: row.reply_to,

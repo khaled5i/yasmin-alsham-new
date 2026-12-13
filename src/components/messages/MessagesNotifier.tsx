@@ -5,12 +5,13 @@
  *  - زر عائم بعدد الرسائل غير المقروءة (يظهر فقط حين توجد رسائل جديدة).
  *  - بطاقة «رسالة جديدة من …» لثوانٍ عند وصول رسالة والموظف على صفحة أخرى.
  *  - «تنويه» ملء الشاشة حتى يضغط المستلم «تم الاطلاع» (مثل أسئلة الجودة عند أرمان).
+ *    تنويه «لازم يرد»: بدل «تم الاطلاع» مربع رد، والشاشة ما بتنسكر قبل ما ينبعت الرد (الخادم كمان بيرفض).
  * الاستطلاع كل 30 ثانية والصفحة ظاهرة، وفوراً عند وصول إشعار الجوال (عامل الخدمة) أو العودة للتبويب.
  * لا يحجب زر «بدّل» على تابلت الورشة (z-[1000]) ولا شاشة «مين أنت؟».
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
-import { Bot, Check, Loader2, MessageCircle, Pin, X } from 'lucide-react'
+import { Bot, Check, Loader2, MessageCircle, Pin, Send, X } from 'lucide-react'
 import { useAuthStore } from '@/store/authStore'
 import { useTranslation } from '@/hooks/useTranslation'
 import { publishStaffUnread, STAFF_MESSAGES_CHANGED, staffMessagesApi, syncStaffLanguage } from '@/lib/staff-messages/client'
@@ -44,6 +45,8 @@ export default function MessagesNotifier() {
   const [summary, setSummary] = useState<StaffUnreadSummary | null>(null)
   const [toastItem, setToastItem] = useState<Item | null>(null)
   const [acking, setAcking] = useState(false)
+  const [replyText, setReplyText] = useState('')
+  const [replyError, setReplyError] = useState('')
   const lastLatest = useRef<string | null>(null)
   const first = useRef(true)
 
@@ -92,6 +95,8 @@ export default function MessagesNotifier() {
   if (!isStaff || !summary?.enabled) return null
 
   const notice = summary.important[0] ?? null
+  const mustReply = Boolean(notice?.requires_reply)
+  const replyReady = replyText.trim().length >= 2
   const open = (threadId: string) => {
     setToastItem(null)
     router.push(`/dashboard/messages/?t=${threadId}`)
@@ -99,11 +104,16 @@ export default function MessagesNotifier() {
 
   const acknowledge = async () => {
     if (!notice || acking) return
+    if (mustReply && !replyReady) return
     setAcking(true)
+    setReplyError('')
     try {
-      await staffMessagesApi.ack(notice.id)
+      await staffMessagesApi.ack(notice.id, mustReply ? replyText.trim() : undefined)
+      setReplyText('')
       setSummary(current => current && { ...current, important: current.important.filter(item => item.id !== notice.id) })
       void load()
+    } catch (error) {
+      if (mustReply) setReplyError((error as Error).message || tr('ما انبعت الرد، جرّب مرة تانية', 'Reply not sent, try again', 'जवाब नहीं गया, फिर से कोशिश करें'))
     } finally {
       setAcking(false)
     }
@@ -131,6 +141,26 @@ export default function MessagesNotifier() {
                 </button>
               )}
             </div>
+            {mustReply ? (
+              <div className="border-t border-gray-100 p-3">
+                <p className="mb-2 text-sm font-bold text-amber-800">
+                  {tr('لازم تكتب رد قبل ما تسكّر', 'Write a reply before closing', 'बंद करने से पहले जवाब लिखें')}
+                </p>
+                <textarea
+                  value={replyText}
+                  onChange={event => setReplyText(event.target.value)}
+                  rows={2}
+                  maxLength={2000}
+                  dir="auto"
+                  placeholder={tr('مثلاً: فهمت', 'e.g. Understood', 'जैसे: समझ गया')}
+                  className="w-full resize-none rounded-2xl border-2 border-amber-200 bg-amber-50/40 px-3 py-2 text-[16px] leading-6 focus:border-amber-400 focus:bg-white focus:outline-none"
+                />
+                {replyError && <p className="mt-1 text-sm text-red-600">{replyError}</p>}
+                <button type="button" onClick={() => void acknowledge()} disabled={acking || !replyReady} className="mt-2 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 py-3 text-base font-bold text-white shadow hover:from-emerald-600 hover:to-teal-600 disabled:opacity-50">
+                  {acking ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5 -scale-x-100" />} {tr('ابعت الرد', 'Send reply', 'जवाब भेजें')}
+                </button>
+              </div>
+            ) : (
             <div className="flex gap-2 border-t border-gray-100 p-3">
               <button type="button" onClick={() => void acknowledge()} disabled={acking} className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 py-3 text-base font-bold text-white shadow hover:from-emerald-600 hover:to-teal-600 disabled:opacity-60">
                 {acking ? <Loader2 className="h-5 w-5 animate-spin" /> : <Check className="h-5 w-5" />} {tr('تم الاطلاع', 'Got it', 'देख लिया')}
@@ -139,6 +169,7 @@ export default function MessagesNotifier() {
                 {tr('رد', 'Reply', 'जवाब')}
               </button>
             </div>
+            )}
           </div>
         </div>
       )}

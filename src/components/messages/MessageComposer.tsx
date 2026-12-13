@@ -17,6 +17,8 @@ export interface ComposerPayload {
   body: string
   attachments: StaffAttachment[]
   important: boolean
+  /** تنويه «لازم يرد» */
+  requires_reply?: boolean
   order_number?: string
 }
 
@@ -51,6 +53,7 @@ export default function MessageComposer({ onSend, canMarkImportant, disabled, pl
   const [recordingNow, setRecordingNow] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const [important, setImportant] = useState(false)
+  const [mustReply, setMustReply] = useState(false)
   const [orderOpen, setOrderOpen] = useState(false)
   const [orderNumber, setOrderNumber] = useState('')
   const [sending, setSending] = useState(false)
@@ -152,7 +155,7 @@ export default function MessageComposer({ onSend, canMarkImportant, disabled, pl
       const attachments: StaffAttachment[] = []
       for (const image of images) attachments.push(await uploadStaffImage(image.file))
       if (recording) attachments.push(await uploadStaffAudio(recording.blob, recording.durationMs, recording.transcript))
-      const ok = await onSend({ body: text.trim(), attachments, important, order_number: orderNumber.trim() || undefined })
+      const ok = await onSend({ body: text.trim(), attachments, important, requires_reply: important && mustReply, order_number: orderNumber.trim() || undefined })
       if (ok) {
         images.forEach(image => URL.revokeObjectURL(image.url))
         if (recording) URL.revokeObjectURL(recording.url)
@@ -160,6 +163,7 @@ export default function MessageComposer({ onSend, canMarkImportant, disabled, pl
         setImages([])
         setRecording(null)
         setImportant(false)
+        setMustReply(false)
         setOrderNumber('')
         setOrderOpen(false)
       }
@@ -304,7 +308,15 @@ export default function MessageComposer({ onSend, canMarkImportant, disabled, pl
         </div>
       )}
       {important && !recordingNow && (
-        <p className="mt-1 text-[11px] text-amber-700">📌 {tr('تنويه: رح يطلع للمستلم ملء الشاشة لحتى يضغط «تم الاطلاع»، وبتشوف مين شافه.', 'Notice: shown full screen until acknowledged; you will see who read it.')}</p>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p className="text-[11px] text-amber-700">📌 {mustReply
+            ? tr('تنويه «لازم يرد»: الشاشة ما بتنسكر عند المستلم لحتى يكتب رد (مثل «فهمت»)، والرد بيوصلك هون.', 'Reply required: the notice stays until they write a reply.')
+            : tr('تنويه: رح يطلع للمستلم ملء الشاشة لحتى يضغط «تم الاطلاع»، وبتشوف مين شافه.', 'Notice: shown full screen until acknowledged; you will see who read it.')}</p>
+          <label className="flex cursor-pointer items-center gap-1.5 text-[12px] font-bold text-amber-800">
+            <input type="checkbox" checked={mustReply} onChange={event => setMustReply(event.target.checked)} className="h-4 w-4 accent-amber-600" />
+            {tr('لازم يرد', 'Reply required', 'जवाब ज़रूरी')}
+          </label>
+        </div>
       )}
     </div>
   )

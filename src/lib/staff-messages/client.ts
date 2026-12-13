@@ -49,10 +49,11 @@ export const staffMessagesApi = {
   }),
   send: (input: {
     thread_id?: string; to?: string[]; mode?: 'separate' | 'group'; title?: string; body?: string
-    attachments?: StaffAttachment[]; important?: boolean; reply_to?: string; order_number?: string
+    attachments?: StaffAttachment[]; important?: boolean; requires_reply?: boolean; reply_to?: string; order_number?: string
   }) => call<{ messages: Array<{ id: string; thread_id: string }> }>({ method: 'POST', body: { action: 'send', ...input } }),
   read: (threadId: string) => call<{ ok: true }>({ method: 'POST', body: { action: 'read', thread_id: threadId } }),
-  ack: (messageId: string) => call<{ ok: true }>({ method: 'POST', body: { action: 'ack', message_id: messageId } }),
+  /** reply: الرد المكتوب (إجباري لتنويه «لازم يرد») — ينبعت بالمحادثة كرد على التنويه ثم يُسجَّل «تم الاطلاع» */
+  ack: (messageId: string, reply?: string) => call<{ ok: true }>({ method: 'POST', body: { action: 'ack', message_id: messageId, ...(reply ? { reply } : {}) } }),
   translate: (messageId: string, lang: StaffLang) => call<{ text: string }>({ method: 'POST', body: { action: 'translate', message_id: messageId, lang } }),
   archive: (threadId: string, archived: boolean) => call<{ ok: true }>({ method: 'POST', body: { action: 'archive', thread_id: threadId, archived } }),
   language: (lang: StaffLang) => call<{ ok: true }>({ method: 'POST', body: { action: 'language', lang } }),

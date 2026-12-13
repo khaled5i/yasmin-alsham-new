@@ -66,6 +66,8 @@ export interface StaffMessage {
   translations: Partial<Record<StaffLang, string>>
   attachments: StaffAttachment[]
   important: boolean
+  /** تنويه «لازم يرد»: شاشة التنويه ما بتنسكر قبل رد مكتوب */
+  requires_reply?: boolean
   broadcast_id: string | null
   /** عدد من وصلته نفس الرسالة الجماعية */
   broadcast_count?: number
@@ -98,8 +100,8 @@ export interface StaffUnreadSummary {
   enabled: boolean
   unread: number
   threads: number
-  latest: (Pick<StaffMessage, 'id' | 'thread_id' | 'created_at' | 'body' | 'translations' | 'attachments' | 'important' | 'sender_kind' | 'order_number'> & { sender_name: string; requested_by_name: string | null }) | null
-  important: Array<Pick<StaffMessage, 'id' | 'thread_id' | 'created_at' | 'body' | 'translations' | 'attachments' | 'important' | 'sender_kind' | 'order_number'> & { sender_name: string; requested_by_name: string | null }>
+  latest: (Pick<StaffMessage, 'id' | 'thread_id' | 'created_at' | 'body' | 'translations' | 'attachments' | 'important' | 'requires_reply' | 'sender_kind' | 'order_number'> & { sender_name: string; requested_by_name: string | null }) | null
+  important: Array<Pick<StaffMessage, 'id' | 'thread_id' | 'created_at' | 'body' | 'translations' | 'attachments' | 'important' | 'requires_reply' | 'sender_kind' | 'order_number'> & { sender_name: string; requested_by_name: string | null }>
 }
 
 /** نص الرسالة الكامل (المكتوب + نصوص التسجيلات) — للترجمة والإشعار والمساعد. */

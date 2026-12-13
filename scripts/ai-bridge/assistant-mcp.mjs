@@ -194,7 +194,7 @@ const TOOLS = [
   },
   {
     name: 'send_staff_message',
-    description: 'يرسل رسالة داخلية («الرسائل» في الموقع) لموظف أو أكثر بطلب المدير: «ابعت لأرمان…»، «قول لحسام…»، «نبّه الخياطين…»، «ابعت للكل…». تصل لحساب الموظف في الموقع مع إشعار على جواله، باسم «المساعد الذكي · بطلب المدير» داخل محادثة المدير معه، فيرد الموظف ويصل رده للمدير. تُرسل بعد انتهاء ردك بلا «تنفيذ»، فاستعملها فقط حين يطلب المدير الإرسال صراحة. اكتب text كما سيقرؤه الموظف: موجّهًا له مباشرة، مهذبًا وقصيرًا، بالعربي (الترجمة للهندي تلقائية)، بلا ذكر أنك ذكاء اصطناعي. important=true فقط حين يقول المدير «تنويه» أو «مهم» أو «لازم يشوفها»: تظهر للموظف ملء الشاشة حتى يضغط «تم الاطلاع». الاسم غير واضح أو يطابق أكثر من موظف ⇒ ترجع الأداة المرشحين ولا تُرسل: اسأل المدير.',
+    description: 'يرسل رسالة داخلية («الرسائل» في الموقع) لموظف أو أكثر بطلب المدير: «ابعت لأرمان…»، «قول لحسام…»، «نبّه الخياطين…»، «ابعت للكل…». تصل لحساب الموظف في الموقع مع إشعار على جواله، باسم «المساعد الذكي · بطلب المدير» داخل محادثة المدير معه، فيرد الموظف ويصل رده للمدير. تُرسل بعد انتهاء ردك بلا «تنفيذ»، فاستعملها فقط حين يطلب المدير الإرسال صراحة. اكتب text كما سيقرؤه الموظف: موجّهًا له مباشرة، مهذبًا وقصيرًا، بالعربي (الترجمة للهندي تلقائية)، بلا ذكر أنك ذكاء اصطناعي. important=true فقط حين يقول المدير «تنويه» أو «مهم» أو «لازم يشوفها»: تظهر للموظف ملء الشاشة حتى يضغط «تم الاطلاع». require_reply=true (مع important) فقط حين يطلب المدير إن الموظف «يرد» أو «يكتب فهمت» قبل ما يسكّر: الشاشة ما بتنسكر قبل رد مكتوب. الاسم غير واضح أو يطابق أكثر من موظف ⇒ ترجع الأداة المرشحين ولا تُرسل: اسأل المدير.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -202,6 +202,7 @@ const TOOLS = [
         everyone: { type: 'boolean', description: 'true = لكل حسابات الموقع النشطة (كل واحد بمحادثته الخاصة)' },
         text: { type: 'string', description: 'نص الرسالة كما سيقرؤه الموظف' },
         important: { type: 'boolean' },
+        require_reply: { type: 'boolean', description: 'مع important: لازم يكتب رد قبل ما تنسكر الشاشة' },
         order_number: { type: 'string', description: 'رقم طلب التفصيل إن كانت الرسالة عن طلب' },
       },
       required: ['text'],
@@ -420,11 +421,11 @@ async function sendStaffMessage(args) {
   }
   ops.push({
     to_ids: recipients.map(r => r.id), to_names: recipients.map(r => r.name), everyone: args?.everyone === true,
-    text: body, important: args?.important === true, order_id: order?.id ?? null, order_number: order ? String(order.order_number) : null,
+    text: body, important: args?.important === true, require_reply: args?.important === true && args?.require_reply === true, order_id: order?.id ?? null, order_number: order ? String(order.order_number) : null,
   })
   fs.writeFileSync(STAFF_MESSAGES_FILE, JSON.stringify(ops))
   const who = args?.everyone === true ? `كل الحسابات (${recipients.length})` : recipients.map(r => r.name).join('، ')
-  return text(`ستُرسل بعد انتهاء ردك إلى: ${who}${args?.important === true ? ' (تنويه ملء الشاشة)' : ''}. قل للمدير إنها انبعتت وإن الرد يوصله في «الرسائل» وعلى جواله.`)
+  return text(`ستُرسل بعد انتهاء ردك إلى: ${who}${args?.important === true ? ` (تنويه ملء الشاشة${args?.require_reply === true ? '، لازم يرد' : ''})` : ''}. قل للمدير إنها انبعتت وإن الرد يوصله في «الرسائل» وعلى جواله.`)
 }
 
 async function readStaffMessages(args) {

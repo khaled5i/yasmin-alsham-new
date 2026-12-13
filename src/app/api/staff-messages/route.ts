@@ -90,6 +90,8 @@ const postSchema = z.discriminatedUnion('action', [
     body: z.string().max(8000).optional(),
     attachments: attachmentsSchema,
     important: z.boolean().default(false),
+    /** تنويه «لازم يرد» (مع important فقط) */
+    requires_reply: z.boolean().default(false),
     reply_to: uuid.optional(),
     order_number: z.string().max(20).optional(),
   }),
@@ -100,7 +102,7 @@ const postSchema = z.discriminatedUnion('action', [
     size: z.number().int().positive().max(STAFF_MESSAGE_MAX_BYTES),
   }),
   z.object({ action: z.literal('read'), thread_id: uuid }),
-  z.object({ action: z.literal('ack'), message_id: uuid }),
+  z.object({ action: z.literal('ack'), message_id: uuid, reply: z.string().max(2000).optional() }),
   z.object({ action: z.literal('translate'), message_id: uuid, lang: z.enum(STAFF_LANGS as [StaffLang, ...StaffLang[]]) }),
   z.object({ action: z.literal('archive'), thread_id: uuid, archived: z.boolean() }),
   z.object({ action: z.literal('language'), lang: z.enum(STAFF_LANGS as [StaffLang, ...StaffLang[]]) }),
@@ -169,7 +171,7 @@ export async function POST(request: NextRequest) {
         senderKind: 'user', senderId: me.userId,
         threadId: body.thread_id ?? null, to: body.thread_id ? undefined : body.to,
         mode: body.mode, title: body.title ?? null, body: text || null, attachments,
-        important: body.important, replyTo, orderId, orderNumber,
+        important: body.important, requiresReply: body.important && body.requires_reply, replyTo, orderId, orderNumber,
       })
       // الترجمة والإشعار بعد الرد على المرسل (لا ينتظرهما)
       after(() => deliverStaffMessages(db, created, staffMessageDeps()))
@@ -201,12 +203,29 @@ export async function POST(request: NextRequest) {
   }
 
   // ack / translate: الرسالة في محادثة أنا عضو فيها (أو المدير الأكبر للترجمة)
-  const { data: message } = await db.from('staff_messages').select('id, thread_id, important, sender_id').eq('id', body.message_id).maybeSingle()
+  const { data: message } = await db.from('staff_messages').select('*').eq('id', body.message_id).maybeSingle()
   if (!message) return errorResponse(404, 'not-found', 'غير موجود')
   const member = await isThreadMember(db, message.thread_id, me.userId)
 
   if (body.action === 'ack') {
     if (!member) return errorResponse(403, 'forbidden', 'غير مسموح')
+    // الرد المكتوب يدخل المحادثة كرد على التنويه. تنويه «لازم يرد» ما بينسكر بلاه.
+    const reply = (body.reply ?? '').trim()
+    if (reply) {
+      try {
+        const created = await createStaffMessages(db, {
+          senderKind: 'user', senderId: me.userId, threadId: message.thread_id, body: reply, replyTo: message.id,
+        })
+        after(() => deliverStaffMessages(db, created, staffMessageDeps()))
+      } catch (error) {
+        console.error('staff messages: ack reply failed', (error as Error).message)
+        return errorResponse(500, 'send-failed', 'تعذر إرسال الرد')
+      }
+    } else if (message.requires_reply) {
+      const { data: earlier } = await db.from('staff_messages').select('id')
+        .eq('thread_id', message.thread_id).eq('sender_id', me.userId).gt('created_at', message.created_at).limit(1)
+      if (!earlier?.length) return errorResponse(400, 'reply-required', 'اكتب ردك أول، وبعدين بتنسكر الشاشة')
+    }
     await db.from('staff_message_acks').upsert({ message_id: message.id, user_id: me.userId }, { onConflict: 'message_id,user_id', ignoreDuplicates: true })
     return jsonResponse({ ok: true })
   }

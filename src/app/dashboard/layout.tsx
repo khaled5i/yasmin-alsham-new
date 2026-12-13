@@ -6,6 +6,7 @@ import WorkshopIdentityGate from '@/components/workshop/WorkshopIdentityGate'
 import QualityQuestionOverlay from '@/components/quality/QualityQuestionOverlay'
 import AdminIdentityQuestion from '@/components/workshop/AdminIdentityQuestion'
 import MessagesNotifier from '@/components/messages/MessagesNotifier'
+import UserLanguageDefault from '@/components/UserLanguageDefault'
 
 export default function DashboardLayout({
   children,
@@ -27,6 +28,8 @@ export default function DashboardLayout({
         <AdminIdentityQuestion />
         {/* «الرسائل»: عدّاد غير المقروء، بطاقة الرسالة الجديدة، و«تنويه» حتى «تم الاطلاع» */}
         <MessagesNotifier />
+        {/* لغة افتراضية لحساب معيّن (هندي لأرمان)، مرة لكل جهاز */}
+        <UserLanguageDefault />
       </DashboardSessionBoundary>
     </WorkshopIdentityGate>
   )

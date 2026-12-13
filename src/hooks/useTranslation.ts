@@ -1414,6 +1414,27 @@ export function applyWorkerHindiDefaultOnce(): boolean {
   }
 }
 
+/**
+ * موظفون لغتهم الافتراضية هندي مهما كان نوعهم (قرار المالك 13 ديسمبر 2026: أرمان، مدير الورشة).
+ * تُفرض مرة واحدة لكل جهاز وحساب؛ إذا رجّعها هو للعربي بإيده تبقى عربي.
+ */
+const HINDI_DEFAULT_USER_IDS: ReadonlySet<string> = new Set([
+  '854cce8d-173f-484d-906b-e0b0b04f304e', // arman
+])
+export function applyUserHindiDefaultOnce(userId: string | null | undefined): boolean {
+  if (typeof window === 'undefined' || !userId || !HINDI_DEFAULT_USER_IDS.has(userId)) return false
+  const key = `user-hindi-default-v1:${userId}`
+  try {
+    if (localStorage.getItem(key)) return false
+    localStorage.setItem(key, new Date().toISOString())
+    localStorage.setItem(LANGUAGE_STORAGE_KEY, 'hi')
+    window.dispatchEvent(new CustomEvent(LANGUAGE_EVENT, { detail: 'hi' }))
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function useTranslation() {
   const [language, setLanguage] = useState<DashboardLanguage>('ar')
 

@@ -77,6 +77,7 @@ export default function MessageBubble({ message, mine, others, showSender, viewe
         {message.important && (
           <p className="mb-1 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
             <Pin className="h-3 w-3" /> {tr('تنويه', 'Notice', 'सूचना')}
+            {message.requires_reply && <span>· {tr('لازم يرد', 'reply required', 'जवाब ज़रूरी')}</span>}
           </p>
         )}
         {message.reply_preview && (

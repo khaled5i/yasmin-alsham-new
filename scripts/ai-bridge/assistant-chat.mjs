@@ -276,7 +276,7 @@ export async function createAssistantChat({ root, db, host, log, workDir, askAge
       try {
         const created = await staffCore.createStaffMessages(db, {
           senderKind: 'assistant', requestedBy: message.user_id, to: op.to_ids, mode: 'separate',
-          body: op.text, important: op.important === true, orderId: op.order_id ?? null, orderNumber: op.order_number ?? null,
+          body: op.text, important: op.important === true, requiresReply: op.important === true && op.require_reply === true, orderId: op.order_id ?? null, orderNumber: op.order_number ?? null,
           sourceRef: `assistant:${message.id}`,
         })
         Promise.resolve(staffCore.deliverStaffMessages(db, created, staffDeps)).catch(() => {})
