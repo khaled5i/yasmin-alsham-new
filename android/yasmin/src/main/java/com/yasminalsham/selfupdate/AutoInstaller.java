@@ -108,5 +108,10 @@ public final class AutoInstaller {
     public static void afterUpdate(Context context) {
         // clearReady بيمسح إشعار «تحديث جديد — اضغط للتثبيت» كمان.
         if (SelfUpdate.readyVersion(context, BuildConfig.VERSION_CODE) == null) SelfUpdate.clearReady(context);
+        // بدل «نسخة X جاهزة للتثبيت» اللي بيضل معلّق بعد ما تثبّتت.
+        String stamp = new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.ROOT).format(new java.util.Date());
+        SelfUpdate.prefs(context).edit()
+                .putString("status", stamp + " — انحدّث للنسخة " + BuildConfig.VERSION_NAME)
+                .apply();
     }
 }

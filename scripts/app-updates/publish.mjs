@@ -73,7 +73,7 @@ for (let part = 0; part < parts; part++) {
   if (error) throw new Error(`رفع القطعة ${part}: ${error.message}`)
 }
 if (FULL_APK_APPS.includes(app)) {
-  const { error } = await storage.upload(`${app}/${versionCode}/${app}.apk`, apk, { upsert: true, contentType: 'application/vnd.android.package-archive' })
+  const { error } = await storage.upload(`${app}/${versionCode}/${app}.apk`, apk, { upsert: true, contentType: 'application/octet-stream' }) // الحاوية بتقبل octet-stream بس؛ اسم الملف .apk من رابط التنزيل
   if (error) throw new Error(`رفع الملف الكامل: ${error.message}`)
 }
 const manifest = { app, versionCode, versionName, size: apk.length, sha256, parts, notes: option('--notes') ?? '', publishedAt: new Date().toISOString() }

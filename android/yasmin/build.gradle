@@ -61,8 +61,8 @@ android {
         applicationId "com.yasminalsham.shop"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0.0"
+        versionCode 3
+        versionName "1.0.2"
 
         buildConfigField "String", "SUPABASE_URL", buildConfigString(supabaseUrl)
         buildConfigField "boolean", "TEST_CLOUD", project.hasProperty('yasminTestSupabaseUrl') ? "true" : "false"

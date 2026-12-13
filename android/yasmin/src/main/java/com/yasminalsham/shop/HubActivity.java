@@ -17,7 +17,6 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
-import android.text.format.DateUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -96,6 +95,16 @@ public final class HubActivity extends Activity {
 
     // ------------------------------------------------------------------ render
 
+    /** «هلق» / «من 5 دقايق» / «من ساعتين»: عربي دايمًا مهما كانت لغة الجهاز. */
+    static String ago(long at) {
+        long minutes = Math.max(0, (System.currentTimeMillis() - at) / 60_000L);
+        if (minutes < 1) return "هلق";
+        if (minutes < 60) return "من " + minutes + " دقيقة";
+        long hours = minutes / 60;
+        if (hours < 24) return "من " + hours + " ساعة";
+        return "من " + (hours / 24) + " يوم";
+    }
+
     /** كل اللي بيبين عالشاشة، كنص واحد: إذا ما تغيّر ما في داعي لإعادة البناء. */
     private String signature() {
         StringBuilder out = new StringBuilder();
@@ -154,7 +163,7 @@ public final class HubActivity extends Activity {
             boolean fresh = at > 0 && System.currentTimeMillis() - at < 3 * 60_000L;
             card.addView(text(fresh ? "● متصل بصفحة «أجهزة المحل»" : "● ما في اتصال بالموقع هلأ", 16, fresh ? C_OK : C_WARN, true));
             card.addView(text(at > 0
-                    ? "آخر اتصال " + DateUtils.getRelativeTimeSpanString(at, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
+                    ? "آخر اتصال " + ago(at)
                     : "لسا ما صار اتصال", 14, C_MUTED, false));
             if (!error.isEmpty() && !fresh) card.addView(text(error, 13, C_BAD, false));
             card.addView(text("المهام بتنشغل وبتنطفى من الموقع كمان (أجهزة المحل)، والتغيير بيوصل خلال دقيقة.", 13, C_MUTED, false));
