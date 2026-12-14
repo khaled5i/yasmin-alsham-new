@@ -26,13 +26,14 @@ const REVIEW_SELECT = `
   reviewer:users!order_quality_review_attempts_reviewed_by_fkey(full_name)
 `
 
-/** أعمدة الاختبار القصير (هجرة quality_quick_test). */
+/** أعمدة الاختبار القصير (هجرة quality_quick_test) + الفحص المستقل (هجرة quality_tester_panel). */
 const QUICK_COLUMNS = `,
   test_version,
   measured_values,
   checklist_results,
   fail_reasons,
-  signals
+  signals,
+  independent
 `
 
 /**
@@ -65,6 +66,7 @@ function normalizeReview(data: unknown): OrderQualityReview {
     checklist_results: Array.isArray(review.checklist_results) ? review.checklist_results : null,
     fail_reasons: Array.isArray(review.fail_reasons) ? review.fail_reasons : [],
     signals: review.signals && typeof review.signals === 'object' ? review.signals : null,
+    independent: review.independent === true,
     reviewer: Array.isArray(review.reviewer) ? (review.reviewer[0] || null) : (review.reviewer || null),
   }
 }
@@ -104,12 +106,21 @@ export const orderQualityReviewService = {
     const CHUNK = 100
     const rows: QualityReviewAttemptSummary[] = []
     try {
+      // الفحوص المستقلة (لوحة الاختبارات) ليست من سلسلة اختبار المرحلة: لا تدخل «النجاح من أول مراجعة».
+      let filterIndependent = quickColumnsAvailable !== false
       for (let index = 0; index < ids.length; index += CHUNK) {
-        const { data, error } = await supabase
-          .from('order_quality_review_attempts')
-          .select(`order_id,stage,attempt_number,status${options.includeCreatedAt ? ',created_at' : ''}`)
-          .in('order_id', ids.slice(index, index + CHUNK))
-          .range(0, 999)
+        const load = () => {
+          const query = supabase
+            .from('order_quality_review_attempts')
+            .select(`order_id,stage,attempt_number,status${options.includeCreatedAt ? ',created_at' : ''}`)
+            .in('order_id', ids.slice(index, index + CHUNK))
+          return (filterIndependent ? query.eq('independent', false) : query).range(0, 999)
+        }
+        let { data, error } = await load()
+        if (error && filterIndependent && isMissingColumnError(error)) {
+          filterIndependent = false
+          ;({ data, error } = await load())
+        }
         if (error) throw error
         rows.push(...((data || []) as unknown as QualityReviewAttemptSummary[]))
       }
@@ -119,9 +130,14 @@ export const orderQualityReviewService = {
     }
   },
 
+  /**
+   * آخر محاولة في المرحلة. الافتراضي: سلسلة الاختبار الأصلية (بلا الفحوص المستقلة).
+   * independent = true ⇒ آخر فحص ثانٍ مستقل (لوحة الاختبارات).
+   */
   async getLatestReview(
     orderId: string,
-    stage: OrderQualityReviewStage
+    stage: OrderQualityReviewStage,
+    options: { independent?: boolean } = {}
   ): Promise<{ data: OrderQualityReview | null; error: string | null }> {
     if (!isSupabaseConfigured()) {
       return { data: null, error: 'Supabase is not configured.' }
@@ -129,15 +145,23 @@ export const orderQualityReviewService = {
 
     try {
       await ensureValidSession()
-      const load = () => supabase
-        .from('order_quality_review_attempts')
-        .select(reviewSelect())
-        .eq('order_id', orderId)
-        .eq('stage', stage)
-        .order('attempt_number', { ascending: false })
-        .limit(1)
-        .maybeSingle()
+      const load = () => {
+        const query = supabase
+          .from('order_quality_review_attempts')
+          .select(reviewSelect())
+          .eq('order_id', orderId)
+          .eq('stage', stage)
+        // العمود independent يأتي مع أعمدة الاختبار القصير؛ بدونها لا فحوص مستقلة أصلاً.
+        const filtered = quickColumnsAvailable === false
+          ? query
+          : query.eq('independent', options.independent === true)
+        return filtered
+          .order('attempt_number', { ascending: false })
+          .limit(1)
+          .maybeSingle()
+      }
 
+      if (options.independent && quickColumnsAvailable === false) return { data: null, error: null }
       let { data, error } = await load()
       if (error && quickColumnsAvailable !== false && isMissingColumnError(error)) {
         // الهجرة لم تُطبَّق بعد: نقرأ بالأعمدة القديمة.
@@ -177,6 +201,7 @@ export const orderQualityReviewService = {
           reviewed_alterations: input.reviewedAlterations || [],
           discrepancy_text: input.discrepancyText?.trim() || null,
           voice_notes: input.voiceNotes || [],
+          ...(input.independent ? { independent: true } : {}),
         })
         .select(reviewSelect())
         .single()
@@ -218,6 +243,7 @@ export const orderQualityReviewService = {
           reviewed_alterations: input.reviewedAlterations,
           discrepancy_text: input.discrepancyText?.trim() || null,
           voice_notes: input.voiceNotes || [],
+          ...(input.independent ? { independent: true } : {}),
         })
         .select(REVIEW_SELECT + QUICK_COLUMNS)
         .single()

@@ -47,6 +47,7 @@ import {
   ReceiptText,
   MessageCircle,
   ShieldCheck,
+  ClipboardCheck,
   Bot,
   Smartphone
 } from 'lucide-react'
@@ -549,6 +550,23 @@ function DashboardContent() {
             className="mb-6 sm:mb-8"
           >
             <div className="flex flex-col gap-4 sm:gap-6">
+              {/* لوحة الاختبارات: بطاقة كبيرة للمختبِر (المالك يصلها من «الإدارة العامة») */}
+              {user?.role !== 'admin' && can('quality.tester') && (
+                <Link
+                  href="/dashboard/quality-tester"
+                  className="group flex items-center gap-4 rounded-2xl bg-gradient-to-l from-[#6f2034] to-[#8d3249] px-5 py-4 text-white shadow-lg shadow-rose-950/10 transition hover:shadow-xl"
+                >
+                  <span className="flex h-12 w-12 flex-none items-center justify-center rounded-xl bg-white/15">
+                    <ClipboardCheck className="h-6 w-6" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-lg font-black">لوحة الاختبارات</span>
+                    <span className="block text-xs text-rose-100/90">اختبارات بكرا: الفستان النهائي، البروفا الثانية، البروفا الأولى</span>
+                  </span>
+                  <ArrowRight className="h-5 w-5 flex-none rotate-180 transition group-hover:-translate-x-1" />
+                </Link>
+              )}
+
               {/* أزرار العمل للمدير */}
               {showActionButtons && (
                 <div className="grid w-full grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-5">
@@ -786,6 +804,16 @@ function DashboardContent() {
                   >
                     <ShieldCheck className="w-6 h-6 text-teal-700 mx-auto mb-2" />
                     <span className="text-sm font-medium text-teal-900">مراقبة الجودة</span>
+                  </Link>
+                  )}
+
+                  {can('quality.tester') && (
+                  <Link
+                    href="/dashboard/quality-tester"
+                    className="p-4 bg-gradient-to-r from-rose-50 to-amber-50 rounded-lg border border-rose-200 hover:shadow-md transition-all duration-300 text-center block"
+                  >
+                    <ClipboardCheck className="w-6 h-6 text-[#6f2034] mx-auto mb-2" />
+                    <span className="text-sm font-medium text-[#541827]">لوحة الاختبارات</span>
                   </Link>
                   )}
 
@@ -1061,6 +1089,16 @@ function DashboardContent() {
                   >
                     <ShieldCheck className="w-6 h-6 text-teal-700 mx-auto mb-2" />
                     <span className="text-sm font-medium text-teal-900">مراقبة الجودة</span>
+                  </Link>
+                  )}
+
+                  {can('quality.tester') && (
+                  <Link
+                    href="/dashboard/quality-tester"
+                    className="p-4 bg-gradient-to-r from-rose-50 to-amber-50 rounded-lg border border-rose-200 hover:shadow-md transition-all duration-300 text-center block"
+                  >
+                    <ClipboardCheck className="w-6 h-6 text-[#6f2034] mx-auto mb-2" />
+                    <span className="text-sm font-medium text-[#541827]">لوحة الاختبارات</span>
                   </Link>
                   )}
 

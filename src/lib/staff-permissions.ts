@@ -79,6 +79,7 @@ export type StaffPermissionKey =
   | 'quality.test_second_proof'
   | 'quality.test_final_dress'
   | 'quality.test_post_delivery'
+  | 'quality.tester'
   | 'quality.monitor'
   // التقارير
   | 'reports.view'
@@ -219,6 +220,7 @@ export const STAFF_PERMISSION_SECTIONS: StaffPermissionSection[] = [
       { key: 'quality.test_second_proof', label: 'اختبار البروفا الثانية', defaultFor: ['workshop_manager'] },
       { key: 'quality.test_final_dress', label: 'اختبار الفستان النهائي', defaultFor: ['workshop_manager'] },
       { key: 'quality.test_post_delivery', label: 'اختبار تعديلات ما بعد التسليم', defaultFor: ['workshop_manager'] },
+      { key: 'quality.tester', label: 'لوحة الاختبارات اليومية', description: 'أقسام ما يُسلَّم غداً + البحث، وفحص ثانٍ مستقل لطلب نجح باختبار غيره' },
       { key: 'quality.monitor', label: 'صفحة مراقبة الجودة', description: 'من اختبر، كم أخذ الاختبار، وما لم يُختبر بعد', ownerOnly: true },
     ],
   },

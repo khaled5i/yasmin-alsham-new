@@ -22,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   Ruler,
+  ShieldCheck,
   Wrench,
   X,
   XCircle,
@@ -86,6 +87,11 @@ interface Props {
    * false ⇒ يرى نتيجة آخر اختبار فقط، بلا بدء ولا إعادة. القاعدة ترفض الحفظ على كل حال.
    */
   canTest?: boolean
+  /**
+   * فحص ثانٍ مستقل (لوحة الاختبارات): بعد نجاح الاختبار الأصلي، يُحفظ لوحده ولا يغيّر
+   * حالة الطلب. إن لم يكن قبله اختبار ناجح تعامله القاعدة كاختبار عادي للمرحلة.
+   */
+  independentCheck?: boolean
 }
 
 type Screen = 'loading' | 'blocked' | 'test' | 'summary' | 'success'
@@ -402,6 +408,14 @@ function getPreviousAlterationType(
 
 /** رسائل أخطاء triggers قاعدة البيانات كما تصل حرفياً من Postgres. */
 const REVIEW_ERROR_MESSAGES: Record<string, { ar: string; en: string }> = {
+  independent_check_not_allowed: {
+    ar: 'الفحص الثاني من لوحة الاختبارات فقط، ولمن عنده صلاحيتها.',
+    en: 'A second check is only for whoever has the testing board permission.',
+  },
+  independent_check_already_passed: {
+    ar: 'عملت فحصاً ثانياً ناجحاً لهذه المرحلة من قبل.',
+    en: 'You already passed a second check for this stage.',
+  },
   quality_test_stage_not_allowed: {
     ar: 'هذا الاختبار مو من مسؤوليتك.',
     en: 'This test is not assigned to you.',
@@ -501,6 +515,7 @@ export default function OrderQualityReviewModal({
   onReviewSaved,
   onReadyWhatsAppSent,
   canTest = true,
+  independentCheck = false,
 }: Props) {
   // النصوص الجديدة عبر tr(عربي، إنجليزي) والهندية من HI_PHRASES؛ والنصوص الأقدم في COPY
   // تُعرض بالهندية لمن لغته هندية (الإنجليزي مفتاح الترجمة، والغائب يبقى إنجليزياً).
@@ -526,6 +541,8 @@ export default function OrderQualityReviewModal({
   const [discrepancyText, setDiscrepancyText] = useState('')
   const [voiceNotes, setVoiceNotes] = useState<DesignSummaryNote[]>([])
   const [latestReview, setLatestReview] = useState<OrderQualityReview | null>(null)
+  // الفحص الثاني: الاختبار الأصلي الناجح الذي يُفحص فوقه (للعرض فقط)
+  const [mainReview, setMainReview] = useState<OrderQualityReview | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
   const [isTranscribing, setIsTranscribing] = useState(false)
@@ -636,6 +653,7 @@ export default function OrderQualityReviewModal({
     setScreen('loading')
     setLoadError(null)
     setLatestReview(null)
+    setMainReview(null)
     setPreviousAlterations([])
     setPrecheck(null)
     setIsWhatsAppSent(order.admin_confirmed === true)
@@ -646,14 +664,17 @@ export default function OrderQualityReviewModal({
 
     void Promise.all([
       orderService.getMeasurements(order.id),
-      orderQualityReviewService.getLatestReview(order.id, stage),
+      orderQualityReviewService.getLatestReview(order.id, stage, { independent: independentCheck }),
       // فشل تحميل التعديلات لا يمنع الاختبار؛ تُعرض قائمة فارغة ويُسجَّل الخطأ فقط.
       alterationTypeToReview
         ? alterationService.getByOriginalOrderId(order.id)
         : Promise.resolve({ data: [], error: null }),
       // بلا تسجيل هنا: قد يكون الفتح لمجرد عرض نتيجة سابقة. فشله (هجرة غير مطبّقة) ⇒ الاختبار القديم.
       orderQualityReviewService.precheck(order.id, stage, false),
-    ]).then(([measurementsResult, reviewResult, alterationsResult, precheckResult]) => {
+      independentCheck
+        ? orderQualityReviewService.getLatestReview(order.id, stage)
+        : Promise.resolve({ data: null, error: null }),
+    ]).then(([measurementsResult, reviewResult, alterationsResult, precheckResult, mainResult]) => {
       if (loadRequestRef.current !== requestId) return
       if (measurementsResult.error || reviewResult.error) {
         setLoadError(measurementsResult.error || reviewResult.error || copy.loadError)
@@ -673,6 +694,7 @@ export default function OrderQualityReviewModal({
           )
         : [])
       setLatestReview(reviewResult.data)
+      setMainReview(mainResult.data)
       setPrecheck(precheckResult.data)
       if (!canTest && !reviewResult.data) {
         // ليس صاحب هذه المرحلة ولا يوجد اختبار سابق يُعرض.
@@ -681,7 +703,7 @@ export default function OrderQualityReviewModal({
       }
       if (reviewResult.data) {
         setScreen(
-          canTest && stage === 'final_dress' && reviewResult.data.status === 'passed' && order.admin_confirmed !== true
+          !independentCheck && canTest && stage === 'final_dress' && reviewResult.data.status === 'passed' && order.admin_confirmed !== true
             ? 'success'
             : 'summary'
         )
@@ -697,7 +719,7 @@ export default function OrderQualityReviewModal({
         setLoadError(error instanceof Error ? error.message : copy.loadError)
       }
     })
-  }, [canTest, copy.loadError, isOpen, order, stage, startTestWithRows])
+  }, [canTest, copy.loadError, independentCheck, isOpen, order, stage, startTestWithRows])
 
   // اختبار مفتوح ⇒ شاشة «عندك سؤال» الكاملة تنتظر حتى يُغلق (لا تقطع القياس ولا تفسد مدة الاختبار).
   useEffect(() => {
@@ -838,7 +860,8 @@ export default function OrderQualityReviewModal({
       console.error('Review saved but order list refresh failed:', refreshError)
     } finally {
       setIsSaving(false)
-      setScreen(saved.status === 'passed' ? 'success' : 'summary')
+      // الفحص الثاني لا يرسل واتساب للزبونة: الاختبار الأصلي نجح وأرسل قبله.
+      setScreen(saved.status === 'passed' && !saved.independent ? 'success' : 'summary')
     }
   }
 
@@ -890,6 +913,7 @@ export default function OrderQualityReviewModal({
       })),
       discrepancyText,
       voiceNotes,
+      independent: independentCheck,
     })
 
     if (result.error || !result.data) {
@@ -930,6 +954,7 @@ export default function OrderQualityReviewModal({
       reviewedAlterations: reviewedAlterationsPayload,
       discrepancyText,
       voiceNotes,
+      independent: independentCheck,
     })
 
     if (result.error || !result.data) {
@@ -1064,6 +1089,7 @@ export default function OrderQualityReviewModal({
                 <div className="min-w-0">
                   <h2 id="quality-review-title" className="truncate text-xl font-black sm:text-2xl">
                     {stageTitle}
+                    {independentCheck ? ` · ${tr('فحص ثانٍ', 'Second check')}` : ''}
                   </h2>
                   <p className="mt-1 truncate text-xs text-rose-100/80 sm:text-sm">
                     {copy.order} {order.order_number || order.id} · {order.client_name}
@@ -1143,6 +1169,21 @@ export default function OrderQualityReviewModal({
 
             {screen === 'test' ? (
               <div className="px-4 py-5 sm:px-7 sm:py-7">
+                {independentCheck && mainReview?.status === 'passed' ? (
+                  <div className="mb-5 flex items-start gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm leading-7 text-sky-900">
+                    <ShieldCheck className="mt-1 h-5 w-5 flex-none text-sky-700" />
+                    <span>
+                      <b>{tr('فحص ثانٍ مستقل.', 'Independent second check.')}</b>{' '}
+                      {tr('هذه المرحلة نجّحها', 'This stage was passed by')}{' '}
+                      <b>{mainReview.reviewer?.full_name || '—'}</b>{' '}
+                      ({new Date(mainReview.created_at).toLocaleString(isArabic ? 'ar-SA-u-nu-latn' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' })}).{' '}
+                      {tr(
+                        'قِس بنفسك ولا تعتمد على نتيجته: فحصك يُحفظ لوحده ولا يغيّر حالة الطلب، وأي خطأ تجده يظهر للإدارة.',
+                        'Measure yourself and do not rely on that result: your check is saved on its own and does not change the order status; any fault you find is shown to management.'
+                      )}
+                    </span>
+                  </div>
+                ) : null}
                 <div className="mb-7 grid grid-cols-2 gap-2 rounded-2xl bg-stone-100 p-1.5">
                   {[
                     {
@@ -1808,7 +1849,14 @@ export default function OrderQualityReviewModal({
                         {latestReview.status === 'passed' ? copy.passed : copy.failed}
                       </h3>
                       <p className={`mt-1 text-sm leading-6 ${latestReview.status === 'passed' ? 'text-emerald-800' : 'text-red-800'}`}>
-                        {latestReview.test_version === 2
+                        {latestReview.independent
+                          ? (latestReview.status === 'passed'
+                            ? tr('الفحص الثاني مطابق. حالة الطلب ما تغيّرت.', 'The second check matches. The order status did not change.')
+                            : tr(
+                              'الفحص الثاني وجد خطأ بمرحلة كانت ناجحة. الخطأ محفوظ ويظهر للإدارة: بلّغ الخياط ليصلّحه، ثم أعد الفحص.',
+                              'The second check found a fault in a stage that had passed. It is saved and shown to management: tell the tailor to fix it, then check again.'
+                            ))
+                          : latestReview.test_version === 2
                           ? (latestReview.status === 'passed'
                             ? tr('الأرقام والبنود مطابقة. تم تحديث مرحلة الجاهزية.', 'The numbers and items match. The readiness stage was updated.')
                             : tr('يوجد رقم أو بند غير مطابق. الفستان يرجع للخياط، ثم يُعاد الاختبار بعد التصحيح.', 'A number or item does not match. The dress goes back to the tailor, then the test is repeated after the fix.'))

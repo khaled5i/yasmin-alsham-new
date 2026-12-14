@@ -104,7 +104,7 @@ export const firstProofSpec: AgentSpec = {
       name: 'passed_then_error_30d',
       title: 'تعديلات بسبب خطأ داخلي سُجّلت بعد أن نجح اختبار البروفا الأولى لنفس الطلب: إما أن الاختبار لم يلتقط الخطأ، أو أن الخطأ ظهر عند تجربة الزبونة فقط.',
       sql: `select a.alteration_number, o.order_number, a.error_type, ${rday('o.first_proof_reviewed_at')} test_day, ${rday('a.created_at')} alteration_day,
-          (select u.full_name from order_quality_review_attempts q join users u on u.id = q.reviewed_by where q.order_id = o.id and q.stage = ${STAGE} order by q.created_at desc limit 1) tester,
+          (select u.full_name from order_quality_review_attempts q join users u on u.id = q.reviewed_by where q.order_id = o.id and q.stage = ${STAGE} and not q.independent order by q.created_at desc limit 1) tester,
           ${ALTERATION_TEXT('a')} text
         from alterations a join orders o on o.id = a.original_order_id
         where a.alteration_type = ${STAGE} and a.created_at >= ${dayStart(day, -29)} and a.created_at < ${dayStart(day, 1)}

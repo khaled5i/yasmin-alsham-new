@@ -78,6 +78,11 @@ export interface OrderQualityReview {
   /** أسباب الفشل كما حسبها الخادم: measure:<key> · alteration:<id> · check:<key> · design · alterations */
   fail_reasons: string[]
   signals: OrderQualityReviewSignals | null
+  /**
+   * فحص ثانٍ مستقل من «لوحة الاختبارات» بعد نجاح الاختبار الأصلي:
+   * يُحفظ لوحده ولا يغيّر حالة الطلب ولا قفل المرحلة.
+   */
+  independent: boolean
 }
 
 /** جواب الفحص قبل بدء الاختبار (quality_test_precheck). */
@@ -102,6 +107,8 @@ export interface SubmitOrderQualityReviewInput {
   reviewedAlterations?: OrderQualityReviewedAlteration[]
   discrepancyText?: string
   voiceNotes?: OrderQualityReviewVoiceNote[]
+  /** فحص ثانٍ مستقل (لوحة الاختبارات). */
+  independent?: boolean
 }
 
 /** ما يرسله المتصفح في الاختبار القصير: الأرقام والأجوبة فقط؛ النتيجة يحسبها الخادم. */
@@ -113,4 +120,6 @@ export interface SubmitQuickQualityReviewInput {
   reviewedAlterations: OrderQualityReviewedAlteration[]
   discrepancyText?: string
   voiceNotes?: OrderQualityReviewVoiceNote[]
+  /** فحص ثانٍ مستقل (لوحة الاختبارات). */
+  independent?: boolean
 }
