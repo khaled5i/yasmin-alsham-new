@@ -80,6 +80,8 @@ const num = value => {
 function planProblem(raw) {
   if (!raw) return 'ليس JSON'
   if (!Array.isArray(raw.items)) return 'بلا items'
+  const numbered = raw.items.filter(item => num(item?.expect?.value) || num(item?.expect?.min) || num(item?.expect?.max)).length
+  if (numbered < 2) return `ما في رقم متوقع إلا لـ ${numbered} نقطة (ملف الطلب بلا أرقام كافية): الاختبار العادي`
   for (const item of raw.items) {
     const kind = item?.expect?.kind
     if (!KEY_RE.test(clean(item?.key, 32))) return `مفتاح غير صالح: ${item?.key}`
@@ -250,8 +252,9 @@ export async function loadPlanMaterial(db, orderId, stage) {
     lines.push('(لا اختبارات سابقة)')
   }
   const sourceAt = (alterations ?? []).reduce((latest, row) => (row.created_at > latest ? row.created_at : latest), '1970-01-01T00:00:00Z')
-  // بلا أي رقم بملف الطلب (لا مقاسات ولا رقم بتعديل): الموديل ما عنده شي يقارن فيه، فلا نسأله.
-  const hasNumbers = Object.keys(measurements).length > 0
+  // بلا أي رقم بملف الطلب (لا مقاس برقم ولا رقم بتعديل، مثل «مقاس جاهز»): الموديل ما عنده شي
+  // يقارن فيه، فلا نسأله.
+  const hasNumbers = Object.values(measurements).some(value => /\d/.test(String(value)))
     || activeAlterations.some(row => /\d/.test(alterationText(row) || ''))
   return { order, text: lines.join('\n'), sourceAt, hasNumbers }
 }
