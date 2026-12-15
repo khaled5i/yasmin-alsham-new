@@ -98,6 +98,10 @@ export function validatePlan(raw) {
   if (!raw || !Array.isArray(raw.items)) return null
   const seen = new Set()
   const items = []
+  // نقطة بلا رقم متوقع (أو ناقصة) تنشال من الورقة وتنكتب بـ«ناقص بملف الطلب» بدل رفض الورقة كلها:
+  // السيرفر ما بيقدر يحكم على نقطة بلا رقم، والموديل ممنوع يخترع رقم.
+  const dropped = []
+  const drop = item => { dropped.push(`«${clean(item?.label_ar, 60) || clean(item?.key, 28) || 'نقطة'}»: ما في رقم متوقع واضح بملف الطلب، فما انحطّت بالورقة`) }
   for (const item of raw.items.slice(0, 9)) {
     let key = clean(item?.key, 28)
     if (!KEY_RE.test(key)) return null
@@ -108,16 +112,16 @@ export function validatePlan(raw) {
     let expect
     if (kind === 'exact') {
       const value = num(item.expect.value)
-      if (!value) return null
+      if (!value) { drop(item); continue }
       expect = { kind, value }
     } else if (kind === 'range') {
       const min = num(item.expect.min)
       const max = num(item.expect.max)
-      if (min === undefined || max === undefined || (min === null && max === null)) return null
-      if (min !== null && max !== null && min > max) return null
+      if (min === undefined || max === undefined || (min === null && max === null)) { drop(item); continue }
+      if (min !== null && max !== null && min > max) { drop(item); continue }
       expect = { kind, min, max }
     } else {
-      return null
+      drop(item); continue
     }
     const out = {
       key,
@@ -131,7 +135,7 @@ export function validatePlan(raw) {
       if_out_ar: clean(item.if_out_ar, 400),
       if_out_en: clean(item.if_out_en, 400),
     }
-    if (!out.label_ar || !out.how_ar || !out.source_ar || !out.if_out_ar) return null
+    if (!out.label_ar || !out.how_ar || !out.source_ar || !out.if_out_ar) { drop(item); continue }
     out.label_en ||= key
     out.how_en ||= out.how_ar
     out.if_out_en ||= out.if_out_ar
@@ -149,7 +153,7 @@ export function validatePlan(raw) {
   const list = (value, max) => (Array.isArray(value) ? value.map(item => clean(item, 400)).filter(Boolean).slice(0, max) : [])
   const summary = clean(raw.summary_ar, 600)
   if (!summary) return null
-  return { summary_ar: summary, items, checks, notes_ar: list(raw.notes_ar, 6), gaps_ar: list(raw.gaps_ar, 8) }
+  return { summary_ar: summary, items, checks, notes_ar: list(raw.notes_ar, 6), gaps_ar: [...list(raw.gaps_ar, 8), ...dropped].slice(0, 10) }
 }
 
 // ---------------------------------------------------------------- مادة الطلب
