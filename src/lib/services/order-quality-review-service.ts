@@ -5,6 +5,8 @@ import type {
   OrderQualityReview,
   OrderQualityReviewStage,
   QualityTestPrecheck,
+  SmartTestPlan,
+  SmartTestPlanState,
   SubmitOrderQualityReviewInput,
   SubmitQuickQualityReviewInput,
 } from '@/types/order-quality-review'
@@ -234,7 +236,8 @@ export const orderQualityReviewService = {
         .insert({
           order_id: input.orderId,
           stage: input.stage,
-          test_version: 2,
+          test_version: input.testPlanId ? 3 : 2,
+          ...(input.testPlanId ? { test_plan_id: input.testPlanId } : {}),
           // يعيد الخادم بناء هذين الحقلين؛ يُرسلان فقط لأن العمودين إلزاميان.
           measurement_checks: [],
           design_matches: input.checklistResults.every(item => item.ok),
@@ -264,6 +267,44 @@ export const orderQualityReviewService = {
    * data = null إن كانت الدالة غير موجودة (الهجرة لم تُطبَّق) ⇒ يبقى الاختبار القديم بلا قفل.
    * log = false عند مجرد عرض نتيجة سابقة، حتى لا تُسجَّل «محاولة ممنوعة».
    */
+  /**
+   * «الاختبار الذكي»: آخر ورقة اختبار صالحة لهذا الفستان، أو طلب ورقة جديدة (يكتبها Opus على الجسر).
+   * data = null ⇒ الميزة مطفأة أو غير متاحة: الاختبار القصير العادي.
+   */
+  async requestSmartPlan(
+    orderId: string,
+    stage: OrderQualityReviewStage
+  ): Promise<{ data: SmartTestPlanState | null; error: string | null }> {
+    if (!isSupabaseConfigured()) return { data: null, error: null }
+    try {
+      await ensureValidSession()
+      const { data, error } = await supabase.rpc('quality_request_test_plan', { p_order_id: orderId, p_stage: stage })
+      if (error) throw error
+      if (!data || typeof data !== 'object') return { data: null, error: null }
+      const raw = data as { id?: string; status?: string; plan?: SmartTestPlan; model?: string | null }
+      if (raw.status === 'ready' && raw.plan && Array.isArray(raw.plan.items) && raw.plan.items.length > 0) {
+        return {
+          data: {
+            id: raw.id,
+            status: 'ready',
+            model: raw.model ?? null,
+            plan: {
+              summary_ar: raw.plan.summary_ar || '',
+              items: raw.plan.items,
+              checks: Array.isArray(raw.plan.checks) ? raw.plan.checks : [],
+              notes_ar: Array.isArray(raw.plan.notes_ar) ? raw.plan.notes_ar : [],
+              gaps_ar: Array.isArray(raw.plan.gaps_ar) ? raw.plan.gaps_ar : [],
+            },
+          },
+          error: null,
+        }
+      }
+      return { data: { id: raw.id, status: raw.status === 'failed' ? 'failed' : 'pending' }, error: null }
+    } catch (error: unknown) {
+      return { data: null, error: getErrorMessage(error, 'تعذّر تحميل الاختبار الذكي') }
+    }
+  },
+
   async precheck(
     orderId: string,
     stage: OrderQualityReviewStage,

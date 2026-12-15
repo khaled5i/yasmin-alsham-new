@@ -52,6 +52,7 @@ const WATCHED_FILES = [
   path.join(ROOT, 'src', 'lib', 'server', 'design-summary-refine.ts'),
   path.join(ROOT, 'src', 'lib', 'dress-image-meta.ts'),
   path.join(HERE, 'daily-report.mjs'),
+  path.join(HERE, 'quality-plans.mjs'),
   path.join(ROOT, 'src', 'lib', 'assistant', 'daily-report.ts'),
   // محرّك Flow، والإعدادات (تغيير AI_BRIDGE_IMAGE_ENGINES يسري دون إعادة تشغيل يدوية).
   path.join(HERE, 'flow-image.mjs'),
@@ -1128,6 +1129,16 @@ async function qualityDryRun(alterationNumber, sampleAnswer) {
   console.log('\n— تقييم الجواب —\n' + JSON.stringify(result.evaluation, null, 2) + `\n(${result.model})`)
 }
 
+/** «الاختبار الذكي»: ورقة اختبار لطلب واحد تُطبع؛ --write تحفظها جاهزة في quality_test_plans. */
+async function qualityPlanRun(orderNumber, stage, write) {
+  await detectEngines()
+  const { createQualityPlans } = await import('./quality-plans.mjs')
+  const plans = await createQualityPlans({ db: supabaseClient(), log, askOpus: textViaClaude })
+  const result = await plans.dryRun(orderNumber, stage, { write })
+  console.log('— المادة —\n' + result.material.text)
+  console.log('\n— الورقة —\n' + JSON.stringify(result.plan, null, 2) + `\n(${result.model} · ${result.seconds}s${write ? ' · محفوظة' : ''})`)
+}
+
 /** تجربة محادثة المساعد بلا كتابة في القاعدة: يطبع الرد والأدوات المستعملة والاقتراحات. */
 async function assistantRun(question) {
   await detectEngines()
@@ -1593,6 +1604,15 @@ async function main() {
     log('quality jobs disabled', String(error?.message || error).slice(0, 300))
   }
 
+  // «الاختبار الذكي» (quality-plans.mjs): ورقة اختبار لكل فستان يطلبها الموقع؛ يفحص كل 10 ثوانٍ.
+  let plans = null
+  try {
+    const { createQualityPlans } = await import('./quality-plans.mjs')
+    plans = await createQualityPlans({ db, log, askOpus: textViaClaude })
+  } catch (error) {
+    log('quality plans disabled', String(error?.message || error).slice(0, 300))
+  }
+
   // عدة مهام معًا (افتراضيًا 3): Opus وCodex ينتظران الشبكة أغلب الوقت، فالتوازي يختصر الانتظار.
   // لا يزيد حدود الاشتراكات؛ يصل إليها أسرع فقط. AI_BRIDGE_CONCURRENCY=1 يعيد الطابور التسلسلي.
   const concurrency = Math.max(1, Math.min(6, Number(ENV.AI_BRIDGE_CONCURRENCY) || 3))
@@ -1614,8 +1634,8 @@ async function main() {
       }
     }
     // التحديث ينتظر انتهاء المهام الجارية، ولا تُستلم مهام جديدة حتى يعيد run-bridge.cmd التشغيل.
-    if (restartPending && running.size === 0 && !reporter?.isBusy() && !assistant?.isBusy() && !agents?.isBusy() && !quality?.isBusy()) process.exit(0)
-    if (!restartPending) { void reporter?.tick(); void assistant?.tick(); void agents?.tick(); void quality?.tick() }
+    if (restartPending && running.size === 0 && !reporter?.isBusy() && !assistant?.isBusy() && !agents?.isBusy() && !quality?.isBusy() && !plans?.isBusy()) process.exit(0)
+    if (!restartPending) { void reporter?.tick(); void assistant?.tick(); void agents?.tick(); void quality?.tick(); void plans?.tick() }
     try {
       if (!restartPending && Date.now() - lastAttachSweep > ATTACH_SWEEP_MS) {
         lastAttachSweep = Date.now()
@@ -1767,6 +1787,7 @@ else if (args[0] === '--draw') {
   await drawRun(path.resolve(args[1] || '.'), { tag: tagIndex > 0 ? args[tagIndex + 1] : '' })
 }
 else if (args[0] === '--daily-report') await dailyReportRun()
+else if (args[0] === '--quality-plan') await qualityPlanRun(args[1] || '', args[2] || 'final_dress', args.includes('--write'))
 else if (args[0] === '--quality-dry') await qualityDryRun(args[1] || '', args[2] || '')
 else if (args[0] === '--assistant') await assistantRun(args.slice(1).join(' ') || 'كم طلبًا مفتوحًا الآن؟')
 else await main()

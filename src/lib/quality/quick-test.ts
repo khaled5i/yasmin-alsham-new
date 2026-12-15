@@ -6,7 +6,7 @@
  * للعرض فقط: أي مقاسات تُطلب، وكيف تُقرأ الأرقام المكتوبة، وبنود «النظرة» الثابتة.
  * قواعد المقاس المطلوب هنا مرآة لقواعد الـtrigger: غيّرهما معاً.
  */
-import type { OrderQualityReviewStage } from '@/types/order-quality-review'
+import type { OrderQualityReviewStage, SmartTestExpect } from '@/types/order-quality-review'
 
 /** المقاسات التي يُكتب رقمها في الاختبار القصير، بترتيب العرض. */
 export const QUICK_MEASURE_KEYS = ['L_front', 'ch', 'w', 'hi', 'K', 'S'] as const
@@ -75,6 +75,20 @@ export function parseMeasuredInput(raw: string | undefined | null): number | nul
 /** نفس مقارنة الخادم (بتقريب يلغي كسور الفاصلة العائمة). */
 export function isWithinTolerance(measured: number, expected: number, tolerance: number): boolean {
   return Math.round(Math.abs(measured - expected) * 1000) / 1000 <= tolerance
+}
+
+/** الاختبار الذكي: نفس قاعدة الخادم (النسخة 3): رقم ± الهامش، أو مدى بلا هامش. */
+export function isWithinSmartExpect(measured: number, expect: SmartTestExpect, tolerance: number): boolean {
+  if (expect.kind === 'exact') return isWithinTolerance(measured, expect.value, tolerance)
+  return (expect.min === null || measured >= expect.min) && (expect.max === null || measured <= expect.max)
+}
+
+/** المتوقع للعرض: «59» أو «≤ 39.5» أو «≥ 40» أو «40 – 41». */
+export function formatSmartExpect(expect: SmartTestExpect): string {
+  if (expect.kind === 'exact') return String(expect.value)
+  if (expect.min === null) return `≤ ${expect.max}`
+  if (expect.max === null) return `≥ ${expect.min}`
+  return `${expect.min} – ${expect.max}`
 }
 
 /** الفرق للعرض: «+1.5» أو «−0.5» أو «0». */

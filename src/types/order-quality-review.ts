@@ -27,12 +27,54 @@ export interface OrderQualityReviewedAlteration {
 /** رقم مقاس في الاختبار القصير، كما بناه الخادم من مقاس الطلب. */
 export interface OrderQualityMeasuredValue {
   key: string
-  expected: number
+  /** null في الاختبار الذكي حين يكون المتوقع مدى (تعديل بلا رقم). */
+  expected: number | null
   measured: number
-  diff: number
+  diff: number | null
   within: boolean
   /** خارج الهامش لكنه «مقصود» (طلب الزبونة أو تعديل) فلا يُسقط الاختبار. */
   intended: boolean
+  /** الاختبار الذكي (النسخة 3) */
+  kind?: 'exact' | 'range'
+  min?: number | null
+  max?: number | null
+  label_ar?: string | null
+  label_en?: string | null
+  source_ar?: string | null
+}
+
+/** متوقع نقطة في ورقة الاختبار الذكية: رقم ± الهامش، أو مدى في اتجاه تعديل بلا رقم. */
+export type SmartTestExpect =
+  | { kind: 'exact'; value: number }
+  | { kind: 'range'; min: number | null; max: number | null }
+
+export interface SmartTestPlanItem {
+  key: string
+  label_ar: string
+  label_en: string
+  how_ar: string
+  how_en: string
+  expect: SmartTestExpect
+  source_ar: string
+  allow_intended: boolean
+  if_out_ar: string
+  if_out_en: string
+}
+
+/** ورقة الاختبار الذكية (quality_test_plans.plan) كما كتبها Opus وتحقق منها الجسر. */
+export interface SmartTestPlan {
+  summary_ar: string
+  items: SmartTestPlanItem[]
+  checks: { key: string; ar: string; en: string }[]
+  notes_ar: string[]
+  gaps_ar: string[]
+}
+
+export interface SmartTestPlanState {
+  id?: string
+  status: 'pending' | 'ready' | 'failed'
+  plan?: SmartTestPlan
+  model?: string | null
 }
 
 /** بند «نظرة» في الاختبار القصير. */
@@ -51,6 +93,7 @@ export interface OrderQualityReviewSignals {
   out_of_tolerance?: number
   intended?: number
   tolerance?: number
+  smart?: boolean
 }
 
 export interface OrderQualityReview {
@@ -72,7 +115,7 @@ export interface OrderQualityReview {
   } | null
   created_at: string
   /** 1 = الاختبار القديم (كبسات)، 2 = الاختبار القصير بالأرقام. */
-  test_version: 1 | 2
+  test_version: 1 | 2 | 3
   measured_values: OrderQualityMeasuredValue[] | null
   checklist_results: OrderQualityChecklistResult[] | null
   /** أسباب الفشل كما حسبها الخادم: measure:<key> · alteration:<id> · check:<key> · design · alterations */
@@ -116,6 +159,8 @@ export interface SubmitQuickQualityReviewInput {
   orderId: string
   stage: OrderQualityReviewStage
   measuredValues: Array<{ key: string; measured: number; intended: boolean }>
+  /** الاختبار الذكي: رقم ورقة الاختبار (النسخة 3). بدونه النسخة 2. */
+  testPlanId?: string
   checklistResults: OrderQualityChecklistResult[]
   reviewedAlterations: OrderQualityReviewedAlteration[]
   discrepancyText?: string

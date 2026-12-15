@@ -23,6 +23,7 @@ import {
   RotateCcw,
   Ruler,
   ShieldCheck,
+  Sparkles,
   Wrench,
   X,
   XCircle,
@@ -45,15 +46,19 @@ import type {
   OrderQualityReviewedAlteration,
   OrderQualityReviewStage,
   QualityTestPrecheck,
+  SmartTestPlanItem,
+  SmartTestPlanState,
 } from '@/types/order-quality-review'
 import { useTranslation } from '@/hooks/useTranslation'
 import { toHindi } from '@/hooks/hindi-translations'
 import {
   DEFAULT_MEASURE_TOLERANCE_IN,
   formatMeasureDiff,
+  formatSmartExpect,
   getQuickChecklist,
   getQuickMeasureRows,
   isQuickTestStage,
+  isWithinSmartExpect,
   isWithinTolerance,
   parseMeasuredInput,
 } from '@/lib/quality/quick-test'
@@ -408,6 +413,10 @@ function getPreviousAlterationType(
 
 /** رسائل أخطاء triggers قاعدة البيانات كما تصل حرفياً من Postgres. */
 const REVIEW_ERROR_MESSAGES: Record<string, { ar: string; en: string }> = {
+  smart_test_plan_invalid: {
+    ar: 'ورقة الاختبار الذكية تغيّرت أو انتهت. سكّر النافذة وافتحها من جديد.',
+    en: 'The smart test sheet changed or expired. Close this window and open it again.',
+  },
   independent_check_not_allowed: {
     ar: 'الفحص الثاني من لوحة الاختبارات فقط، ولمن عنده صلاحيتها.',
     en: 'A second check is only for whoever has the testing board permission.',
@@ -561,6 +570,11 @@ export default function OrderQualityReviewModal({
   const [intendedAnswers, setIntendedAnswers] = useState<Record<string, boolean | null>>({})
   const [alterationDone, setAlterationDone] = useState<Record<string, boolean | null>>({})
   const [lookAnswers, setLookAnswers] = useState<Record<string, boolean | null>>({})
+  // «الاختبار الذكي»: ورقة اختبار لهالفستان يكتبها الذكاء الاصطناعي (quality_test_plans).
+  // mode: auto = الذكي إن كان جاهزاً قبل أول رقم · smart/classic = تثبّت بعد أول رقم أو باختيار المختبِر.
+  const [smartPlan, setSmartPlan] = useState<SmartTestPlanState | null>(null)
+  const [smartMode, setSmartMode] = useState<'auto' | 'smart' | 'classic'>('auto')
+  const smartRequestedRef = useRef<string | null>(null)
   const loadRequestRef = useRef(0)
   const trackerRef = useRef<QualityTestSessionTracker | null>(null)
 
@@ -568,8 +582,26 @@ export default function OrderQualityReviewModal({
   const designImages = useMemo(() => resolveDesignImages(measurementsData), [measurementsData])
   const isQuick = precheck?.quick === true && isQuickTestStage(stage)
   const tolerance = precheck?.tolerance ?? DEFAULT_MEASURE_TOLERANCE_IN
-  const quickRows = useMemo(() => getQuickMeasureRows(measurementsData), [measurementsData])
-  const quickChecklist = useMemo(() => (stage ? getQuickChecklist(stage) : []), [stage])
+  const smartReady = isQuick && smartPlan?.status === 'ready' && smartPlan.plan ? smartPlan : null
+  const smart = smartReady && smartMode !== 'classic' ? smartReady : null
+  const classicQuickRows = useMemo(() => getQuickMeasureRows(measurementsData), [measurementsData])
+  const quickRows = useMemo<Array<{ key: string; labelAr: string; labelEn: string; expected: number | null; item: SmartTestPlanItem | null }>>(
+    () => (smart?.plan
+      ? smart.plan.items.map(item => ({
+          key: item.key,
+          labelAr: item.label_ar,
+          labelEn: item.label_en || item.label_ar,
+          expected: item.expect.kind === 'exact' ? item.expect.value : null,
+          item,
+        }))
+      : classicQuickRows.map(row => ({ key: row.key, labelAr: row.labelAr, labelEn: row.labelEn, expected: row.expected, item: null }))),
+    [classicQuickRows, smart]
+  )
+  const baseQuickChecklist = useMemo(() => (stage ? getQuickChecklist(stage) : []), [stage])
+  const quickChecklist = useMemo(
+    () => (smart?.plan ? [...smart.plan.checks.map(check => ({ key: check.key, ar: check.ar, en: check.en || check.ar })), ...baseQuickChecklist] : baseQuickChecklist),
+    [baseQuickChecklist, smart]
+  )
   const additionalDesignImages = useMemo(
     () => (order?.images || []).filter(image => typeof image === 'string' && image.trim().length > 0),
     [order?.images]
@@ -631,6 +663,7 @@ export default function OrderQualityReviewModal({
     setIntendedAnswers({})
     setAlterationDone({})
     setLookAnswers({})
+    setSmartMode('auto')
     setStep('measurements')
     setScreen('test')
   }, [])
@@ -656,6 +689,8 @@ export default function OrderQualityReviewModal({
     setMainReview(null)
     setPreviousAlterations([])
     setPrecheck(null)
+    setSmartPlan(null)
+    smartRequestedRef.current = null
     setIsWhatsAppSent(order.admin_confirmed === true)
     setAppointmentDate(getScheduledProofDate(order, stage))
     setAppointmentTime('')
@@ -720,6 +755,31 @@ export default function OrderQualityReviewModal({
       }
     })
   }, [canTest, copy.loadError, independentCheck, isOpen, order, stage, startTestWithRows])
+
+  // «الاختبار الذكي»: تُطلب الورقة لما يبدأ الاختبار فعلاً (لا عند مجرد عرض نتيجة سابقة)،
+  // وتُفحص كل 8 ثوانٍ ما دامت قيد التحضير على الجسر.
+  const smartOrderId = order?.id ?? null
+  const smartStatus = smartPlan?.status ?? null
+  useEffect(() => {
+    if (!isOpen || screen !== 'test' || !canTest || !isQuick || !smartOrderId || !stage) return
+    const requestKey = `${smartOrderId}:${stage}`
+    if (smartStatus === 'ready' || smartStatus === 'failed') return
+    if (smartStatus === null && smartRequestedRef.current === requestKey) return
+    let cancelled = false
+    const ask = async () => {
+      smartRequestedRef.current = requestKey
+      const result = await orderQualityReviewService.requestSmartPlan(smartOrderId, stage)
+      if (cancelled) return
+      if (result.error) console.warn('Smart test plan:', result.error)
+      setSmartPlan(result.data)
+    }
+    if (smartStatus === null) {
+      void ask()
+      return () => { cancelled = true }
+    }
+    const timer = window.setTimeout(() => { void ask() }, 8000)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [canTest, isOpen, isQuick, screen, smartOrderId, smartPlan, smartStatus, stage])
 
   // اختبار مفتوح ⇒ شاشة «عندك سؤال» الكاملة تنتظر حتى يُغلق (لا تقطع القياس ولا تفسد مدة الاختبار).
   useEffect(() => {
@@ -811,7 +871,9 @@ export default function OrderQualityReviewModal({
     return {
       ...row,
       measured,
-      within: measured !== null && isWithinTolerance(measured, row.expected, tolerance),
+      within: measured !== null && (row.item
+        ? isWithinSmartExpect(measured, row.item.expect, tolerance)
+        : row.expected !== null && isWithinTolerance(measured, row.expected, tolerance)),
     }
   })
   const allNumbersTyped = quickView.length > 0 && quickView.every(row => row.measured !== null)
@@ -828,8 +890,9 @@ export default function OrderQualityReviewModal({
     ? quickAlterationsAnswered && quickLookAnswered
     : designMatches !== null && alterationsAnswered
   // أي إجابة سلبية (أو رقم «مقصود» في الاختبار القصير) توجب تسجيل التفاصيل.
+  // الاختبار الذكي: جواب «إيه» على سؤال الورقة هو التفسير نفسه (يُكتب تلقائياً)، فلا يُطلب سبب إضافي.
   const needsFailureDetails = isQuick
-    ? quickWrongNumber || quickIntendedNumber || quickAlterationNotDone || quickLookFailed
+    ? quickWrongNumber || (quickIntendedNumber && !smart) || quickAlterationNotDone || quickLookFailed
     : designMatches === false || previousAlterationsApplied === false
   const hasDiscrepancyDetails = discrepancyText.trim().length > 0 || voiceNotes.some(
     note => Boolean(note.transcription?.trim())
@@ -893,13 +956,21 @@ export default function OrderQualityReviewModal({
     setIsSaving(true)
     // الخط الزمني يصل قبل الحفظ، لأن القاعدة تُقفل الجلسة لحظة حفظ الاختبار.
     await trackerRef.current?.flush()
+    // الاختبار الذكي: كل «إيه، الزبونة وافقت» يُكتب سطراً بالسؤال نفسه، فيبقى التفسير محفوظاً مع الاختبار.
+    const smartIntendedLines = smart
+      ? quickView
+        .filter(row => row.item && !row.within && intendedAnswers[row.key] === true)
+        .map(row => `${row.labelAr} ${row.measured}: ${row.item?.if_out_ar} ← جواب المختبِر: إيه`)
+      : []
+    const finalDiscrepancyText = [discrepancyText.trim(), ...smartIntendedLines].filter(Boolean).join('\n')
     const result = await orderQualityReviewService.submitQuickReview({
       orderId: order.id,
       stage,
+      testPlanId: smart?.id,
       measuredValues: quickView.map(row => ({
         key: row.key,
         measured: row.measured as number,
-        intended: !row.within && intendedAnswers[row.key] === true,
+        intended: !row.within && intendedAnswers[row.key] === true && (row.item ? row.item.allow_intended : true),
       })),
       checklistResults: quickChecklist.map(item => ({
         key: item.key,
@@ -911,7 +982,7 @@ export default function OrderQualityReviewModal({
         ...alteration,
         done: alterationDone[alteration.id] === true,
       })),
-      discrepancyText,
+      discrepancyText: finalDiscrepancyText,
       voiceNotes,
       independent: independentCheck,
     })
@@ -1223,12 +1294,75 @@ export default function OrderQualityReviewModal({
                         {tr('اكتب الرقم اللي قسته', 'Type the number you measured')}
                       </h3>
                       <p className="mt-1 text-sm leading-6 text-slate-600">
-                        {tr(
-                          'قِس الفستان بالمتر واكتب كل رقم بالإنش. مقاس الطلب يظهر بعد ما تكتب كل الأرقام.',
-                          'Measure the dress with the tape and type each number in inches. The order measurement shows after you type all the numbers.'
-                        )}
+                        {smart
+                          ? tr(
+                            'هالنقاط اختارها الاختبار الذكي لهالفستان. قِس كل نقطة من المكان المكتوب تحتها، والرقم المتوقع بيظهر بعد ما تكتب كل الأرقام.',
+                            'The smart test picked these points for this dress. Measure each point from where it says, and the expected number shows after you type all the numbers.'
+                          )
+                          : tr(
+                            'قِس الفستان بالمتر واكتب كل رقم بالإنش. مقاس الطلب يظهر بعد ما تكتب كل الأرقام.',
+                            'Measure the dress with the tape and type each number in inches. The order measurement shows after you type all the numbers.'
+                          )}
                       </p>
                     </div>
+
+                    {smart?.plan ? (
+                      <div className="mb-4 rounded-2xl border border-violet-200 bg-violet-50/70 p-4 text-sm leading-6 text-violet-950">
+                        <p className="flex items-center gap-2 font-black">
+                          <Sparkles className="h-4 w-4" /> {tr('الاختبار الذكي', 'Smart test')}
+                        </p>
+                        {smart.plan.summary_ar ? <p className="mt-1">{smart.plan.summary_ar}</p> : null}
+                        {smart.plan.notes_ar.length ? (
+                          <ul className="mt-2 list-disc space-y-0.5 ps-5 text-violet-900">
+                            {smart.plan.notes_ar.map(note => <li key={note}>{note}</li>)}
+                          </ul>
+                        ) : null}
+                        {smart.plan.gaps_ar.length ? (
+                          <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                            <p className="text-xs font-black">{tr('ناقص بملف الطلب (بلّغ الاستقبال)', 'Missing from the order file (tell reception)')}</p>
+                            <ul className="mt-1 list-disc space-y-0.5 ps-5 text-xs">
+                              {smart.plan.gaps_ar.map(gap => <li key={gap}>{gap}</li>)}
+                            </ul>
+                          </div>
+                        ) : null}
+                        {!numbersRevealed ? (
+                          <button
+                            type="button"
+                            onClick={() => { touch('smart:classic'); setSmartMode('classic'); setMeasuredInputs({}); setIntendedAnswers({}); setLookAnswers({}) }}
+                            className="mt-3 text-xs font-bold text-violet-700 underline underline-offset-2"
+                          >
+                            {tr('ارجع للاختبار العادي', 'Back to the normal test')}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : isQuick && smartPlan?.status === 'pending' && smartMode !== 'classic' ? (
+                      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-200 bg-violet-50/70 p-4 text-sm text-violet-950">
+                        <p className="flex items-center gap-2 font-bold">
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          {tr('الاختبار الذكي عم يتحضّر لهالفستان (دقيقة تقريباً)…', 'The smart test is being prepared for this dress (about a minute)…')}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => { touch('smart:classic'); setSmartMode('classic') }}
+                          className="rounded-xl border border-violet-300 bg-white px-3 py-2 text-xs font-bold text-violet-800"
+                        >
+                          {tr('ابدأ بالاختبار العادي', 'Start the normal test')}
+                        </button>
+                      </div>
+                    ) : isQuick && smartReady && smartMode === 'classic' && !numbersRevealed ? (
+                      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-200 bg-violet-50/70 p-4 text-sm text-violet-950">
+                        <p className="flex items-center gap-2 font-bold">
+                          <Sparkles className="h-4 w-4" /> {tr('الاختبار الذكي جاهز لهالفستان', 'The smart test is ready for this dress')}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => { touch('smart:use'); setSmartMode('smart'); setMeasuredInputs({}); setIntendedAnswers({}); setLookAnswers({}) }}
+                          className="rounded-xl bg-violet-700 px-3 py-2 text-xs font-bold text-white"
+                        >
+                          {tr('استعمل الاختبار الذكي', 'Use the smart test')}
+                        </button>
+                      </div>
+                    ) : null}
 
                     {quickView.length === 0 ? (
                       <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm leading-6 text-amber-800">
@@ -1252,6 +1386,9 @@ export default function OrderQualityReviewModal({
                                 <span className="text-base font-black text-slate-800">{tr(row.labelAr, row.labelEn)}</span>
                                 <span className="text-xs font-medium text-stone-400">{copy.inches}</span>
                               </label>
+                              {row.item?.how_ar ? (
+                                <p className="mt-1 text-xs leading-5 text-slate-500">{tr(row.item.how_ar, row.item.how_en || row.item.how_ar)}</p>
+                              ) : null}
                               <input
                                 id={`quick-measure-${row.key}`}
                                 type="text"
@@ -1262,6 +1399,8 @@ export default function OrderQualityReviewModal({
                                 value={measuredInputs[row.key] ?? ''}
                                 onChange={event => {
                                   touch(`q:${row.key}`)
+                                  // أول رقم يثبّت نوع الاختبار: ما تتبدل النقاط تحت إيد المختبِر.
+                                  if (smartMode === 'auto') setSmartMode(smart ? 'smart' : 'classic')
                                   setMeasuredInputs(current => ({ ...current, [row.key]: event.target.value }))
                                 }}
                                 placeholder="—"
@@ -1276,15 +1415,65 @@ export default function OrderQualityReviewModal({
                               {numbersRevealed && row.measured !== null ? (
                                 <div className="mt-2 flex items-center justify-between gap-2 text-sm">
                                   <span className="font-semibold text-slate-600">
-                                    {tr('مقاس الطلب', 'Order measurement')}: <b className="text-slate-900">{row.expected}</b>
+                                    {row.item ? tr('المتوقع', 'Expected') : tr('مقاس الطلب', 'Order measurement')}: <b dir="ltr" className="text-slate-900">{row.item ? formatSmartExpect(row.item.expect) : row.expected}</b>
                                   </span>
                                   <span dir="ltr" className={`flex items-center gap-1 font-black ${row.within ? 'text-emerald-700' : 'text-red-700'}`}>
                                     {row.within ? <Check className="h-4 w-4" /> : <X className="h-4 w-4" />}
-                                    {formatMeasureDiff(row.measured, row.expected)}
+                                    {row.expected !== null ? formatMeasureDiff(row.measured, row.expected) : null}
                                   </span>
                                 </div>
                               ) : null}
-                              {numbersRevealed && !row.within ? (
+                              {numbersRevealed && row.item?.source_ar ? (
+                                <p className="mt-1 text-[11px] leading-5 text-stone-500">{row.item.source_ar}</p>
+                              ) : null}
+                              {numbersRevealed && !row.within && row.item ? (
+                                <div className="mt-3 space-y-2">
+                                  <p className="rounded-xl bg-violet-50 px-3 py-2 text-xs font-bold leading-5 text-violet-950">
+                                    {tr(row.item.if_out_ar, row.item.if_out_en || row.item.if_out_ar)}
+                                  </p>
+                                  {row.item.allow_intended ? (
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => { touch(`intent:${row.key}`); setIntendedAnswers(current => ({ ...current, [row.key]: false })) }}
+                                        className={`rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
+                                          choice === false ? 'border-red-600 bg-red-600 text-white shadow-sm' : 'border-red-200 bg-white text-red-700 hover:border-red-400'
+                                        }`}
+                                      >
+                                        {tr('لا / مو متأكد: يرجع للخياط', 'No / not sure: back to the tailor')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => { touch(`intent:${row.key}`); setIntendedAnswers(current => ({ ...current, [row.key]: true })) }}
+                                        className={`rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
+                                          choice === true ? 'border-amber-600 bg-amber-500 text-white shadow-sm' : 'border-amber-200 bg-white text-amber-800 hover:border-amber-400'
+                                        }`}
+                                      >
+                                        {tr('إيه، الزبونة جرّبت ووافقت', 'Yes, the customer tried it and agreed')}
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <>
+                                      <p className="text-[11px] leading-5 text-red-700">
+                                        {tr(
+                                          'هالفرق ما بينقبل «مقصود» (عكس التعديل المطلوب أو التعديل ما تنفّذ). إذا شاكك بالقياس اضغط «أعد القياس».',
+                                          'This difference cannot be «intended» (it goes against the requested alteration, or the alteration was not done). If you doubt the measurement, press «Measure again».'
+                                        )}
+                                      </p>
+                                      <button
+                                        type="button"
+                                        onClick={() => { touch(`intent:${row.key}`); setIntendedAnswers(current => ({ ...current, [row.key]: false })) }}
+                                        className={`w-full rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
+                                          choice === false ? 'border-red-600 bg-red-600 text-white shadow-sm' : 'border-red-200 bg-white text-red-700 hover:border-red-400'
+                                        }`}
+                                      >
+                                        {tr('تمام: يرجع للخياط', 'OK: back to the tailor')}
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              ) : null}
+                              {numbersRevealed && !row.within && !row.item ? (
                                 <div className="mt-3 grid grid-cols-2 gap-2">
                                   <button
                                     type="button"
@@ -1337,7 +1526,7 @@ export default function OrderQualityReviewModal({
                         ) : null}
                         {numbersRevealed && !numbersStepDone ? (
                           <p className="text-xs font-medium text-amber-700">
-                            {tr('حدّد لكل رقم مختلف: خطأ أم مقصود', 'For every different number choose: wrong or intended')}
+                            {smart ? tr('جاوب على سؤال كل رقم مختلف', 'Answer the question on every different number') : tr('حدّد لكل رقم مختلف: خطأ أم مقصود', 'For every different number choose: wrong or intended')}
                           </p>
                         ) : null}
                         {!numbersRevealed ? (
@@ -1347,7 +1536,7 @@ export default function OrderQualityReviewModal({
                             disabled={!allNumbersTyped}
                             className="flex items-center gap-2 rounded-xl bg-[#6f2034] px-5 py-3 text-sm font-bold text-white shadow-lg shadow-rose-950/10 transition hover:bg-[#541827] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:shadow-none"
                           >
-                            <Ruler className="h-4 w-4" /> {tr('قارن مع مقاس الطلب', 'Compare with the order measurement')}
+                            <Ruler className="h-4 w-4" /> {smart ? tr('قارن مع المتوقع', 'Compare with the expected') : tr('قارن مع مقاس الطلب', 'Compare with the order measurement')}
                           </button>
                         ) : (
                           <button
@@ -1856,7 +2045,7 @@ export default function OrderQualityReviewModal({
                               'الفحص الثاني وجد خطأ بمرحلة كانت ناجحة. الخطأ محفوظ ويظهر للإدارة: بلّغ الخياط ليصلّحه، ثم أعد الفحص.',
                               'The second check found a fault in a stage that had passed. It is saved and shown to management: tell the tailor to fix it, then check again.'
                             ))
-                          : latestReview.test_version === 2
+                          : latestReview.test_version >= 2
                           ? (latestReview.status === 'passed'
                             ? tr('الأرقام والبنود مطابقة. تم تحديث مرحلة الجاهزية.', 'The numbers and items match. The readiness stage was updated.')
                             : tr('يوجد رقم أو بند غير مطابق. الفستان يرجع للخياط، ثم يُعاد الاختبار بعد التصحيح.', 'A number or item does not match. The dress goes back to the tailor, then the test is repeated after the fix.'))
@@ -1883,7 +2072,7 @@ export default function OrderQualityReviewModal({
                                 {labels ? tr(labels.label_ar, labels.label_en) : value.key}
                               </p>
                               <p className="text-xs leading-5 text-slate-500">
-                                {tr('مقاس الطلب', 'Order measurement')} {value.expected} · {tr('المقاس الفعلي', 'Measured')} <b className="text-slate-800">{value.measured}</b>
+                                {value.kind ? tr('المتوقع', 'Expected') : tr('مقاس الطلب', 'Order measurement')} {value.expected ?? labels?.expected_value ?? '—'} · {tr('المقاس الفعلي', 'Measured')} <b className="text-slate-800">{value.measured}</b>
                                 {value.intended ? ` · ${tr('مقصود', 'Intended')}` : ''}
                               </p>
                             </div>
