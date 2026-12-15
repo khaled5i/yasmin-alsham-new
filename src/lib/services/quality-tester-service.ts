@@ -33,6 +33,10 @@ export interface TesterBoardItem {
   check_status: 'passed' | 'failed' | null
   check_by: string | null
   check_at: string | null
+  /** فات موعده ولسا ما نجح اختباره (الورشة متأخرة): يظهر مع اليوم والغد. */
+  overdue?: boolean
+  /** في ورقة «اختبار ذكي» جاهزة لهالفستان وهالمرحلة. */
+  smart?: boolean
 }
 
 export interface TesterBoard {

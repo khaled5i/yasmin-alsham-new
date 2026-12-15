@@ -29,6 +29,7 @@ import {
   RotateCw,
   Search,
   ShieldCheck,
+  Sparkles,
   X,
   XCircle,
 } from 'lucide-react'
@@ -36,6 +37,7 @@ import toast from 'react-hot-toast'
 import { useAuthStore } from '@/store/authStore'
 import { useWorkerPermissions } from '@/hooks/useWorkerPermissions'
 import OrderQualityReviewModal from '@/components/OrderQualityReviewModal'
+import { orderQualityReviewService } from '@/lib/services/order-quality-review-service'
 import { orderService, type Order } from '@/lib/services/order-service'
 import {
   qualityTesterService,
@@ -207,13 +209,26 @@ export default function QualityTesterPage() {
     if (!allowed) router.push('/dashboard')
   }, [user, permissionsLoading, allowed, router])
 
+  // «الاختبار الذكي»: كل فستان جاهز للاختبار وما إله ورقة، تنطلب ورقته الحين (الجسر بيكتبها
+  // بالخلفية)، فلما يفتحه المختبِر بتكون جاهزة. مرة وحدة لكل فستان ومرحلة بهالصفحة.
+  const smartRequestedRef = useRef<Set<string>>(new Set())
+  const prepareSmartPlans = useCallback(async (items: TesterBoardItem[]) => {
+    for (const item of items) {
+      if (item.smart || !item.ready || item.review_status === 'passed') continue
+      if (smartRequestedRef.current.has(item.key)) continue
+      smartRequestedRef.current.add(item.key)
+      await orderQualityReviewService.requestSmartPlan(item.order_id, item.stage)
+    }
+  }, [])
+
   const load = useCallback(async () => {
     setLoading(true)
     const result = await qualityTesterService.getBoard({ day })
     setBoard(result.data)
     setError(result.error)
     setLoading(false)
-  }, [day])
+    if (result.data?.items?.length) void prepareSmartPlans(result.data.items)
+  }, [day, prepareSmartPlans])
 
   useEffect(() => {
     if (!user || permissionsLoading || !allowed) return
@@ -373,6 +388,16 @@ export default function QualityTesterPage() {
             {item.client_name ? <span className="text-sm font-bold text-slate-800">{item.client_name}</span> : null}
             {showStage ? (
               <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white">{STAGE_NAME[item.stage]}</span>
+            ) : null}
+            {item.overdue ? (
+              <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-bold text-orange-800">
+                متأخر{item.due ? ` · موعده ${formatDay(item.due)}` : ''}
+              </span>
+            ) : null}
+            {item.smart ? (
+              <span className="flex items-center gap-1 rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-bold text-violet-800">
+                <Sparkles className="h-3 w-3" />ذكي
+              </span>
             ) : null}
           </p>
           <p className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600">

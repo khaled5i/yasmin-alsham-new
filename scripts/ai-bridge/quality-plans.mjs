@@ -76,14 +76,33 @@ const num = value => {
   return Number.isFinite(n) && n > 0 && n <= 300 ? Math.round(n * 100) / 100 : undefined
 }
 
+/** سبب رفض الورقة (للسجل فقط). */
+function planProblem(raw) {
+  if (!raw) return 'ليس JSON'
+  if (!Array.isArray(raw.items)) return 'بلا items'
+  for (const item of raw.items) {
+    const kind = item?.expect?.kind
+    if (!KEY_RE.test(clean(item?.key, 32))) return `مفتاح غير صالح: ${item?.key}`
+    if (!['exact', 'range'].includes(kind)) return `expect غير صالح عند ${item?.key}: ${JSON.stringify(item?.expect)}`
+    if (kind === 'exact' && !num(item.expect.value)) return `رقم غير صالح عند ${item.key}: ${JSON.stringify(item.expect)}`
+    if (kind === 'range' && (num(item.expect.min) === undefined || num(item.expect.max) === undefined)) return `مدى غير صالح عند ${item.key}: ${JSON.stringify(item.expect)}`
+    for (const field of ['label_ar', 'how_ar', 'source_ar', 'if_out_ar']) if (!clean(item[field], 10)) return `${field} فارغ عند ${item.key}`
+  }
+  if (raw.items.length < 2) return `نقاط أقل من 2 (${raw.items.length})`
+  if (!clean(raw.summary_ar, 10)) return 'summary_ar فارغ'
+  return 'مخطط مخالف'
+}
+
 /** الورقة بعد التنظيف، أو null إن خالفت المخطط. */
 export function validatePlan(raw) {
   if (!raw || !Array.isArray(raw.items)) return null
   const seen = new Set()
   const items = []
   for (const item of raw.items.slice(0, 9)) {
-    const key = clean(item?.key, 32)
-    if (!KEY_RE.test(key) || seen.has(key)) return null
+    let key = clean(item?.key, 28)
+    if (!KEY_RE.test(key)) return null
+    // نفس النقطة مرتين (مثلاً الكمّين): تُرقَّم بدل رفض الورقة كلها.
+    if (seen.has(key)) { let n = 2; while (seen.has(`${key}_${n}`)) n++; key = `${key}_${n}` }
     seen.add(key)
     const kind = item?.expect?.kind
     let expect
@@ -242,8 +261,9 @@ export async function createQualityPlans({ db, log, askOpus }) {
     const material = await loadPlanMaterial(db, orderId, stage)
     const started = Date.now()
     const reply = await askOpus(PLAN_SYSTEM, material.text)
-    const plan = validatePlan(parseJsonReply(reply.text))
-    if (!plan) throw new Error('مخرج الموديل لا يطابق المخطط')
+    const parsed = parseJsonReply(reply.text)
+    const plan = validatePlan(parsed)
+    if (!plan) throw Object.assign(new Error(`مخرج الموديل لا يطابق المخطط: ${planProblem(parsed)}`), { raw: reply.text })
     return { plan, model: reply.model, material, seconds: Math.round((Date.now() - started) / 1000) }
   }
 

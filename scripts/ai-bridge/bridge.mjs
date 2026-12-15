@@ -1134,7 +1134,10 @@ async function qualityPlanRun(orderNumber, stage, write) {
   await detectEngines()
   const { createQualityPlans } = await import('./quality-plans.mjs')
   const plans = await createQualityPlans({ db: supabaseClient(), log, askOpus: textViaClaude })
-  const result = await plans.dryRun(orderNumber, stage, { write })
+  const result = await plans.dryRun(orderNumber, stage, { write }).catch(error => {
+    if (error?.raw) console.error('— رد الموديل —\n' + String(error.raw).slice(0, 6000))
+    throw error
+  })
   console.log('— المادة —\n' + result.material.text)
   console.log('\n— الورقة —\n' + JSON.stringify(result.plan, null, 2) + `\n(${result.model} · ${result.seconds}s${write ? ' · محفوظة' : ''})`)
 }
