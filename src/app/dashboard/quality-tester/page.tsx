@@ -39,6 +39,7 @@ import { useWorkerPermissions } from '@/hooks/useWorkerPermissions'
 import OrderQualityReviewModal from '@/components/OrderQualityReviewModal'
 import { orderQualityReviewService } from '@/lib/services/order-quality-review-service'
 import { orderService, type Order } from '@/lib/services/order-service'
+import { reloadForNewBuild, useStaleBuild } from '@/lib/use-stale-build'
 import {
   qualityTesterService,
   type TesterBoard,
@@ -269,6 +270,13 @@ export default function QualityTesterPage() {
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [allowed, load, target])
+
+  // الموقع انتشر من جديد والصفحة مفتوحة من قبل ⇒ تتحدّث لحالها، بس إذا ما في اختبار مفتوح
+  // (مرة وحدة لكل نسخة: use-stale-build يمنع التكرار).
+  const staleBuild = useStaleBuild(allowed)
+  useEffect(() => {
+    if (staleBuild && !target) reloadForNewBuild()
+  }, [staleBuild, target])
 
   const sections = useMemo(() => {
     const items = board?.items || []

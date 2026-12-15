@@ -30,6 +30,11 @@ const securityHeaders = [
 ]
 
 const nextConfig: NextConfig = {
+  // رقم النسخة (commit) يندمج وقت البناء: الصفحة المفتوحة تقارنه بـ/api/build-id لتعرف إن الموقع
+  // انتشر من جديد (src/lib/use-stale-build.ts). محلياً فاضي ⇒ ما في فحص.
+  env: {
+    NEXT_PUBLIC_BUILD_ID: process.env.VERCEL_GIT_COMMIT_SHA || '',
+  },
   // Keep verification builds separate from the owner's running development server.
   distDir: process.env.NEXT_VALIDATION_BUILD === 'true' ? '.next-validation' : '.next',
   // التصدير الثابت (Capacitor) لا يدعم الترويسات

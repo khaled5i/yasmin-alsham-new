@@ -65,6 +65,7 @@ import {
 import { getAuthHeader } from '@/lib/client-auth'
 import { extractDateKey, formatGregorianDate, shiftDate } from '@/lib/date-utils'
 import { QualityTestSessionTracker } from '@/lib/quality/test-session'
+import { reloadForNewBuild, useStaleBuild } from '@/lib/use-stale-build'
 
 interface ReviewOrderSummary {
   id: string
@@ -843,6 +844,13 @@ export default function OrderQualityReviewModal({
   // الإغلاق بلا حفظ أو إعادة فتح النافذة يسجّلها «متروكة». لا أثر له على الاختبار نفسه.
   const trackedOrderId = order?.id ?? null
   const testActive = isOpen && screen === 'test' && canTest && Boolean(trackedOrderId) && Boolean(stage)
+
+  // «النظام تحدّث»: صفحة مفتوحة من قبل آخر نشر ⇒ تحديث قبل البدء (وإلا يطلع اختبار النسخة القديمة).
+  // بعد ما يكتب أول رقم ما منقطع عليه: رسالة بس، ويحدّث بعد الحفظ.
+  const staleBuild = useStaleBuild(isOpen && canTest)
+  const testUntouched = step === 'measurements'
+    && Object.values(measuredInputs).every(value => !String(value ?? '').trim())
+  const staleBlocksTest = staleBuild && testUntouched
   useEffect(() => {
     if (!testActive || !trackedOrderId || !stage) return
     const tracker = new QualityTestSessionTracker()
@@ -1238,7 +1246,37 @@ export default function OrderQualityReviewModal({
               </div>
             ) : null}
 
-            {screen === 'test' ? (
+            {screen === 'test' && staleBuild ? (
+              <div className={staleBlocksTest ? 'px-4 py-6 sm:px-7 sm:py-8' : 'px-4 pt-5 sm:px-7'}>
+                <div className="flex flex-col items-center gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-5 text-center text-amber-950">
+                  <RefreshCw className="h-7 w-7 text-amber-700" />
+                  <p className="text-lg font-black">{tr('النظام تحدّث', 'The system was updated')}</p>
+                  <p className="max-w-md text-sm leading-6">
+                    {staleBlocksTest
+                      ? tr(
+                        'حدّث الصفحة قبل ما تبدأ الاختبار، عشان يطلعلك آخر نسخة (منها الاختبار الذكي). بعد التحديث افتح الطلب من جديد.',
+                        'Refresh the page before you start the test so you get the latest version (including the smart test). After refreshing, open the order again.'
+                      )
+                      : tr(
+                        'كمّل هالاختبار واحفظه، وبعدها حدّث الصفحة قبل الاختبار الجاي.',
+                        'Finish and save this test, then refresh the page before the next test.'
+                      )}
+                  </p>
+                  {staleBlocksTest ? (
+                    <button
+                      type="button"
+                      onClick={reloadForNewBuild}
+                      className="flex items-center gap-2 rounded-xl bg-[#6f2034] px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-rose-950/10 transition hover:bg-[#541827]"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      {tr('حدّث الصفحة', 'Refresh the page')}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {screen === 'test' && !staleBlocksTest ? (
               <div className="px-4 py-5 sm:px-7 sm:py-7">
                 {independentCheck && mainReview?.status === 'passed' ? (
                   <div className="mb-5 flex items-start gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm leading-7 text-sky-900">
