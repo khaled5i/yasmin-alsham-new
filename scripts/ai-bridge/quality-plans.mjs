@@ -246,7 +246,10 @@ export async function loadPlanMaterial(db, orderId, stage) {
     lines.push('(لا اختبارات سابقة)')
   }
   const sourceAt = (alterations ?? []).reduce((latest, row) => (row.created_at > latest ? row.created_at : latest), '1970-01-01T00:00:00Z')
-  return { order, text: lines.join('\n'), sourceAt }
+  // بلا أي رقم بملف الطلب (لا مقاسات ولا رقم بتعديل): الموديل ما عنده شي يقارن فيه، فلا نسأله.
+  const hasNumbers = Object.keys(measurements).length > 0
+    || activeAlterations.some(row => /\d/.test(alterationText(row) || ''))
+  return { order, text: lines.join('\n'), sourceAt, hasNumbers }
 }
 
 // ---------------------------------------------------------------- التشغيل داخل الجسر
@@ -259,6 +262,7 @@ export async function createQualityPlans({ db, log, askOpus }) {
   async function generate(orderId, stage) {
     if (!STAGES.includes(stage)) throw new Error(`مرحلة غير مدعومة: ${stage}`)
     const material = await loadPlanMaterial(db, orderId, stage)
+    if (!material.hasNumbers) throw Object.assign(new Error('لا مقاسات بملف الطلب: الاختبار العادي'), { final: true })
     const started = Date.now()
     const reply = await askOpus(PLAN_SYSTEM, material.text)
     const parsed = parseJsonReply(reply.text)
@@ -296,7 +300,7 @@ export async function createQualityPlans({ db, log, askOpus }) {
     } catch (error) {
       const message = String(error?.message || error).slice(0, 300)
       log('quality plan failed', row.id, `attempt ${row.ai_attempts}`, message)
-      const giveUp = row.ai_attempts >= MAX_ATTEMPTS
+      const giveUp = row.ai_attempts >= MAX_ATTEMPTS || error?.final === true
       await db.from(TABLE).update({ ai_claimed_at: null, ai_error: message, ...(giveUp ? { status: 'failed' } : {}) })
         .eq('id', row.id).eq('status', 'pending')
     }
