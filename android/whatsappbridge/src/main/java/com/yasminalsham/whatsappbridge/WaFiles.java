@@ -60,6 +60,26 @@ final class WaFiles {
         return out;
     }
 
+    static final Pattern INCREMENT_NAME = Pattern.compile("^msgstore-increment-(\\d{1,4})\\.db\\.crypt15$");
+
+    /** رقم الملف التزايدي من اسمه، أو -1. */
+    static int incrementIndex(File file) {
+        java.util.regex.Matcher match = INCREMENT_NAME.matcher(file.getName());
+        return match.matches() ? Integer.parseInt(match.group(1)) : -1;
+    }
+
+    /** Databases/msgstore-increment-<n>.db.crypt15 (تغييرات كل ليلة بعد النسخة الكاملة)، بالترتيب. */
+    static List<File> increments() {
+        List<File> out = new ArrayList<>();
+        File root = root();
+        if (root == null) return out;
+        File[] files = new File(root, "Databases").listFiles((dir, name) -> INCREMENT_NAME.matcher(name).matches());
+        if (files == null) return out;
+        for (File file : files) if (file.isFile() && file.length() > 0) out.add(file);
+        out.sort((a, b) -> Integer.compare(incrementIndex(a), incrementIndex(b)));
+        return out;
+    }
+
     static File backup() {
         File root = root();
         if (root == null) return null;

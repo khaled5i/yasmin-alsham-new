@@ -2,6 +2,8 @@
 
   python wa_backup.py decrypt <in.crypt15> <out.db>
   python wa_backup.py extract <msgstore.db> <out.jsonl> [--since-ms N]
+  python wa_backup.py merge <msgstore.db> <increment.db>    ← يطبّق ملف تزايدي مفكوك على النسخة الكاملة المفكوكة
+  python wa_backup.py inspect <db>                          ← الجداول وعدد صفوف كل جدول (للفحص)
 
 المفتاح (64 خانة hex) يُقرأ من C:\\Users\\khale\\Documents\\whatsapp-backup\\key.txt ولا يُطبع أبدًا،
 ولا يخرج من كمبيوتر المالك. يحتاج wa-crypt-tools (pip install --user wa-crypt-tools).
@@ -66,12 +68,65 @@ def extract(db_path: str, out_path: str, since_ms: int) -> None:
     print(json.dumps({"extracted": n, "max_ts": max_ts}))
 
 
+SKIP_TABLES = ("sqlite_", "android_metadata")
+
+
+def tables(c, schema="main"):
+    return {name: sql or "" for name, sql in c.execute(
+        f"select name, sql from {schema}.sqlite_master where type = 'table'")
+        if not name.startswith(SKIP_TABLES)}
+
+
+def merge(base_path: str, inc_path: str) -> None:
+    """واتساب صار يكتب كل ليلة msgstore-increment-<n>: قاعدة صغيرة بنفس الجداول، فيها صفوف اليوم بس.
+    نطبّقها على النسخة الكاملة بـ INSERT OR REPLACE على الأعمدة المشتركة، جدول جدول، بالترتيب."""
+    c = sqlite3.connect(base_path)
+    c.execute("attach database ? as inc", (inc_path,))
+    base, inc = tables(c), tables(c, "inc")
+    merged, skipped, failed = {}, [], {}
+    c.execute("begin")
+    for name, sql in inc.items():
+        count = c.execute(f'select count(*) from inc."{name}"').fetchone()[0]
+        if not count:
+            continue
+        if name not in base or "virtual table" in base[name].lower():
+            skipped.append(f"{name}:{count}")
+            continue
+        base_cols = [r[1] for r in c.execute(f'pragma main.table_info("{name}")')]
+        inc_cols = {r[1] for r in c.execute(f'pragma inc.table_info("{name}")')}
+        cols = ",".join(f'"{col}"' for col in base_cols if col in inc_cols)
+        try:
+            c.execute("savepoint t")
+            c.execute(f'insert or replace into main."{name}" ({cols}) select {cols} from inc."{name}"')
+            c.execute("release t")
+            merged[name] = count
+        except sqlite3.Error as error:
+            c.execute("rollback to t")
+            c.execute("release t")
+            failed[name] = str(error)[:160]
+    c.commit()
+    c.execute("detach database inc")
+    max_ts = c.execute("select max(timestamp) from message where timestamp > 0").fetchone()[0] or 0
+    print(json.dumps({"merged": merged, "skipped": skipped, "failed": failed, "max_ts": max_ts}, ensure_ascii=False))
+
+
+def inspect(db_path: str) -> None:
+    c = sqlite3.connect(db_path)
+    counts = {name: c.execute(f'select count(*) from "{name}"').fetchone()[0] for name in tables(c)}
+    print(json.dumps({"tables": {k: v for k, v in counts.items() if v}, "empty": len([v for v in counts.values() if not v])},
+                     ensure_ascii=False))
+
+
 if __name__ == "__main__":
     if len(sys.argv) >= 4 and sys.argv[1] == "decrypt":
         decrypt(sys.argv[2], sys.argv[3])
     elif len(sys.argv) >= 4 and sys.argv[1] == "extract":
         since = int(sys.argv[sys.argv.index("--since-ms") + 1]) if "--since-ms" in sys.argv else 0
         extract(sys.argv[2], sys.argv[3], since)
+    elif len(sys.argv) >= 4 and sys.argv[1] == "merge":
+        merge(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) >= 3 and sys.argv[1] == "inspect":
+        inspect(sys.argv[2])
     else:
         print(__doc__)
         sys.exit(1)

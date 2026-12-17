@@ -110,6 +110,25 @@ final class Store {
                 .putLong("backupAt", System.currentTimeMillis()).apply();
     }
 
+    /** الملفات التزايدية المرفوعة («<n>-<ثواني>») للنسخة الكاملة backupId؛ نسخة كاملة جديدة تبدأ القائمة من الصفر. */
+    static synchronized boolean incrementUploaded(Context context, String backupId, String key) {
+        SharedPreferences prefs = prefs(context);
+        return backupId.equals(prefs.getString("incBase", "")) && array(prefs, "incDone").toString().contains("\"" + key + "\"");
+    }
+
+    static synchronized void incrementFinished(Context context, String backupId, String key) {
+        SharedPreferences prefs = prefs(context);
+        JSONArray done = backupId.equals(prefs.getString("incBase", "")) ? array(prefs, "incDone") : new JSONArray();
+        done.put(key);
+        prefs.edit().putString("incBase", backupId).putString("incDone", done.toString())
+                .putLong("incAt", System.currentTimeMillis()).apply();
+    }
+
+    static int incrementsUploaded(Context context) {
+        SharedPreferences prefs = prefs(context);
+        return array(prefs, "incDone").length();
+    }
+
     // ------------------------------------------------------------ status
 
     static void ok(Context context, String what) {
@@ -141,6 +160,11 @@ final class Store {
             stats.put("filesAccess", WaFiles.canRead()).put("waFolder", root == null ? "" : root.getPath())
                     .put("voiceFilesSeen", WaFiles.canRead() ? WaFiles.voiceNotes(VOICE_START_MS).size() : -1)
                     .put("backupFile", WaFiles.canRead() && WaFiles.backup() != null ? Store.time(WaFiles.backup().lastModified()) : "");
+            if (WaFiles.canRead()) {
+                List<java.io.File> increments = WaFiles.increments();
+                stats.put("incrementFiles", increments.size()).put("incrementsUploaded", incrementsUploaded(context));
+                if (!increments.isEmpty()) stats.put("lastIncrementFile", Store.time(increments.get(increments.size() - 1).lastModified()));
+            }
             String backupError = prefs.getString("backupError", "");
             if (!backupError.isEmpty()) stats.put("backupError", backupError.length() > 190 ? backupError.substring(0, 190) : backupError);
         } catch (Exception ignored) { /* */ }

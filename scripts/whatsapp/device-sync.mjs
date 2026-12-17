@@ -4,7 +4,11 @@
 // هذا النص: ينزّل أحدث نسخة كاملة ⇒ يفكها بالمفتاح المحلي (Documents\whatsapp-backup\key.txt، لا يخرج من الكمبيوتر)
 // ⇒ يستورد كل رسائل المحادثات الفردية من بعد آخر استيراد (phone_number_id = 'backup'، بالاتجاهين)
 // ⇒ يربط الفويسات المرفوعة (voice/PTT-…opus) برسائلها ⇒ يحذف صفوف 'device' (إشعارات) اللي غطّتها النسخة
-// ⇒ يحذف أجزاء النسخة من التخزين.
+// ⇒ يحذف أجزاء النسخ الأقدم من التخزين.
+//
+// من ديسمبر 2026 واتساب يكتب النسخة الكاملة نادرًا، وكل ليلة msgstore-increment-<n>.db.crypt15 بتغييرات اليوم.
+// التطبيق (1.1.1+) يرفعها على increments/<backupId>/increment-<nnnn>-<ثواني>.crypt15. هون: النسخة الكاملة
+// تنفك مرة وحدة وتنحفظ (msgstore-base.db)، وكل مرة ناخد نسخة عنها ونطبّق عليها كل الملفات التزايدية بالترتيب، ثم نستورد.
 //
 // الاستعمال:
 //   node scripts/whatsapp/device-sync.mjs                 ← فحص فقط: في نسخة جديدة؟ كم رسالة رح تنضاف؟ (بلا كتابة)
@@ -64,11 +68,22 @@ async function listAll(prefix) {
   }
 }
 
+const INCREMENT_FILE_RE = /^increment-\d{4}-\d{6,12}\.crypt15$/
+
+/** الملفات التزايدية المرفوعة للنسخة الكاملة backupId، بالترتيب (الاسم يبدأ برقمها بأربع خانات). */
+async function listIncrements(backupId) {
+  const files = await listAll(`increments/${backupId}`).catch(() => [])
+  return files.map(file => file.name).filter(name => INCREMENT_FILE_RE.test(name)).sort()
+}
+
 async function status() {
   const { data } = await storage.download('status/heartbeat.json')
   console.log('آخر نبضة من التطبيق:', data ? await data.text() : 'ما في')
   const folders = await listAll('backups')
   console.log('نسخ بالتخزين:', folders.map(folder => folder.name).join(', ') || 'ما في')
+  for (const folder of await listAll('increments').catch(() => [])) {
+    console.log(`ملفات تزايدية للنسخة ${folder.name}:`, (await listIncrements(folder.name)).join(', ') || 'ما في')
+  }
   console.log('الحالة المحلية:', JSON.stringify(loadState()))
   const { count } = await db.from('whatsapp_messages').select('id', { count: 'exact', head: true }).eq('phone_number_id', 'device')
   console.log('صفوف إشعارات (device) بالجدول:', count)
@@ -147,18 +162,48 @@ async function main() {
 
   let source = fileArg
   let backup = null
-  if (!source) {
+  let increments = []
+  const dbFile = path.join(WORK, 'msgstore-device.db')
+  if (source) {
+    log('عم فك التشفير…')
+    python('decrypt', source, dbFile)
+  } else {
     backup = await latestBackup()
     if (!backup) { log('ما في نسخة كاملة مرفوعة من الجوال بعد.'); return }
-    if (backup.id === state.lastBackupId) { log(`النسخة ${backup.id} انستوردت قبل. ما في جديد.`); return }
-    source = path.join(WORK, 'device-incoming.crypt15')
-    log(`عم نزّل النسخة ${backup.id} (${(backup.manifest.totalSize / 1048576).toFixed(0)} ميغا، ${backup.manifest.parts} أجزاء)…`)
-    await downloadBackup(backup.manifest, source)
+    increments = await listIncrements(backup.id)
+    const lastIncrement = increments.at(-1) ?? null
+    if (backup.id === state.lastBackupId && lastIncrement === (state.lastIncrement ?? null)) {
+      log(`النسخة ${backup.id}${lastIncrement ? ` وآخر ملف تزايدي ${lastIncrement}` : ''} انستوردوا قبل. ما في جديد.`)
+      return
+    }
+    // النسخة الكاملة المفكوكة تنحفظ محليًا (كاش، مش استيراد): الملفات التزايدية كلها مبنية عليها.
+    const baseDb = path.join(WORK, 'msgstore-base.db')
+    if (state.baseDbId !== backup.id || !fs.existsSync(baseDb)) {
+      source = path.join(WORK, 'device-incoming.crypt15')
+      log(`عم نزّل النسخة الكاملة ${backup.id} (${(backup.manifest.totalSize / 1048576).toFixed(0)} ميغا، ${backup.manifest.parts} أجزاء)…`)
+      await downloadBackup(backup.manifest, source)
+      log('عم فك التشفير…')
+      python('decrypt', source, baseDb)
+      fs.rmSync(source, { force: true })
+      saveState({ ...loadState(), baseDbId: backup.id })
+    }
+    fs.copyFileSync(baseDb, dbFile)
+    const incomingFile = path.join(WORK, 'increment-incoming.crypt15')
+    const incrementDb = path.join(WORK, 'increment.db')
+    for (const name of increments) {
+      const { data, error } = await storage.download(`increments/${backup.id}/${name}`)
+      if (error || !data) throw new Error(`download ${name}: ${error?.message ?? 'empty'}`)
+      fs.writeFileSync(incomingFile, Buffer.from(await data.arrayBuffer()))
+      fs.rmSync(incrementDb, { force: true })
+      python('decrypt', incomingFile, incrementDb)
+      const result = python('merge', dbFile, incrementDb)
+      const failed = Object.entries(result.failed ?? {})
+      log(`${name}: ${Object.entries(result.merged).map(([table, n]) => `${table} ${n}`).join('، ') || 'فاضي'}${result.skipped.length ? ` · ما انطبق: ${result.skipped.join('، ')}` : ''}${failed.length ? ` · فشل: ${failed.map(([table, why]) => `${table} (${why})`).join('، ')}` : ''}`)
+      if (failed.some(([table]) => ['message', 'chat', 'jid'].includes(table))) throw new Error(`${name}: ما انطبقت جداول الرسائل`)
+    }
+    fs.rmSync(incomingFile, { force: true })
+    fs.rmSync(incrementDb, { force: true })
   }
-
-  const dbFile = path.join(WORK, 'msgstore-device.db')
-  log('عم فك التشفير…')
-  python('decrypt', source, dbFile)
   const since = Math.max(FIRST_SINCE, (state.lastImportedTs ?? FIRST_SINCE) - OVERLAP_MS)
   const jsonl = path.join(WORK, 'device-messages.jsonl')
   const { extracted, max_ts: maxTs } = python('extract', dbFile, jsonl, '--since-ms', String(since))
@@ -190,7 +235,7 @@ async function main() {
       media: voice ? { voice: true, bucket: BUCKET, storage_path: `voice/${message.file}`, file_name: message.file, duration: message.duration ?? null, linked_by: 'backup_file' } : null,
       reply_to_wa_message_id: message.quoted_key ? idOf(message.phone, message.quoted_from_me, message.quoted_key) : null,
       sent_at: new Date(message.ts).toISOString(),
-      payload: { source: 'phone_backup', backup_id: backup?.id ?? 'local-file' },
+      payload: { source: 'phone_backup', backup_id: backup?.id ?? 'local-file', increment: increments.at(-1) ?? null },
     })
   }
   const chats = new Set(rows.map(row => row.customer_wa_id))
@@ -220,13 +265,20 @@ async function main() {
   if (deleteError) throw new Error(`حذف صفوف الإشعارات: ${deleteError.message}`)
 
   if (backup) {
-    for (const id of backup.all.filter(name => Number(name.split('-')[3]) <= Number(backup.id.split('-')[3]))) {
+    // النسخة الحالية تبقى (الملفات التزايدية الجاية مبنية عليها)؛ الأقدم منها تنشال مع ملفاتها التزايدية.
+    for (const id of backup.all.filter(name => Number(name.split('-')[3]) < Number(backup.id.split('-')[3]))) {
       const files = await listAll(`backups/${id}`)
       if (files.length) await storage.remove(files.map(file => `backups/${id}/${file.name}`))
+      const old = await listAll(`increments/${id}`).catch(() => [])
+      if (old.length) await storage.remove(old.map(file => `increments/${id}/${file.name}`))
     }
-    fs.rmSync(source, { force: true })
   }
-  saveState({ lastBackupId: backup?.id ?? state.lastBackupId ?? null, lastImportedTs: maxTs, lastRunAt: new Date().toISOString(), lastInserted: rows.length })
+  saveState({
+    ...loadState(),
+    lastBackupId: backup?.id ?? state.lastBackupId ?? null,
+    lastIncrement: backup ? increments.at(-1) ?? null : state.lastIncrement ?? null,
+    lastImportedTs: maxTs, lastRunAt: new Date().toISOString(), lastInserted: rows.length,
+  })
   log(`تم: ${rows.length} رسالة (بلا تكرار)، ${voices} فويس مربوط، وانشالت ${deviceCovered ?? 0} من صفوف الإشعارات.`)
 }
 

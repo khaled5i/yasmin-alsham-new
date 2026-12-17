@@ -6,8 +6,10 @@ import {
   DEVICE_BUCKET,
   DEVICE_MAX_PARTS,
   DEVICE_PART_BYTES,
+  INCREMENT_NAME_RE,
   VOICE_FILE_RE,
   backupPartPath,
+  incrementPath,
   voiceStoragePath,
 } from '@/lib/whatsapp/device'
 
@@ -17,8 +19,8 @@ import {
  * بقطع ≤ 4 ميغا (حدّ Vercel 4.5) والخادم يحطها بالتخزين.
  *
  * POST جسم ثنائي (application/octet-stream) مع:
- *   x-wa-kind: voice | backup-part
- *   x-wa-name: PTT-….opus  أو  <backupId>/<رقم الجزء>
+ *   x-wa-kind: voice | backup-part | backup-increment
+ *   x-wa-name: PTT-….opus  أو  <backupId>/<رقم الجزء>  أو  <backupId>/increment-<n>-<ثواني آخر تعديل>
  *   x-wa-device-timestamp, x-wa-device-signature = HMAC(WHATSAPP_DEVICE_SECRET, "<ts>.<kind>.<name>.<sha256 hex للجسم>")
  */
 
@@ -63,6 +65,12 @@ export async function POST(request: Request) {
       return reply({ error: 'اسم الجزء غير صالح' }, 400)
     }
     path = backupPartPath(backupId, part)
+    contentType = 'application/octet-stream'
+  } else if (kind === 'backup-increment') {
+    const [backupId, incrementName, extra] = name.split('/')
+    const match = INCREMENT_NAME_RE.exec(incrementName ?? '')
+    if (extra !== undefined || !BACKUP_ID_RE.test(backupId ?? '') || !match) return reply({ error: 'اسم الملف التزايدي غير صالح' }, 400)
+    path = incrementPath(backupId, Number(match[1]), Number(match[2]))
     contentType = 'application/octet-stream'
   } else {
     return reply({ error: 'نوع الملف غير صالح' }, 400)

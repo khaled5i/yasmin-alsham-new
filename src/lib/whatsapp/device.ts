@@ -30,4 +30,14 @@ export const BACKUP_ID_RE = /^\d{4}-\d{2}-\d{2}-\d{6,12}$/
 export const backupPartPath = (backupId: string, part: number) => `backups/${backupId}/part-${String(part).padStart(3, '0')}`
 export const BACKUP_PART_NAME_RE = /^part-\d{3}$/
 export const backupManifestPath = (backupId: string) => `backups/${backupId}/manifest.json`
+
+/**
+ * من ديسمبر 2026 واتساب للأعمال يكتب النسخة الكاملة (msgstore.db.crypt15) نادرًا، وكل ليلة ملفًا صغيرًا
+ * بتغييرات اليوم: Databases/msgstore-increment-<n>.db.crypt15. الجوال يرفع كل واحد كما هو (قطعة وحدة):
+ * increments/<backupId للنسخة الكاملة>/increment-<n بأربع خانات>-<ثواني آخر تعديل>.crypt15
+ * والاسم المرسَل: <backupId>/increment-<n>-<ثواني>.
+ */
+export const INCREMENT_NAME_RE = /^increment-(\d{1,4})-(\d{6,12})$/
+export const incrementPath = (backupId: string, index: number, modifiedSeconds: number) =>
+  `increments/${backupId}/increment-${String(index).padStart(4, '0')}-${modifiedSeconds}.crypt15`
 export const HEARTBEAT_PATH = 'status/heartbeat.json'

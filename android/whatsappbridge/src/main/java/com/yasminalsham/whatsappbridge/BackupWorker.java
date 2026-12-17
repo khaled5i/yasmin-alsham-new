@@ -60,8 +60,36 @@ public final class BackupWorker extends Worker {
         File file = WaFiles.backup();
         if (file == null || System.currentTimeMillis() - file.lastModified() < SETTLE_MS) return true;
         String id = backupId(file);
-        if (id.equals(Store.backupUploaded(context))) return true;
+        if (!id.equals(Store.backupUploaded(context)) && !uploadFull(context, file, id, deadline)) return false;
+        return uploadIncrements(context, id, deadline);
+    }
 
+    /**
+     * واتساب صار يكتب النسخة الكاملة نادرًا، وكل ليلة msgstore-increment-<n>.db.crypt15 بتغييرات اليوم (مئات الكيلوبايت).
+     * كل ملف بقطعة وحدة، مربوط بالنسخة الكاملة اللي قبله.
+     */
+    private static boolean uploadIncrements(Context context, String id, long deadline) throws Exception {
+        for (File increment : WaFiles.increments()) {
+            if (System.currentTimeMillis() > deadline) return false;
+            if (System.currentTimeMillis() - increment.lastModified() < SETTLE_MS) continue;
+            int index = WaFiles.incrementIndex(increment);
+            long seconds = increment.lastModified() / 1000L;
+            String key = index + "-" + seconds;
+            if (Store.incrementUploaded(context, id, key)) continue;
+            long size = increment.length();
+            if (size > PART_BYTES) throw new IllegalStateException(increment.getName() + " أكبر من 4 ميغا (" + size + ")");
+            byte[] data = new byte[(int) size];
+            try (java.io.RandomAccessFile input = new java.io.RandomAccessFile(increment, "r")) {
+                input.readFully(data);
+            }
+            if (increment.lastModified() / 1000L != seconds) continue; // واتساب عم يكتبه هلق: الدورة الجاية
+            Api.upload("backup-increment", id + "/increment-" + index + "-" + seconds, data);
+            Store.incrementFinished(context, id, key);
+        }
+        return true;
+    }
+
+    private static boolean uploadFull(Context context, File file, String id, long deadline) throws Exception {
         long size = file.length();
         int parts = (int) ((size + PART_BYTES - 1) / PART_BYTES);
         int start = id.equals(Store.backupInProgress(context)) ? Store.backupPartsDone(context) : 0;
