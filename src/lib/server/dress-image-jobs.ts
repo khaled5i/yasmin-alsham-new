@@ -9,6 +9,10 @@ export const BRIDGE_STATUS_TABLE = 'ai_bridge_status'
 export const BRIDGE_ID = 'main'
 /** الجسر يرسل نبضة كل 30 ثانية؛ نعدّه متصلًا ما دامت آخر نبضة خلال 90 ثانية. */
 export const BRIDGE_ONLINE_MS = 90_000
+/** مهمة أُنشئت والكمبيوتر طافي: تنتظر بالدور حتى يشتغل الجسر (stage يبقى 'queued' حتى يستلمها). */
+export const QUEUED_STAGE = 'queued'
+/** فلتر PostgREST: المهام غير المنتظرة بالدور. */
+export const NOT_QUEUED = `stage.is.null,stage.neq.${QUEUED_STAGE}`
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value)

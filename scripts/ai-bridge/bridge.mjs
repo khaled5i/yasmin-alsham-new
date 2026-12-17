@@ -25,6 +25,7 @@ import { createAssistantChat } from './assistant-chat.mjs'
 import { createAgentsRunner, fileStore, loadAgentsLib } from './agents-runner.mjs'
 import { createFlowEngine } from './flow-image.mjs'
 import { findChrome } from './flow-cdp.mjs'
+import { buildOrderDressBody, fabricKey } from './order-dress-input.mjs'
 
 const BRIDGE_VERSION = '1.0.0'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -33,6 +34,7 @@ const require = createRequire(path.join(ROOT, 'package.json'))
 const sharp = require('sharp')
 const { createClient } = require('@supabase/supabase-js')
 const lib = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'server', 'dress-image.ts')).href)
+const jobsLib = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'server', 'dress-image-jobs.ts')).href)
 
 const POLL_MS = 3000
 const HEARTBEAT_MS = 30_000
@@ -56,6 +58,8 @@ const WATCHED_FILES = [
   path.join(ROOT, 'src', 'lib', 'assistant', 'daily-report.ts'),
   // محرّك Flow، والإعدادات (تغيير AI_BRIDGE_IMAGE_ENGINES يسري دون إعادة تشغيل يدوية).
   path.join(HERE, 'flow-image.mjs'),
+  path.join(HERE, 'order-dress-input.mjs'),
+  path.join(ROOT, 'src', 'lib', 'server', 'dress-image-jobs.ts'),
   path.join(HERE, 'flow-cdp.mjs'),
   path.join(ROOT, '.env.local'),
   path.join(HERE, 'assistant-chat.mjs'),
@@ -1200,6 +1204,7 @@ async function uploadImage(db, file, suffix = '') {
 
 const FINAL_FOLDER = 'ai-dress/final'
 const ATTACH_SWEEP_MS = 10_000
+const QUEUED_STAGE = jobsLib.QUEUED_STAGE
 
 /** روابط صور مهمة منتهية: input_meta.images، وإلا image_url. */
 function jobUrls(job) {
@@ -1419,14 +1424,94 @@ async function processJob(db, job) {
   }
 }
 
+/** مهمة بالدور (انحطت والكمبيوتر طافي) وما انربطت بطلب خلال هالمدة: الموظفة ما حفظت الطلب، فلا ترسم لحدا. */
+const QUEUED_UNLINKED_MS = 2 * 60 * 60_000
+
+/**
+ * المهمة التالية: أولًا المهام اللي موظفة ناطرتها هلق، بعدين مهام الدور (stage = 'queued') الأقدم فالأحدث.
+ * مهمة دور بلا طلب وأقدم من ساعتين تُلغى بدل ما تنرسم.
+ */
+async function nextPendingJobId(db) {
+  const { data: live } = await db.from('ai_dress_jobs').select('id')
+    .eq('status', 'pending').or(`stage.is.null,stage.neq.${QUEUED_STAGE}`).order('created_at').limit(1)
+  if (live?.length) return live[0].id
+  const { data: queued } = await db.from('ai_dress_jobs').select('id, order_id, created_at')
+    .eq('status', 'pending').eq('stage', QUEUED_STAGE).order('created_at').limit(10)
+  for (const job of queued ?? []) {
+    if (job.order_id || Date.now() - Date.parse(job.created_at) < QUEUED_UNLINKED_MS) return job.id
+    await db.from('ai_dress_jobs')
+      .update({ status: 'cancelled', error: 'انتظرت بالدور وما انحفظ طلبها', input: null, finished_at: new Date().toISOString() })
+      .eq('id', job.id).eq('status', 'pending')
+    log('queued job dropped (no order)', job.id)
+  }
+  return null
+}
+
 async function claimNext(db) {
-  const { data: next } = await db.from('ai_dress_jobs').select('id').eq('status', 'pending').order('created_at').limit(1)
-  if (!next?.length) return null
+  const nextId = await nextPendingJobId(db)
+  if (!nextId) return null
   const { data: claimed } = await db.from('ai_dress_jobs')
     .update({ status: 'processing', started_at: new Date().toISOString(), bridge_host: HOST })
-    .eq('id', next[0].id).eq('status', 'pending')
-    .select('id, order_id, input, input_meta, created_at')
-  return claimed?.[0] ?? null
+    .eq('id', nextId).eq('status', 'pending')
+    .select('id, order_id, input, input_meta, created_at, stage')
+  const job = claimed?.[0] ?? null
+  if (job?.stage === QUEUED_STAGE) log('queued job picked up', job.id, `waited ${Math.round((Date.now() - Date.parse(job.created_at)) / 60_000)} min`)
+  return job
+}
+
+const FABRIC_SWEEP_MS = 5 * 60_000
+const FABRIC_SWEEP_DAYS = 3
+const OPEN_ORDER_STATUSES = new Set(['pending', 'in_progress'])
+
+/**
+ * قماش الطلب تغيّر بعد صورته (2215 و2225: الصورة انرسمت وخانة القماش فاضية، وانكتب القماش بعدين من تعديل الطلب،
+ * فطلع الفستان عاجي بدل البرونزي والتفني). كل 5 دقائق: آخر صورة تصميم لطلب مفتوح انرسمت بقماش غير قماشه الحالي ⇒
+ * مهمة «توليد سريع» جديدة من الطلب المحفوظ (regen: تستبدل التصميم النهائي ما لم ترسم أو تعلّق عليه موظفة).
+ * ما بيلمس طلبًا آخر صورة فيه «تعديل بالذكاء الاصطناعي» (الموظفة اشتغلت عليها)، ولا يعيد لنفس القماش مرتين
+ * (fabricRegenFor على المهمة)، وطلب واحد بكل جولة.
+ */
+async function regenChangedFabric(db) {
+  const since = new Date(Date.now() - FABRIC_SWEEP_DAYS * 86_400_000).toISOString()
+  const { data: jobs, error } = await db.from('ai_dress_jobs')
+    .select('id, order_id, status, requested_by, created_at, input_meta')
+    .not('order_id', 'is', null).gte('created_at', since).order('created_at', { ascending: false }).limit(400)
+  if (error) { log('fabric sweep failed', error.message); return }
+  const byOrder = new Map()
+  for (const job of jobs ?? []) {
+    if (!byOrder.has(job.order_id)) byOrder.set(job.order_id, [])
+    byOrder.get(job.order_id).push(job)
+  }
+  const candidates = []
+  for (const [orderId, list] of byOrder) {
+    if (list.some(job => job.status === 'pending' || job.status === 'processing')) continue
+    const latest = list.find(job => job.status === 'done')
+    if (!latest || latest.input_meta?.edit === true || typeof latest.input_meta?.fabric !== 'string') continue
+    candidates.push({ orderId, latest, tried: new Set(list.map(job => job.input_meta?.fabricRegenFor).filter(Boolean)) })
+  }
+  if (!candidates.length) return
+  const { data: orders, error: ordersError } = await db.from('orders')
+    .select('id, order_number, fabric, status, deleted_at').in('id', candidates.map(item => item.orderId))
+  if (ordersError) { log('fabric sweep orders failed', ordersError.message); return }
+  const byId = new Map((orders ?? []).map(order => [order.id, order]))
+  for (const { orderId, latest, tried } of candidates) {
+    const order = byId.get(orderId)
+    if (!order || order.deleted_at || !OPEN_ORDER_STATUSES.has(order.status)) continue
+    const wanted = fabricKey(order.fabric)
+    if (!wanted || wanted === fabricKey(latest.input_meta.fabric) || tried.has(wanted)) continue
+    const { data: full, error: readError } = await db.from('orders')
+      .select('id, order_number, fabric, design_comments, design_summary_notes, images').eq('id', orderId).maybeSingle()
+    if (readError || !full) { log('fabric sweep read order failed', order.order_number, readError?.message ?? 'not found'); return }
+    const body = await buildOrderDressBody(full, { sharp, regen: true })
+    const input = body && lib.parseDressImageInput(body)
+    if (!input) { log('fabric sweep: no usable design', order.order_number); continue }
+    const { data: created, error: insertError } = await db.from('ai_dress_jobs').insert({
+      order_id: orderId, requested_by: latest.requested_by, via: 'bridge', status: 'pending', input,
+      input_meta: { ...jobsLib.buildInputMeta(body, input), fabricRegenFor: wanted, fabricBefore: latest.input_meta.fabric },
+    }).select('id').single()
+    if (insertError) { log('fabric sweep insert failed', order.order_number, insertError.message); return }
+    log('fabric changed after the image; regenerating', order.order_number, `«${latest.input_meta.fabric}» → «${order.fabric}»`, 'job', created.id)
+    return
+  }
 }
 
 // ---------------------------------------------------------------- نسخة واحدة فقط
@@ -1625,6 +1710,7 @@ async function main() {
   let lastCodeCheck = Date.now()
   let lastAttachSweep = 0
   let lastAttachRetry = 0
+  let lastFabricSweep = 0
   let restartPending = false
   // رسائل المساعد تُلتقط كل ثانية (لا تنتظر دورة الرسم كل 3 ثوانٍ): استعلام صغير على فهرس الرسائل المنتظرة.
   setInterval(() => { if (!restartPending) void assistant?.tick() }, 1000)
@@ -1647,6 +1733,10 @@ async function main() {
       if (!restartPending && Date.now() - lastAttachRetry > ATTACH_RETRY_MS) {
         lastAttachRetry = Date.now()
         void retryPendingAttach(db).catch(error => log('attach retry sweep crashed', String(error?.message || error).slice(0, 300)))
+      }
+      if (!restartPending && engines.imageEngine && Date.now() - lastFabricSweep > FABRIC_SWEEP_MS) {
+        lastFabricSweep = Date.now()
+        void regenChangedFabric(db).catch(error => log('fabric sweep crashed', String(error?.message || error).slice(0, 300)))
       }
       if (!restartPending && engines.imageEngine && running.size < concurrency) {
         const job = await claimNext(db)

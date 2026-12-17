@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getStaffServiceClient, requireActiveStaff, requireStaffPermission, staffHasPermission } from '@/lib/server/api-auth'
 import { parseDressEditInput, parseDressImageInput, type DressImageInput } from '@/lib/server/dress-image'
-import { buildEditInputMeta, buildInputMeta, DRESS_JOBS_TABLE, orderIdFrom, readBridgeState } from '@/lib/server/dress-image-jobs'
+import { buildEditInputMeta, buildInputMeta, DRESS_JOBS_TABLE, NOT_QUEUED, orderIdFrom, QUEUED_STAGE, readBridgeState } from '@/lib/server/dress-image-jobs'
 
 export const dynamic = 'force-dynamic'
 
@@ -43,20 +43,28 @@ export async function POST(request: NextRequest) {
   }
 
   const bridge = await readBridgeState(client)
-  if (!bridge.online) {
+  // التوليد التلقائي والإعادة عند الحفظ (queue: true) والكمبيوتر طافي: المهمة تنتظر بالدور (stage = 'queued')
+  // ويرسمها الجسر أول ما يشتغل، وتنضاف للطلب لحالها (قرار المالك 2026-12-17: 7 طلبات ضاعت يوم 16 والكمبيوتر طافي).
+  // التعديل بالذكاء الاصطناعي ما بينحط بالدور: الموظفة بتستنى نتيجته.
+  const wantsQueue = !edit && !!body && typeof body === 'object' && (body as { queue?: unknown }).queue === true
+  if (!bridge.online && !wantsQueue) {
     return NextResponse.json({ error: 'الكمبيوتر غير متصل الآن', bridgeOffline: true }, { status: 409 })
   }
+  const queued = !bridge.online
 
-  // مهمة عالقة (انطفأ الكمبيوتر أثناءها) لا تمنع الحساب من طلب جديد.
+  // مهمة عالقة (انطفأ الكمبيوتر أثناءها) لا تمنع الحساب من طلب جديد. مهام الدور مستثناة: بتستنى الكمبيوتر عن قصد.
   await client.from(DRESS_JOBS_TABLE)
     .update({ status: 'failed', error: 'انتهت المهلة دون رد من الكمبيوتر', input: null, finished_at: new Date().toISOString() })
     .eq('requested_by', auth.staff.userId).in('status', ['pending', 'processing'])
+    .or(NOT_QUEUED)
     .lt('created_at', new Date(Date.now() - STALE_JOB_MS).toISOString())
 
-  // مهمة واحدة في الطابور لكل حساب: الضغط المتكرر لا يستهلك حدود الاشتراك.
+  // مهمة واحدة في الطابور لكل حساب: الضغط المتكرر لا يستهلك حدود الاشتراك. مهام الدور ما بتنعد
+  // (الاستقبال بيضيف كذا طلب والكمبيوتر طافي، وكل طلب إله مهمته).
   const { count } = await client.from(DRESS_JOBS_TABLE).select('id', { count: 'exact', head: true })
     .eq('requested_by', auth.staff.userId).in('status', ['pending', 'processing'])
-  if ((count ?? 0) > 0) {
+    .or(NOT_QUEUED)
+  if (!queued && (count ?? 0) > 0) {
     return NextResponse.json({ error: 'هناك صورة قيد التوليد على الكمبيوتر؛ انتظري انتهاءها' }, { status: 429 })
   }
 
@@ -65,12 +73,13 @@ export async function POST(request: NextRequest) {
     requested_by: auth.staff.userId,
     via: 'bridge',
     status: 'pending',
+    ...(queued && { stage: QUEUED_STAGE }),
     input,
-    input_meta: edit ? buildEditInputMeta(body, edit) : buildInputMeta(body, input as DressImageInput),
+    input_meta: edit ? buildEditInputMeta(body, edit) : { ...buildInputMeta(body, input as DressImageInput), ...(queued && { queued: true }) },
   }).select('id').single()
   if (error || !data) {
     console.error('dress-image-jobs: insert failed', error?.code ?? error?.message)
     return NextResponse.json({ error: 'تعذّر إرسال الطلب إلى الكمبيوتر' }, { status: 502 })
   }
-  return NextResponse.json({ jobId: data.id }, { headers: noStore })
+  return NextResponse.json({ jobId: data.id, queued }, { headers: noStore })
 }

@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import toast from 'react-hot-toast'
-import { AlertTriangle, Check, CheckCircle2, ChevronLeft, ChevronRight, CreditCard, Download, Laptop, Layers, Loader2, PenLine, Sparkles, Trash2, Tv, Wand2, X, Zap } from 'lucide-react'
+import { AlertTriangle, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, CreditCard, Download, Laptop, Layers, Loader2, PenLine, Sparkles, Trash2, Tv, Wand2, X, Zap } from 'lucide-react'
 import UnifiedNotesInput from './UnifiedNotesInput'
 import type { DesignSummaryNote } from './InteractiveImageAnnotation'
 import { getAuthHeader } from '@/lib/client-auth'
@@ -258,6 +258,9 @@ export default function DressImageGenerator({
   const staged = basicInfoStarted !== undefined
   const stagedFabric = staged ? fabricKey(fabric) : ''
   const regenFiredRef = useRef(false)
+  /** مهمة انحطت بالدور والكمبيوتر طافي (التوليد التلقائي أو الإعادة عند الحفظ): الجسر يرسمها أول ما يشتغل. */
+  const queuedJobRef = useRef<string | null>(null)
+  const [queuedNote, setQueuedNote] = useState(false)
   /** مهمة ألغتها إعادة التوليد عند الحفظ لأن مدخلاتها قديمة: إلغاؤها لا يُعرض خطأً. */
   const supersededRef = useRef<string | null>(null)
   const hasEditsRef = useRef(false)
@@ -304,14 +307,15 @@ export default function DressImageGenerator({
 
   const imagePhotos = useMemo(() => photos.filter(photo => photo && !isVideoFile(photo)), [photos])
 
-  // شروط التوليد (قرار المالك 2026-12-08): رسمة فعلًا + ملخص واضح للتصميم + صور تصميم مرفوعة.
+  // شروط التوليد (قرار المالك 2026-12-08): رسمة فعلًا + ملخص واضح للتصميم.
   // التوليد قبلها كان يرسم فستانًا ناقصًا (الملخص أو أغلب الخطوط جاءت بعد التوليد التلقائي).
+  // صور التصميم ما عادت شرطًا (قرار المالك 2026-12-17: 6 طلبات من 13–16 ديسمبر ما أخذت صورة لأنه ما إلها صور):
+  // بلاها القماش بينرسم من الاسم والملخص وبتطلع علامة «القماش تقريبي».
   // التعديل بالذكاء الاصطناعي على صورة مولّدة لا يحتاجها. حد كلمات الملخص سرّي: لا يظهر رقمه.
   const hasSummary = useMemo(() => designSummaryIsClear(summaryNotes), [summaryNotes])
   const requirements = [
     { key: 'drawing', ok: hasDrawing !== false, label: tr('رسم التصميم على الأمام أو الخلف', 'A sketch on the front or back') },
     { key: 'summary', ok: hasSummary, label: tr('ملخص واضح للتصميم', 'A clear design summary') },
-    { key: 'photos', ok: imagePhotos.length > 0, label: tr('صور التصميم (القماش والصور المرجعية)', 'Design photos (fabric and references)') },
   ]
   const designReady = requirements.every(item => item.ok)
   const missingText = requirements.filter(item => !item.ok).map(item => item.label).join(tr('، ', ', '))
@@ -768,11 +772,51 @@ export default function DressImageGenerator({
     }
     const info = await fetchBridgeInfo()
     if (info) setBridge(info)
-    if (!info?.online || !info.allowed) {
-      toast.error(tr('التوليد التلقائي يحتاج الكمبيوتر متصلًا؛ يمكنك الضغط على «توليد سريع» للتوليد المدفوع', 'Auto-generate needs the computer online; tap “Quick generate” for paid generation'))
+    if (info && !info.allowed) return
+    // الكمبيوتر طافي (أو تعذّرت قراءة حالته): المهمة بالدور بدل ما تضيع (كانت تضيع للأبد قبل 2026-12-17).
+    if (!info?.online) {
+      await queueWhileOffline(false)
       return
     }
     await generate('bridge', 'quick')
+  }
+
+  /**
+   * ينشئ مهمة «توليد سريع» بالدور (queue: true): إن كان الكمبيوتر طافيًا تنتظره، وإن اشتغل بهالأثناء تبدأ فورًا.
+   * لا متابعة هنا: الجسر يضيف الصورة والتصميم النهائي للطلب بنفسه، والصفحة تربط المهمة بالطلب الجديد عند حفظه.
+   * مهمة سابقة بالدور من هالنموذج مدخلاتها صارت قديمة فتُلغى. regen: تستبدل التصميم النهائي ما لم تعدّل عليه موظفة.
+   */
+  const queueWhileOffline = async (regen: boolean) => {
+    try {
+      const quick = await buildQuickBody()
+      const body = { ...quick, queue: true, meta: { ...quick.meta, ...(regen && { regen: true }) } }
+      const old = queuedJobRef.current
+      if (old) {
+        queuedJobRef.current = null
+        await fetch(`/api/dress-image-jobs/${old}/`, { method: 'DELETE', headers: await getAuthHeader() }).catch(() => {})
+        onBridgeJobRef.current?.(old, 'failed')
+      }
+      const response = await fetch('/api/dress-image-jobs/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...await getAuthHeader() },
+        body: JSON.stringify(body),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || typeof data.jobId !== 'string') {
+        toast.error(data.error || tr('تعذّر إرسال الصورة إلى الدور', 'Could not queue the image'))
+        return
+      }
+      queuedJobRef.current = data.jobId
+      if (!orderIdRef.current) onBridgeJobRef.current?.(data.jobId, 'started')
+      if (mountedRef.current && data.queued === true) setQueuedNote(true)
+      toast(data.queued === true
+        ? tr('الكمبيوتر غير متصل الآن: صورة الفستان في الدور، وستُرسم وتُضاف إلى الطلب تلقائيًا حين يعمل', 'The computer is offline: the dress image is queued and will be drawn and added to the order when it is back')
+        : tr('صورة الفستان تُولَّد الآن على الكمبيوتر وتُضاف إلى الطلب', 'The dress image is being generated on the computer and added to the order'),
+      { icon: '⏳', duration: 7000 })
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : tr('تعذّر إرسال الصورة إلى الدور', 'Could not queue the image')
+      toast.error(message)
+    }
   }
 
   /**
@@ -787,7 +831,16 @@ export default function DressImageGenerator({
     if (busyRef.current && !running) return
     try {
       const info = await fetchBridgeInfo()
-      if (!info?.online || !info.allowed) return
+      if (info && !info.allowed) return
+      // الكمبيوتر طافي، أو مهمة سابقة من هالنموذج ما زالت بالدور: المهمة الجديدة بالدور وتحل محلها.
+      if (!info?.online || queuedJobRef.current) {
+        if (running) {
+          supersededRef.current = running
+          await fetch(`/api/dress-image-jobs/${running}/`, { method: 'DELETE', headers: await getAuthHeader() }).catch(() => {})
+        }
+        await queueWhileOffline(true)
+        return
+      }
       const quick = await buildQuickBody()
       const body = { ...quick, meta: { ...quick.meta, regen: true } }
       if (running) {
@@ -1636,14 +1689,22 @@ export default function DressImageGenerator({
           'Sends the sketches, summary and all design photos at once; the AI decides which is the fabric and which are references.')}
       </p>
 
+      {queuedNote && generated.length === 0 && (
+        <p className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status">
+          <Clock className="mt-0.5 h-4 w-4 shrink-0" />
+          {tr('صورة الفستان في الدور: الكمبيوتر غير متصل الآن، وستُرسم وتُضاف إلى الطلب تلقائيًا حين يعمل.',
+            'The dress image is queued: the computer is offline, and it will be drawn and added to the order when it is back.')}
+        </p>
+      )}
+
       {bridge?.allowed && !disabled && (
         <div className="mt-3 rounded-xl border border-pink-100 bg-pink-50/60 px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             <span className="flex flex-col">
               <span className="text-sm font-bold text-gray-800">{tr('توليد تلقائي حين يكتمل التصميم', 'Auto-generate once the design is complete')}</span>
               <span className="text-xs text-gray-500">{staged
-                ? tr('حين تجهز الرسمة والملخص والصور وتبدئي بالمعلومات الأساسية وتكتبي القماش: توليد سريع عبر كمبيوتري (بلا تكلفة). أي تعديل بعده يرجع يولّد عند حفظ الطلب', 'Once the sketch, summary and photos are ready and you start the basic information and type the fabric: quick generation on my computer (no cost). Any change after it regenerates when the order is saved')
-                : tr('حين تجهز الرسمة والملخص والصور: توليد سريع عبر كمبيوتري (بلا تكلفة) بعد ١٠ ثوانٍ من آخر تعديل، أو فورًا عند حفظ الطلب', 'When the sketch, summary and photos are ready: quick generation on my computer (no cost) 10 s after the last change, or right away when the order is saved')}</span>
+                ? tr('حين تجهز الرسمة والملخص وتبدئي بالمعلومات الأساسية وتكتبي القماش: توليد سريع عبر كمبيوتري (بلا تكلفة). أي تعديل بعده يرجع يولّد عند حفظ الطلب. إن كان الكمبيوتر غير متصل تنتظر الصورة في الدور', 'Once the sketch and summary are ready and you start the basic information and type the fabric: quick generation on my computer (no cost). Any change after it regenerates when the order is saved. If the computer is offline, the image waits in the queue')
+                : tr('حين تجهز الرسمة والملخص: توليد سريع عبر كمبيوتري (بلا تكلفة) بعد ١٠ ثوانٍ من آخر تعديل، أو فورًا عند حفظ الطلب. إن كان الكمبيوتر غير متصل تنتظر الصورة في الدور', 'When the sketch and summary are ready: quick generation on my computer (no cost) 10 s after the last change, or right away when the order is saved. If the computer is offline, the image waits in the queue')}</span>
             </span>
             <span className="shrink-0 rounded-full bg-pink-600 px-3 py-1 text-xs font-bold text-white">
               {tr('مفعّل دائمًا', 'Always on')}
