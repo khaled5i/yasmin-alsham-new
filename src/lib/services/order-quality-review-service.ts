@@ -63,7 +63,8 @@ function normalizeReview(data: unknown): OrderQualityReview {
     previous_alterations_applied: review.previous_alterations_applied ?? null,
     reviewed_alterations: Array.isArray(review.reviewed_alterations) ? review.reviewed_alterations : [],
     // أعمدة الاختبار القصير (هجرة quality_quick_test): غائبة عن السجلات والقواعد الأقدم.
-    test_version: review.test_version === 2 ? 2 : 1,
+    // 3 = الاختبار الذكي (كان ينقرأ 1 بالغلط فيطلع ملخصه كالاختبار القديم).
+    test_version: review.test_version === 2 || review.test_version === 3 ? review.test_version : 1,
     measured_values: Array.isArray(review.measured_values) ? review.measured_values : null,
     checklist_results: Array.isArray(review.checklist_results) ? review.checklist_results : null,
     fail_reasons: Array.isArray(review.fail_reasons) ? review.fail_reasons : [],
@@ -79,6 +80,31 @@ function getErrorMessage(error: unknown, fallback: string) {
     return String((error as { message?: unknown }).message || fallback)
   }
   return fallback
+}
+
+/**
+ * اختبار تجريبي للمدير الأكبر: نفس صف الاختبار، والخادم يحسب النتيجة بنفس القاعدة ثم يرجّع كل شي
+ * (لا محاولة ولا حالة طلب ولا جلسة). التسجيل الصوتي ما بينبعت أصلاً.
+ */
+/** التسجيل الصوتي ما بينبعت بالتجربة: نصّه المكتوب بيدخل مع الملاحظات (القاعدة بتطلب تفسير للفشل). */
+function trialDiscrepancy(text: string | undefined, notes: SubmitQuickQualityReviewInput['voiceNotes']): string | null {
+  const parts = [text?.trim(), ...(notes || []).map(note => note.transcription?.trim())].filter(Boolean)
+  return parts.length ? parts.join('\n') : null
+}
+
+async function runTrialReview(
+  row: Record<string, unknown>
+): Promise<{ data: OrderQualityReview | null; error: string | null }> {
+  if (!isSupabaseConfigured()) return { data: null, error: 'Supabase is not configured.' }
+  try {
+    await ensureValidSession()
+    const { data, error } = await supabase.rpc('quality_trial_review', { p_row: row })
+    if (error) throw error
+    if (!data || typeof data !== 'object') throw new Error('quality_trial_failed')
+    return { data: { ...normalizeReview({ ...(data as object), voice_notes: [] }), trial: true }, error: null }
+  } catch (error: unknown) {
+    return { data: null, error: getErrorMessage(error, 'تعذّر حساب الاختبار التجريبي') }
+  }
 }
 
 /** ملخص محاولة مراجعة بلا تفاصيل (بلا مقاسات ولا تسجيلات صوتية). */
@@ -190,6 +216,19 @@ export const orderQualityReviewService = {
       return { data: null, error: 'Supabase is not configured.' }
     }
 
+    if (input.trial) {
+      return runTrialReview({
+        order_id: input.orderId,
+        stage: input.stage,
+        test_version: 1,
+        measurement_checks: input.measurementChecks,
+        design_matches: input.designMatches,
+        previous_alterations_applied: input.previousAlterationsApplied ?? null,
+        reviewed_alterations: input.reviewedAlterations || [],
+        discrepancy_text: trialDiscrepancy(input.discrepancyText, input.voiceNotes),
+      })
+    }
+
     try {
       await ensureValidSession()
       const { data, error } = await supabase
@@ -227,6 +266,21 @@ export const orderQualityReviewService = {
   ): Promise<{ data: OrderQualityReview | null; error: string | null }> {
     if (!isSupabaseConfigured()) {
       return { data: null, error: 'Supabase is not configured.' }
+    }
+
+    if (input.trial) {
+      return runTrialReview({
+        order_id: input.orderId,
+        stage: input.stage,
+        test_version: input.testPlanId ? 3 : 2,
+        test_plan_id: input.testPlanId ?? null,
+        measurement_checks: [],
+        design_matches: input.checklistResults.every(item => item.ok),
+        measured_values: input.measuredValues,
+        checklist_results: input.checklistResults,
+        reviewed_alterations: input.reviewedAlterations,
+        discrepancy_text: trialDiscrepancy(input.discrepancyText, input.voiceNotes),
+      })
     }
 
     try {

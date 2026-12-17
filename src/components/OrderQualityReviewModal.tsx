@@ -27,6 +27,7 @@ import {
   Wrench,
   X,
   XCircle,
+  FlaskConical,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import DesignSummaryRecorder from '@/components/DesignSummaryRecorder'
@@ -478,6 +479,10 @@ const REVIEW_ERROR_MESSAGES: Record<string, { ar: string; en: string }> = {
     ar: 'اكتب سبب كل «تجاوز» وكل «ما بينطبق» (3 أحرف على الأقل).',
     en: 'Write the reason for every override and every «does not apply» (at least 3 letters).',
   },
+  quality_trial_not_allowed: {
+    ar: 'الاختبار التجريبي للمدير الأكبر بس.',
+    en: 'Trial tests are for the top manager only.',
+  },
   too_many_not_applicable: {
     ar: 'نص النقاط على الأقل لازم تنقاس فعلاً.',
     en: 'At least half of the points must actually be measured.',
@@ -590,6 +595,14 @@ export default function OrderQualityReviewModal({
   const smartRequestedRef = useRef<string | null>(null)
   const loadRequestRef = useRef(0)
   const trackerRef = useRef<QualityTestSessionTracker | null>(null)
+  // «اختبار تجريبي» (17 ديسمبر 2026): المدير الأكبر بيفتح الاختبار تجريبي تلقائياً. نفس الأسئلة والخادم
+  // بيحسب النتيجة بنفس القاعدة (quality_trial_review)، بس ما بينحفظ شي: لا محاولة ولا حالة الطلب
+  // ولا جلسة قياس ولا «محاولة قبل تعليم الخياط». بيقدر يحوّله لحقيقي بتأكيد.
+  const isOwnerAdmin = currentUser?.role === 'admin'
+  const ownerAdminRef = useRef(isOwnerAdmin)
+  ownerAdminRef.current = isOwnerAdmin
+  const [trialMode, setTrialMode] = useState(false)
+  const [trialResult, setTrialResult] = useState<OrderQualityReview | null>(null)
 
   const measurementRows = useMemo(() => getMeasurementRows(measurementsData), [measurementsData])
   const designImages = useMemo(() => resolveDesignImages(measurementsData), [measurementsData])
@@ -679,25 +692,29 @@ export default function OrderQualityReviewModal({
     setAlterationDone({})
     setLookAnswers({})
     setSmartMode('auto')
+    setTrialResult(null)
     setStep('measurements')
     setScreen('test')
   }, [])
 
   const orderIdForCheck = order?.id ?? null
   const resetTest = useCallback(() => {
-    if (orderIdForCheck && stage && isBlockedUntilTailorMarks(precheck)) {
+    if (orderIdForCheck && stage && !trialMode && isBlockedUntilTailorMarks(precheck)) {
       // محاولة اختبار قبل تعليم الخياط: تُسجَّل وتظهر رسالة المنع بدل الاختبار.
       void orderQualityReviewService.precheck(orderIdForCheck, stage, true)
       setScreen('blocked')
       return
     }
     startTestWithRows(measurementRows)
-  }, [measurementRows, orderIdForCheck, precheck, stage, startTestWithRows])
+  }, [measurementRows, orderIdForCheck, precheck, stage, startTestWithRows, trialMode])
 
   useEffect(() => {
     if (!isOpen || !order || !stage) return
 
     const requestId = ++loadRequestRef.current
+    const trial = ownerAdminRef.current
+    setTrialMode(trial)
+    setTrialResult(null)
     setScreen('loading')
     setLoadError(null)
     setLatestReview(null)
@@ -753,11 +770,11 @@ export default function OrderQualityReviewModal({
       }
       if (reviewResult.data) {
         setScreen(
-          !independentCheck && canTest && stage === 'final_dress' && reviewResult.data.status === 'passed' && order.admin_confirmed !== true
+          !trial && !independentCheck && canTest && stage === 'final_dress' && reviewResult.data.status === 'passed' && order.admin_confirmed !== true
             ? 'success'
             : 'summary'
         )
-      } else if (isBlockedUntilTailorMarks(precheckResult.data)) {
+      } else if (!trial && isBlockedUntilTailorMarks(precheckResult.data)) {
         // اختبار بروفا ثانية قبل أن يعلّمها الخياط جاهزة: تُسجَّل المحاولة وتظهر رسالة المنع.
         void orderQualityReviewService.precheck(order.id, stage, true)
         setScreen('blocked')
@@ -857,7 +874,7 @@ export default function OrderQualityReviewModal({
   // قياس الاختبار: جلسة لكل بدء اختبار (من فتحه، كم أخذ، حُفظ أم تُرك). الحفظ يُقفلها في القاعدة؛
   // الإغلاق بلا حفظ أو إعادة فتح النافذة يسجّلها «متروكة». لا أثر له على الاختبار نفسه.
   const trackedOrderId = order?.id ?? null
-  const testActive = isOpen && screen === 'test' && canTest && Boolean(trackedOrderId) && Boolean(stage)
+  const testActive = isOpen && screen === 'test' && canTest && !trialMode && Boolean(trackedOrderId) && Boolean(stage)
 
   // «النظام تحدّث»: صفحة مفتوحة من قبل آخر نشر ⇒ تحديث قبل البدء (وإلا يطلع اختبار النسخة القديمة).
   // بعد ما يكتب أول رقم ما منقطع عليه: رسالة بس، ويحدّث بعد الحفظ.
@@ -1013,6 +1030,13 @@ export default function OrderQualityReviewModal({
   }
 
   const finishSavedReview = async (saved: OrderQualityReview) => {
+    if (saved.trial) {
+      // تجريبي: النتيجة للعرض بس. ما في تحديث للطلبات ولا واتساب.
+      setTrialResult(saved)
+      setIsSaving(false)
+      setScreen('summary')
+      return
+    }
     trackerRef.current?.markSaved()
     setLatestReview(saved)
     try {
@@ -1087,6 +1111,7 @@ export default function OrderQualityReviewModal({
       discrepancyText: finalDiscrepancyText,
       voiceNotes,
       independent: independentCheck,
+      trial: trialMode,
     })
 
     if (result.error || !result.data) {
@@ -1128,6 +1153,7 @@ export default function OrderQualityReviewModal({
       discrepancyText,
       voiceNotes,
       independent: independentCheck,
+      trial: trialMode,
     })
 
     if (result.error || !result.data) {
@@ -1225,6 +1251,16 @@ export default function OrderQualityReviewModal({
     window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer')
   }
 
+  const summaryReview = trialResult ?? latestReview
+  // التحويل لاختبار حقيقي: بس قبل ما يحسب نتيجة تجريبية، وبتأكيد.
+  const switchToRealTest = () => {
+    if (!window.confirm(tr(
+      'الاختبار الحقيقي بينحفظ على الطلب: إذا نجح بتنقفل المرحلة، وإذا فشل بيرجع للخياط وبتنفتح حالة. متأكد؟',
+      'A real test is saved on the order: a pass locks the stage, a fail sends it back to the tailor and opens a case. Are you sure?'
+    ))) return
+    setTrialMode(false)
+  }
+
   const isProofStage = stage === 'first_proof' || stage === 'second_proof'
   const directionIcon = isArabic ? ArrowLeft : ArrowRight
   const PreviousIcon = isArabic ? ArrowRight : ArrowLeft
@@ -1283,6 +1319,29 @@ export default function OrderQualityReviewModal({
           </header>
 
           <div className="min-h-0 flex-1 overflow-y-auto">
+            {isOwnerAdmin && canTest && screen !== 'loading' && (trialMode || screen === 'test') ? (
+              <div className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 text-sm font-bold sm:px-7 ${
+                trialMode ? 'border-violet-200 bg-violet-50 text-violet-900' : 'border-red-200 bg-red-50 text-red-900'
+              }`}>
+                <span className="flex items-center gap-2">
+                  <FlaskConical className="h-4 w-4 flex-none" />
+                  {trialMode
+                    ? tr('اختبار تجريبي: بتشوف كل شي متل المختبِر والنتيجة بتنحسب، بس ما بينحفظ شي على الطلب.', 'Trial test: you see everything the tester sees and the result is computed, but nothing is saved on the order.')
+                    : tr('اختبار حقيقي: الحفظ بيأثّر على الطلب.', 'Real test: saving affects the order.')}
+                </span>
+                {screen === 'test' ? (
+                  trialMode ? (
+                    <button type="button" onClick={switchToRealTest} className="rounded-lg border border-violet-300 bg-white px-3 py-1 text-xs font-black text-violet-800 transition hover:bg-violet-100">
+                      {tr('بدّي اختبار حقيقي', 'Make it a real test')}
+                    </button>
+                  ) : (
+                    <button type="button" onClick={() => setTrialMode(true)} className="rounded-lg border border-red-300 bg-white px-3 py-1 text-xs font-black text-red-800 transition hover:bg-red-100">
+                      {tr('رجّعه تجريبي', 'Back to trial')}
+                    </button>
+                  )
+                ) : null}
+              </div>
+            ) : null}
             {screen === 'loading' ? (
               <div className="flex min-h-[420px] flex-col items-center justify-center gap-4 px-6 py-16 text-slate-600">
                 {!loadError ? <Loader2 className="h-10 w-10 animate-spin text-[#7f263b]" /> : <AlertTriangle className="h-10 w-10 text-red-600" />}
@@ -2216,30 +2275,34 @@ export default function OrderQualityReviewModal({
               </div>
             ) : null}
 
-            {screen === 'summary' && latestReview ? (
+            {screen === 'summary' && summaryReview ? (
               <div className="px-4 py-6 sm:px-7 sm:py-8">
-                <div className={`mb-6 rounded-3xl border p-5 ${latestReview.status === 'passed' ? 'border-emerald-200 bg-emerald-50' : 'border-red-200 bg-red-50'}`}>
+                <div className={`mb-6 rounded-3xl border p-5 ${summaryReview.status === 'passed' ? 'border-emerald-200 bg-emerald-50' : 'border-red-200 bg-red-50'}`}>
                   <div className="flex items-start gap-3">
-                    {latestReview.status === 'passed'
+                    {summaryReview.status === 'passed'
                       ? <CheckCircle2 className="h-9 w-9 flex-none text-emerald-700" />
                       : <XCircle className="h-9 w-9 flex-none text-red-700" />}
                     <div>
-                      <h3 className={`text-xl font-black ${latestReview.status === 'passed' ? 'text-emerald-900' : 'text-red-900'}`}>
-                        {latestReview.status === 'passed' ? copy.passed : copy.failed}
+                      <h3 className={`text-xl font-black ${summaryReview.status === 'passed' ? 'text-emerald-900' : 'text-red-900'}`}>
+                        {summaryReview.status === 'passed' ? copy.passed : copy.failed}
                       </h3>
-                      <p className={`mt-1 text-sm leading-6 ${latestReview.status === 'passed' ? 'text-emerald-800' : 'text-red-800'}`}>
-                        {latestReview.independent
-                          ? (latestReview.status === 'passed'
+                      <p className={`mt-1 text-sm leading-6 ${summaryReview.status === 'passed' ? 'text-emerald-800' : 'text-red-800'}`}>
+                        {summaryReview.trial
+                          ? (summaryReview.status === 'passed'
+                            ? tr('لو كان حقيقي: كان نجح وانقفلت المرحلة. بس هيك تجربة وما انحفظ شي.', 'If real: it would pass and lock the stage. This was a trial; nothing was saved.')
+                            : tr('لو كان حقيقي: كان رجع الفستان للخياط وانفتحت حالة. بس هيك تجربة وما انحفظ شي.', 'If real: the dress would go back to the tailor and a case would open. This was a trial; nothing was saved.'))
+                          : summaryReview.independent
+                          ? (summaryReview.status === 'passed'
                             ? tr('الفحص الثاني مطابق. حالة الطلب ما تغيّرت.', 'The second check matches. The order status did not change.')
                             : tr(
                               'الفحص الثاني وجد خطأ بمرحلة كانت ناجحة. الخطأ محفوظ ويظهر للإدارة: بلّغ الخياط ليصلّحه، ثم أعد الفحص.',
                               'The second check found a fault in a stage that had passed. It is saved and shown to management: tell the tailor to fix it, then check again.'
                             ))
-                          : latestReview.test_version >= 2
-                          ? (latestReview.status === 'passed'
+                          : summaryReview.test_version >= 2
+                          ? (summaryReview.status === 'passed'
                             ? tr('الأرقام والبنود مطابقة. تم تحديث مرحلة الجاهزية.', 'The numbers and items match. The readiness stage was updated.')
                             : tr('يوجد رقم أو بند غير مطابق. الفستان يرجع للخياط، ثم يُعاد الاختبار بعد التصحيح.', 'A number or item does not match. The dress goes back to the tailor, then the test is repeated after the fix.'))
-                          : latestReview.status === 'passed' ? copy.passedHelp : copy.failedHelp}
+                          : summaryReview.status === 'passed' ? copy.passedHelp : copy.failedHelp}
                       </p>
                     </div>
                   </div>
@@ -2249,11 +2312,11 @@ export default function OrderQualityReviewModal({
                   <section className="rounded-2xl border border-stone-200 bg-white p-5">
                     <div className="mb-4 flex items-center justify-between gap-3">
                       <h4 className="font-black text-slate-900">{copy.measurementResults}</h4>
-                      <span className="rounded-full bg-stone-100 px-3 py-1 text-xs font-bold text-stone-600">{copy.attempt} {latestReview.attempt_number}</span>
+                      <span className="rounded-full bg-stone-100 px-3 py-1 text-xs font-bold text-stone-600">{copy.attempt} {summaryReview.attempt_number}</span>
                     </div>
                     <div className="grid gap-2 sm:grid-cols-2">
-                      {latestReview.measured_values?.length ? latestReview.measured_values.map(value => {
-                        const labels = latestReview.measurement_checks.find(check => check.key === value.key)
+                      {summaryReview.measured_values?.length ? summaryReview.measured_values.map(value => {
+                        const labels = summaryReview.measurement_checks.find(check => check.key === value.key)
                         const accepted = value.within || value.intended || value.override === true
                         const labelAr = labels?.label_ar || value.label_ar || value.key
                         const labelEn = labels?.label_en || value.label_en || labelAr
@@ -2281,7 +2344,7 @@ export default function OrderQualityReviewModal({
                             {accepted ? <Check className={`h-5 w-5 flex-none ${value.override ? 'text-sky-700' : 'text-emerald-700'}`} /> : <X className="h-5 w-5 flex-none text-red-700" />}
                           </div>
                         )
-                      }) : latestReview.measurement_checks.map(check => (
+                      }) : summaryReview.measurement_checks.map(check => (
                         <div key={check.key} className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${check.matched ? 'border-emerald-100 bg-emerald-50/60' : 'border-red-100 bg-red-50/70'}`}>
                           <div className="min-w-0">
                             <p className="truncate text-sm font-bold text-slate-800">{isArabic ? check.label_ar : check.label_en}</p>
@@ -2294,11 +2357,11 @@ export default function OrderQualityReviewModal({
                   </section>
 
                   <section className="space-y-4 rounded-2xl border border-stone-200 bg-white p-5">
-                    {latestReview.checklist_results?.length ? (
+                    {summaryReview.checklist_results?.length ? (
                       <div>
                         <p className="text-xs font-bold text-stone-500">{tr('نظرة على الفستان', 'Look at the dress')}</p>
                         <ul className="mt-2 space-y-1.5">
-                          {latestReview.checklist_results.map(item => (
+                          {summaryReview.checklist_results.map(item => (
                             <li key={item.key} className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs font-bold leading-5 ${item.ok ? 'border-emerald-100 bg-emerald-50/60 text-emerald-900' : 'border-red-100 bg-red-50/70 text-red-900'}`}>
                               {item.ok ? <CheckCircle2 className="mt-0.5 h-4 w-4 flex-none" /> : <XCircle className="mt-0.5 h-4 w-4 flex-none" />}
                               <span>{tr(item.label_ar || item.key, item.label_en || item.key)}</span>
@@ -2309,21 +2372,21 @@ export default function OrderQualityReviewModal({
                     ) : (
                     <div>
                       <p className="text-xs font-bold text-stone-500">{copy.designResult}</p>
-                      <p className={`mt-1 flex items-center gap-2 font-black ${latestReview.design_matches ? 'text-emerald-700' : 'text-red-700'}`}>
-                        {latestReview.design_matches ? <CheckCircle2 className="h-5 w-5" /> : <XCircle className="h-5 w-5" />}
-                        {latestReview.design_matches ? copy.yes : copy.no}
+                      <p className={`mt-1 flex items-center gap-2 font-black ${summaryReview.design_matches ? 'text-emerald-700' : 'text-red-700'}`}>
+                        {summaryReview.design_matches ? <CheckCircle2 className="h-5 w-5" /> : <XCircle className="h-5 w-5" />}
+                        {summaryReview.design_matches ? copy.yes : copy.no}
                       </p>
                     </div>
                     )}
-                    {latestReview.reviewed_alterations.length > 0 ? (
+                    {summaryReview.reviewed_alterations.length > 0 ? (
                       <div>
                         <p className="text-xs font-bold text-stone-500">{copy.alterationsResult}</p>
-                        <p className={`mt-1 flex items-center gap-2 font-black ${latestReview.previous_alterations_applied ? 'text-emerald-700' : 'text-red-700'}`}>
-                          {latestReview.previous_alterations_applied ? <CheckCircle2 className="h-5 w-5" /> : <XCircle className="h-5 w-5" />}
-                          {latestReview.previous_alterations_applied ? copy.alterationsApplied : copy.alterationsNotApplied}
+                        <p className={`mt-1 flex items-center gap-2 font-black ${summaryReview.previous_alterations_applied ? 'text-emerald-700' : 'text-red-700'}`}>
+                          {summaryReview.previous_alterations_applied ? <CheckCircle2 className="h-5 w-5" /> : <XCircle className="h-5 w-5" />}
+                          {summaryReview.previous_alterations_applied ? copy.alterationsApplied : copy.alterationsNotApplied}
                         </p>
                         <ul className="mt-2 space-y-1.5">
-                          {latestReview.reviewed_alterations.map(reviewedAlteration => (
+                          {summaryReview.reviewed_alterations.map(reviewedAlteration => (
                             <li key={reviewedAlteration.id} className="rounded-xl border border-amber-100 bg-amber-50/70 px-3 py-2">
                               <p className="flex items-center justify-between gap-2 text-[10px] font-bold text-amber-700">
                                 <span>{reviewedAlteration.alteration_number}</span>
@@ -2344,9 +2407,9 @@ export default function OrderQualityReviewModal({
                     ) : null}
                     <div>
                       <p className="text-xs font-bold text-stone-500">{copy.discrepancy}</p>
-                      <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-slate-700">{latestReview.discrepancy_text || copy.noDiscrepancy}</p>
+                      <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-slate-700">{summaryReview.discrepancy_text || copy.noDiscrepancy}</p>
                     </div>
-                    {latestReview.voice_notes.map(note => (
+                    {summaryReview.voice_notes.map(note => (
                       <div key={note.id} className="rounded-xl border border-teal-100 bg-teal-50 p-3">
                         <audio controls src={note.data} className="h-9 w-full" aria-label={copy.voiceNote} />
                         {note.transcription ? <p className="mt-2 text-xs leading-5 text-teal-900">{note.transcription}</p> : null}
@@ -2355,21 +2418,25 @@ export default function OrderQualityReviewModal({
                     <div>
                       <p className="text-xs font-bold text-stone-500">{copy.reviewedAt}</p>
                       <p className="mt-1 text-sm font-semibold text-slate-700">
-                        {new Date(latestReview.created_at).toLocaleString(isArabic ? 'ar-SA-u-nu-latn' : 'en-GB')}
+                        {new Date(summaryReview.created_at).toLocaleString(isArabic ? 'ar-SA-u-nu-latn' : 'en-GB')}
                       </p>
                     </div>
                     <div>
                       <p className="text-xs font-bold text-stone-500">{copy.reviewedBy}</p>
                       <p className="mt-1 text-sm font-semibold text-slate-700">
-                        {latestReview.reviewer?.full_name
-                          || (latestReview.reviewed_by === currentUser?.id ? currentUser.full_name : latestReview.reviewed_by)}
+                        {summaryReview.reviewer?.full_name
+                          || (summaryReview.reviewed_by === currentUser?.id ? currentUser.full_name : summaryReview.reviewed_by)}
                       </p>
                     </div>
                   </section>
                 </div>
 
                 <div className="mt-6 flex justify-end gap-3">
-                  {canTest && (latestReview.status === 'failed' || hasAlterationNewerThanReview) ? (
+                  {trialMode && canTest ? (
+                    <button type="button" onClick={() => startTestWithRows(measurementRows)} className="flex items-center gap-2 rounded-xl bg-violet-700 px-5 py-3 text-sm font-bold text-white transition hover:bg-violet-800">
+                      <RotateCcw className="h-4 w-4" /> {summaryReview.trial ? tr('جرّب مرة تانية', 'Try again') : tr('جرّب الاختبار (تجريبي)', 'Try the test (trial)')}
+                    </button>
+                  ) : canTest && (summaryReview.status === 'failed' || hasAlterationNewerThanReview) ? (
                     <button type="button" onClick={resetTest} className="flex items-center gap-2 rounded-xl bg-red-700 px-5 py-3 text-sm font-bold text-white transition hover:bg-red-800">
                       <RotateCcw className="h-4 w-4" /> {copy.retest}
                     </button>
@@ -2388,7 +2455,7 @@ export default function OrderQualityReviewModal({
                 </motion.div>
                 <h3 className="mt-7 text-3xl font-black text-slate-900">{copy.passed}</h3>
                 <p className="mt-3 max-w-xl text-sm leading-7 text-slate-600">
-                  {latestReview.test_version === 2
+                  {latestReview.test_version >= 2
                     ? tr('الأرقام والبنود مطابقة. تم تحديث مرحلة الجاهزية.', 'The numbers and items match. The readiness stage was updated.')
                     : copy.passedHelp}
                 </p>

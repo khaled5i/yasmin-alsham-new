@@ -134,6 +134,8 @@ export interface OrderQualityReview {
    * يُحفظ لوحده ولا يغيّر حالة الطلب ولا قفل المرحلة.
    */
   independent: boolean
+  /** نتيجة اختبار تجريبي (ما انحفظت). */
+  trial?: boolean
 }
 
 /** جواب الفحص قبل بدء الاختبار (quality_test_precheck). */
@@ -160,6 +162,8 @@ export interface SubmitOrderQualityReviewInput {
   voiceNotes?: OrderQualityReviewVoiceNote[]
   /** فحص ثانٍ مستقل (لوحة الاختبارات). */
   independent?: boolean
+  /** اختبار تجريبي للمدير الأكبر: الخادم يحسب النتيجة ويرجّع كل شي (quality_trial_review). */
+  trial?: boolean
 }
 
 /** ما يرسله المتصفح في الاختبار القصير: الأرقام والأجوبة فقط؛ النتيجة يحسبها الخادم. */
@@ -183,4 +187,6 @@ export interface SubmitQuickQualityReviewInput {
   voiceNotes?: OrderQualityReviewVoiceNote[]
   /** فحص ثانٍ مستقل (لوحة الاختبارات). */
   independent?: boolean
+  /** اختبار تجريبي للمدير الأكبر: ما بينحفظ شي. */
+  trial?: boolean
 }
