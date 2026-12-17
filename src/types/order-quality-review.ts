@@ -29,11 +29,17 @@ export interface OrderQualityMeasuredValue {
   key: string
   /** null في الاختبار الذكي حين يكون المتوقع مدى (تعديل بلا رقم). */
   expected: number | null
-  measured: number
+  /** null حين تكون النقطة «ما بينطبق». */
+  measured: number | null
   diff: number | null
   within: boolean
   /** خارج الهامش لكنه «مقصود» (طلب الزبونة أو تعديل) فلا يُسقط الاختبار. */
   intended: boolean
+  /** خارج الهامش والمختبِر «تجاوزه» على مسؤوليته بسبب مكتوب (reason). */
+  override?: boolean
+  /** النقطة ما إلها معنى بهالفستان، ما انقاست؛ السبب في reason. */
+  not_applicable?: boolean
+  reason?: string | null
   /** الاختبار الذكي (النسخة 3) */
   kind?: 'exact' | 'range'
   min?: number | null
@@ -92,6 +98,8 @@ export interface OrderQualityReviewSignals {
   all_exact?: boolean
   out_of_tolerance?: number
   intended?: number
+  override?: number
+  not_applicable?: number
   tolerance?: number
   smart?: boolean
 }
@@ -158,7 +166,15 @@ export interface SubmitOrderQualityReviewInput {
 export interface SubmitQuickQualityReviewInput {
   orderId: string
   stage: OrderQualityReviewStage
-  measuredValues: Array<{ key: string; measured: number; intended: boolean }>
+  /** measured = null مع not_applicable. override/not_applicable يلزمهم reason (3 أحرف على الأقل). */
+  measuredValues: Array<{
+    key: string
+    measured: number | null
+    intended: boolean
+    override?: boolean
+    not_applicable?: boolean
+    reason?: string
+  }>
   /** الاختبار الذكي: رقم ورقة الاختبار (النسخة 3). بدونه النسخة 2. */
   testPlanId?: string
   checklistResults: OrderQualityChecklistResult[]

@@ -474,6 +474,14 @@ const REVIEW_ERROR_MESSAGES: Record<string, { ar: string; en: string }> = {
     ar: 'حدّد لكل تعديل: تم أو لم يتم.',
     en: 'Mark every alteration as done or not done.',
   },
+  quality_reason_required: {
+    ar: 'اكتب سبب كل «تجاوز» وكل «ما بينطبق» (3 أحرف على الأقل).',
+    en: 'Write the reason for every override and every «does not apply» (at least 3 letters).',
+  },
+  too_many_not_applicable: {
+    ar: 'نص النقاط على الأقل لازم تنقاس فعلاً.',
+    en: 'At least half of the points must actually be measured.',
+  },
 }
 
 type TranslateFn = (ar: string, en: string) => string
@@ -569,6 +577,10 @@ export default function OrderQualityReviewModal({
   const [measuredInputs, setMeasuredInputs] = useState<Record<string, string>>({})
   const [numbersRevealed, setNumbersRevealed] = useState(false)
   const [intendedAnswers, setIntendedAnswers] = useState<Record<string, boolean | null>>({})
+  // «تجاوز» (رقم مختلف يمرّقه المختبِر على مسؤوليته) و«ما بينطبق» (نقطة ما إلها معنى بهالفستان):
+  // وجود المفتاح = الخيار مختار، والقيمة = السبب المكتوب (إجباري، 3 أحرف على الأقل).
+  const [overrideReasons, setOverrideReasons] = useState<Record<string, string>>({})
+  const [naReasons, setNaReasons] = useState<Record<string, string>>({})
   const [alterationDone, setAlterationDone] = useState<Record<string, boolean | null>>({})
   const [lookAnswers, setLookAnswers] = useState<Record<string, boolean | null>>({})
   // «الاختبار الذكي»: ورقة اختبار لهالفستان يكتبها الذكاء الاصطناعي (quality_test_plans).
@@ -662,6 +674,8 @@ export default function OrderQualityReviewModal({
     setMeasuredInputs({})
     setNumbersRevealed(false)
     setIntendedAnswers({})
+    setOverrideReasons({})
+    setNaReasons({})
     setAlterationDone({})
     setLookAnswers({})
     setSmartMode('auto')
@@ -875,18 +889,31 @@ export default function OrderQualityReviewModal({
 
   // ----- الاختبار القصير: المقارنة هنا للعرض فقط؛ الخادم يعيد حسابها من مقاس الطلب -----
   const quickView = quickRows.map(row => {
-    const measured = parseMeasuredInput(measuredInputs[row.key])
+    const na = Object.prototype.hasOwnProperty.call(naReasons, row.key)
+    const measured = na ? null : parseMeasuredInput(measuredInputs[row.key])
     return {
       ...row,
+      na,
       measured,
-      within: measured !== null && (row.item
+      within: !na && measured !== null && (row.item
         ? isWithinSmartExpect(measured, row.item.expect, tolerance)
         : row.expected !== null && isWithinTolerance(measured, row.expected, tolerance)),
     }
   })
-  const allNumbersTyped = quickView.length > 0 && quickView.every(row => row.measured !== null)
-  const quickOutRows = numbersRevealed ? quickView.filter(row => !row.within) : []
-  const numbersStepDone = numbersRevealed && quickOutRows.every(row => typeof intendedAnswers[row.key] === 'boolean')
+  const reasonOk = (value: string | undefined) => (value ?? '').trim().length >= 3
+  const naCount = quickView.filter(row => row.na).length
+  // نفس قاعدة الخادم: نص النقاط على الأقل لازم تنقاس فعلاً.
+  const tooManyNa = naCount > 0 && (quickView.length - naCount) * 2 < quickView.length
+  const naReasonsOk = quickView.every(row => !row.na || reasonOk(naReasons[row.key]))
+  const allNumbersTyped = quickView.length > 0
+    && quickView.every(row => row.na || row.measured !== null)
+    && naReasonsOk
+    && !tooManyNa
+  const quickOutRows = numbersRevealed ? quickView.filter(row => !row.na && !row.within) : []
+  const isOverride = (key: string) => Object.prototype.hasOwnProperty.call(overrideReasons, key)
+  const numbersStepDone = numbersRevealed && quickOutRows.every(row => (
+    isOverride(row.key) ? reasonOk(overrideReasons[row.key]) : typeof intendedAnswers[row.key] === 'boolean'
+  ))
   const quickAlterationsAnswered = previousAlterations.every(alteration => typeof alterationDone[alteration.id] === 'boolean')
   const quickLookAnswered = quickChecklist.every(item => typeof lookAnswers[item.key] === 'boolean')
   const quickWrongNumber = quickOutRows.some(row => intendedAnswers[row.key] === false)
@@ -907,6 +934,69 @@ export default function OrderQualityReviewModal({
   )
 
   const touch = (key: string) => trackerRef.current?.touchField(key)
+
+  // جواب رقم مختلف: خطأ/مقصود يلغي «تجاوز»، و«تجاوز» يلغي خطأ/مقصود.
+  const chooseIntent = (key: string, value: boolean) => {
+    touch(`intent:${key}`)
+    setIntendedAnswers(current => ({ ...current, [key]: value }))
+    setOverrideReasons(current => {
+      if (!Object.prototype.hasOwnProperty.call(current, key)) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+  }
+  const chooseOverride = (key: string) => {
+    touch(`override:${key}`)
+    setIntendedAnswers(current => {
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+    setOverrideReasons(current => (Object.prototype.hasOwnProperty.call(current, key) ? current : { ...current, [key]: '' }))
+  }
+  const toggleNotApplicable = (key: string) => {
+    touch(`na:${key}`)
+    setNaReasons(current => {
+      if (!Object.prototype.hasOwnProperty.call(current, key)) return { ...current, [key]: '' }
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+  }
+
+  const renderOverride = (key: string) => {
+    const chosen = isOverride(key)
+    return (
+      <div className="space-y-2">
+        <button
+          type="button"
+          onClick={() => chooseOverride(key)}
+          className={`w-full rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
+            chosen ? 'border-sky-700 bg-sky-600 text-white shadow-sm' : 'border-sky-200 bg-white text-sky-800 hover:border-sky-400'
+          }`}
+        >
+          {tr('تجاوز على مسؤوليتي (بسبب)', 'Override on my responsibility (with a reason)')}
+        </button>
+        {chosen ? (
+          <textarea
+            value={overrideReasons[key] ?? ''}
+            onChange={event => {
+              touch(`override_reason:${key}`)
+              const value = event.target.value
+              setOverrideReasons(current => ({ ...current, [key]: value }))
+            }}
+            rows={2}
+            maxLength={300}
+            placeholder={tr('ليش تجاوزته؟ مثلاً: وقت التسليم والزبونة لبسته وراضية', 'Why? e.g. delivery time, the customer wore it and is happy')}
+            className={`w-full rounded-xl border-2 bg-white px-3 py-2 text-xs leading-5 outline-none transition focus:ring-4 focus:ring-sky-100 ${
+              reasonOk(overrideReasons[key]) ? 'border-sky-300 focus:border-sky-500' : 'border-amber-300 focus:border-amber-500'
+            }`}
+          />
+        ) : null}
+      </div>
+    )
+  }
 
   const recheckTailorMark = async () => {
     setIsRechecking(true)
@@ -975,11 +1065,15 @@ export default function OrderQualityReviewModal({
       orderId: order.id,
       stage,
       testPlanId: smart?.id,
-      measuredValues: quickView.map(row => ({
-        key: row.key,
-        measured: row.measured as number,
-        intended: !row.within && intendedAnswers[row.key] === true && (row.item ? row.item.allow_intended : true),
-      })),
+      measuredValues: quickView.map(row => (row.na
+        ? { key: row.key, measured: null, intended: false, not_applicable: true, reason: (naReasons[row.key] ?? '').trim() }
+        : !row.within && isOverride(row.key)
+          ? { key: row.key, measured: row.measured, intended: false, override: true, reason: (overrideReasons[row.key] ?? '').trim() }
+          : {
+              key: row.key,
+              measured: row.measured,
+              intended: !row.within && intendedAnswers[row.key] === true && (row.item ? row.item.allow_intended : true),
+            })),
       checklistResults: quickChecklist.map(item => ({
         key: item.key,
         label_ar: item.ar,
@@ -1366,7 +1460,7 @@ export default function OrderQualityReviewModal({
                         {!numbersRevealed ? (
                           <button
                             type="button"
-                            onClick={() => { touch('smart:classic'); setSmartMode('classic'); setMeasuredInputs({}); setIntendedAnswers({}); setLookAnswers({}) }}
+                            onClick={() => { touch('smart:classic'); setSmartMode('classic'); setMeasuredInputs({}); setIntendedAnswers({}); setOverrideReasons({}); setNaReasons({}); setLookAnswers({}) }}
                             className="mt-3 text-xs font-bold text-violet-700 underline underline-offset-2"
                           >
                             {tr('ارجع للاختبار العادي', 'Back to the normal test')}
@@ -1394,7 +1488,7 @@ export default function OrderQualityReviewModal({
                         </p>
                         <button
                           type="button"
-                          onClick={() => { touch('smart:use'); setSmartMode('smart'); setMeasuredInputs({}); setIntendedAnswers({}); setLookAnswers({}) }}
+                          onClick={() => { touch('smart:use'); setSmartMode('smart'); setMeasuredInputs({}); setIntendedAnswers({}); setOverrideReasons({}); setNaReasons({}); setLookAnswers({}) }}
                           className="rounded-xl bg-violet-700 px-3 py-2 text-xs font-bold text-white"
                         >
                           {tr('استعمل الاختبار الذكي', 'Use the smart test')}
@@ -1411,13 +1505,17 @@ export default function OrderQualityReviewModal({
                       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                         {quickView.map(row => {
                           const choice = intendedAnswers[row.key]
-                          const tone = !numbersRevealed
-                            ? 'border-stone-200'
-                            : row.within
-                              ? 'border-emerald-300 bg-emerald-50/40'
-                              : choice === true
-                                ? 'border-amber-300 bg-amber-50/50'
-                                : 'border-red-300 bg-red-50/40'
+                          const tone = row.na
+                            ? 'border-dashed border-stone-300 bg-stone-50/60'
+                            : !numbersRevealed
+                              ? 'border-stone-200'
+                              : row.within
+                                ? 'border-emerald-300 bg-emerald-50/40'
+                                : isOverride(row.key)
+                                  ? 'border-sky-300 bg-sky-50/50'
+                                  : choice === true
+                                    ? 'border-amber-300 bg-amber-50/50'
+                                    : 'border-red-300 bg-red-50/40'
                           return (
                             <div key={row.key} className={`rounded-2xl border-2 bg-white p-4 shadow-[0_8px_30px_rgba(59,23,33,.04)] ${tone}`}>
                               <label htmlFor={`quick-measure-${row.key}`} className="flex items-center justify-between gap-2">
@@ -1427,6 +1525,36 @@ export default function OrderQualityReviewModal({
                               {row.item?.how_ar ? (
                                 <p className="mt-1 text-xs leading-5 text-slate-500">{tr(row.item.how_ar, row.item.how_en || row.item.how_ar)}</p>
                               ) : null}
+                              {row.na ? (
+                                <div className="mt-3 space-y-2">
+                                  <p className="text-xs font-black text-stone-600">{tr('ما بينطبق على هالفستان', 'Does not apply to this dress')}</p>
+                                  <textarea
+                                    value={naReasons[row.key] ?? ''}
+                                    readOnly={numbersRevealed}
+                                    onChange={event => {
+                                      touch(`na_reason:${row.key}`)
+                                      const value = event.target.value
+                                      setNaReasons(current => ({ ...current, [row.key]: value }))
+                                    }}
+                                    rows={2}
+                                    maxLength={300}
+                                    placeholder={tr('ليش ما بينطبق؟ مثلاً: الفستان بكتافات وما في فتحة إبط تنقاس', 'Why? e.g. the dress has shoulder pieces, no armhole to measure')}
+                                    className={`w-full rounded-xl border-2 bg-white px-3 py-2 text-xs leading-5 outline-none transition ${
+                                      reasonOk(naReasons[row.key]) ? 'border-stone-300 focus:border-stone-500' : 'border-amber-300 focus:border-amber-500'
+                                    }`}
+                                  />
+                                  {!numbersRevealed ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleNotApplicable(row.key)}
+                                      className="text-xs font-bold text-[#6f2034] underline underline-offset-2"
+                                    >
+                                      {tr('لا، بدي قيسها', 'No, I will measure it')}
+                                    </button>
+                                  ) : null}
+                                </div>
+                              ) : (
+                              <>
                               <input
                                 id={`quick-measure-${row.key}`}
                                 type="text"
@@ -1450,6 +1578,17 @@ export default function OrderQualityReviewModal({
                                       : 'border-stone-300 bg-stone-50 text-[#6f2034] focus:border-[#8c3048] focus:bg-white focus:ring-4 focus:ring-rose-100'
                                 }`}
                               />
+                              {!numbersRevealed && !measuredInputs[row.key] ? (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleNotApplicable(row.key)}
+                                  className="mt-2 text-[11px] font-bold text-stone-500 underline underline-offset-2 hover:text-stone-700"
+                                >
+                                  {tr('ما بينطبق على هالفستان؟', 'Does not apply to this dress?')}
+                                </button>
+                              ) : null}
+                              </>
+                              )}
                               {numbersRevealed && row.measured !== null ? (
                                 <div className="mt-2 flex items-center justify-between gap-2 text-sm">
                                   <span className="font-semibold text-slate-600">
@@ -1464,7 +1603,7 @@ export default function OrderQualityReviewModal({
                               {numbersRevealed && row.item?.source_ar ? (
                                 <p className="mt-1 text-[11px] leading-5 text-stone-500">{row.item.source_ar}</p>
                               ) : null}
-                              {numbersRevealed && !row.within && row.item ? (
+                              {numbersRevealed && !row.na && !row.within && row.item ? (
                                 <div className="mt-3 space-y-2">
                                   <p className="rounded-xl bg-violet-50 px-3 py-2 text-xs font-bold leading-5 text-violet-950">
                                     {tr(row.item.if_out_ar, row.item.if_out_en || row.item.if_out_ar)}
@@ -1473,7 +1612,7 @@ export default function OrderQualityReviewModal({
                                     <div className="grid grid-cols-2 gap-2">
                                       <button
                                         type="button"
-                                        onClick={() => { touch(`intent:${row.key}`); setIntendedAnswers(current => ({ ...current, [row.key]: false })) }}
+                                        onClick={() => chooseIntent(row.key, false)}
                                         className={`rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
                                           choice === false ? 'border-red-600 bg-red-600 text-white shadow-sm' : 'border-red-200 bg-white text-red-700 hover:border-red-400'
                                         }`}
@@ -1482,7 +1621,7 @@ export default function OrderQualityReviewModal({
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() => { touch(`intent:${row.key}`); setIntendedAnswers(current => ({ ...current, [row.key]: true })) }}
+                                        onClick={() => chooseIntent(row.key, true)}
                                         className={`rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
                                           choice === true ? 'border-amber-600 bg-amber-500 text-white shadow-sm' : 'border-amber-200 bg-white text-amber-800 hover:border-amber-400'
                                         }`}
@@ -1494,13 +1633,13 @@ export default function OrderQualityReviewModal({
                                     <>
                                       <p className="text-[11px] leading-5 text-red-700">
                                         {tr(
-                                          'هالفرق ما بينقبل «مقصود» (عكس التعديل المطلوب أو التعديل ما تنفّذ). إذا شاكك بالقياس اضغط «أعد القياس».',
-                                          'This difference cannot be «intended» (it goes against the requested alteration, or the alteration was not done). If you doubt the measurement, press «Measure again».'
+                                          'هالفرق ما بينقبل «مقصود» (عكس التعديل المطلوب أو التعديل ما تنفّذ). إذا شاكك بالقياس اضغط «أعد القياس»، أو تجاوزه بسبب مكتوب.',
+                                          'This difference cannot be «intended» (it goes against the requested alteration, or the alteration was not done). If you doubt the measurement, press «Measure again», or override it with a written reason.'
                                         )}
                                       </p>
                                       <button
                                         type="button"
-                                        onClick={() => { touch(`intent:${row.key}`); setIntendedAnswers(current => ({ ...current, [row.key]: false })) }}
+                                        onClick={() => chooseIntent(row.key, false)}
                                         className={`w-full rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
                                           choice === false ? 'border-red-600 bg-red-600 text-white shadow-sm' : 'border-red-200 bg-white text-red-700 hover:border-red-400'
                                         }`}
@@ -1509,13 +1648,15 @@ export default function OrderQualityReviewModal({
                                       </button>
                                     </>
                                   )}
+                                  {renderOverride(row.key)}
                                 </div>
                               ) : null}
-                              {numbersRevealed && !row.within && !row.item ? (
-                                <div className="mt-3 grid grid-cols-2 gap-2">
+                              {numbersRevealed && !row.na && !row.within && !row.item ? (
+                                <div className="mt-3 space-y-2">
+                                <div className="grid grid-cols-2 gap-2">
                                   <button
                                     type="button"
-                                    onClick={() => { touch(`intent:${row.key}`); setIntendedAnswers(current => ({ ...current, [row.key]: false })) }}
+                                    onClick={() => chooseIntent(row.key, false)}
                                     className={`rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
                                       choice === false
                                         ? 'border-red-600 bg-red-600 text-white shadow-sm'
@@ -1526,7 +1667,7 @@ export default function OrderQualityReviewModal({
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => { touch(`intent:${row.key}`); setIntendedAnswers(current => ({ ...current, [row.key]: true })) }}
+                                    onClick={() => chooseIntent(row.key, true)}
                                     className={`rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
                                       choice === true
                                         ? 'border-amber-600 bg-amber-500 text-white shadow-sm'
@@ -1535,6 +1676,8 @@ export default function OrderQualityReviewModal({
                                   >
                                     {tr('مقصود (طلب الزبونة)', 'Intended (customer request)')}
                                   </button>
+                                </div>
+                                {renderOverride(row.key)}
                                 </div>
                               ) : null}
                             </div>
@@ -1551,6 +1694,7 @@ export default function OrderQualityReviewModal({
                             touch('remeasure')
                             setMeasuredInputs({})
                             setIntendedAnswers({})
+                            setOverrideReasons({})
                             setNumbersRevealed(false)
                           }}
                           className="flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-slate-600 transition hover:bg-stone-100"
@@ -1560,11 +1704,19 @@ export default function OrderQualityReviewModal({
                       ) : <span />}
                       <div className="flex flex-wrap items-center justify-end gap-3">
                         {!numbersRevealed && !allNumbersTyped && quickView.length > 0 ? (
-                          <p className="text-xs font-medium text-amber-700">{tr('اكتب كل الأرقام أولاً', 'Type all the numbers first')}</p>
+                          <p className="text-xs font-medium text-amber-700">
+                            {tooManyNa
+                              ? tr('نص النقاط على الأقل لازم تنقاس', 'At least half of the points must be measured')
+                              : !naReasonsOk
+                                ? tr('اكتب سبب كل نقطة «ما بينطبق»', 'Write the reason for every «does not apply» point')
+                                : tr('اكتب كل الأرقام أولاً', 'Type all the numbers first')}
+                          </p>
                         ) : null}
                         {numbersRevealed && !numbersStepDone ? (
                           <p className="text-xs font-medium text-amber-700">
-                            {smart ? tr('جاوب على سؤال كل رقم مختلف', 'Answer the question on every different number') : tr('حدّد لكل رقم مختلف: خطأ أم مقصود', 'For every different number choose: wrong or intended')}
+                            {quickOutRows.some(row => isOverride(row.key) && !reasonOk(overrideReasons[row.key]))
+                              ? tr('اكتب سبب التجاوز', 'Write the reason for the override')
+                              : smart ? tr('جاوب على سؤال كل رقم مختلف', 'Answer the question on every different number') : tr('حدّد لكل رقم مختلف: خطأ أم مقصود', 'For every different number choose: wrong or intended')}
                           </p>
                         ) : null}
                         {!numbersRevealed ? (
@@ -2102,19 +2254,31 @@ export default function OrderQualityReviewModal({
                     <div className="grid gap-2 sm:grid-cols-2">
                       {latestReview.measured_values?.length ? latestReview.measured_values.map(value => {
                         const labels = latestReview.measurement_checks.find(check => check.key === value.key)
-                        const accepted = value.within || value.intended
+                        const accepted = value.within || value.intended || value.override === true
+                        const labelAr = labels?.label_ar || value.label_ar || value.key
+                        const labelEn = labels?.label_en || value.label_en || labelAr
+                        if (value.not_applicable) {
+                          return (
+                            <div key={value.key} className="rounded-xl border border-dashed border-stone-300 bg-stone-50 px-3 py-2.5">
+                              <p className="truncate text-sm font-bold text-slate-700">{tr(labelAr, labelEn)} · {tr('ما بينطبق', 'Does not apply')}</p>
+                              {value.reason ? <p className="text-xs leading-5 text-slate-500">{value.reason}</p> : null}
+                            </div>
+                          )
+                        }
                         return (
-                          <div key={value.key} className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${value.within ? 'border-emerald-100 bg-emerald-50/60' : value.intended ? 'border-amber-200 bg-amber-50/70' : 'border-red-100 bg-red-50/70'}`}>
+                          <div key={value.key} className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${value.within ? 'border-emerald-100 bg-emerald-50/60' : value.override ? 'border-sky-200 bg-sky-50/70' : value.intended ? 'border-amber-200 bg-amber-50/70' : 'border-red-100 bg-red-50/70'}`}>
                             <div className="min-w-0">
                               <p className="truncate text-sm font-bold text-slate-800">
-                                {labels ? tr(labels.label_ar, labels.label_en) : value.key}
+                                {tr(labelAr, labelEn)}
                               </p>
                               <p className="text-xs leading-5 text-slate-500">
                                 {value.kind ? tr('المتوقع', 'Expected') : tr('مقاس الطلب', 'Order measurement')} {value.expected ?? labels?.expected_value ?? '—'} · {tr('المقاس الفعلي', 'Measured')} <b className="text-slate-800">{value.measured}</b>
                                 {value.intended ? ` · ${tr('مقصود', 'Intended')}` : ''}
+                                {value.override ? ` · ${tr('تجاوز', 'Override')}` : ''}
                               </p>
+                              {value.override && value.reason ? <p className="text-xs leading-5 text-sky-800">{value.reason}</p> : null}
                             </div>
-                            {accepted ? <Check className="h-5 w-5 flex-none text-emerald-700" /> : <X className="h-5 w-5 flex-none text-red-700" />}
+                            {accepted ? <Check className={`h-5 w-5 flex-none ${value.override ? 'text-sky-700' : 'text-emerald-700'}`} /> : <X className="h-5 w-5 flex-none text-red-700" />}
                           </div>
                         )
                       }) : latestReview.measurement_checks.map(check => (

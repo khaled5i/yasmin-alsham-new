@@ -124,6 +124,12 @@ export interface QualityQuickAttemptExtra {
   /** كل أرقامه (3 فأكثر) مطابقة حرفياً لمقاس الطلب. */
   all_exact: boolean
   intended: number
+  /** أرقام «تجاوز» المختبِر على مسؤوليته (هجرة 20261217135146). */
+  override?: number
+  /** نقاط «ما بينطبق». */
+  not_applicable?: number
+  /** الاختبار الذكي (النسخة 3). */
+  smart?: boolean
   fail_reasons: string[]
   measured_values: OrderQualityMeasuredValue[] | null
 }
@@ -149,6 +155,8 @@ export interface QualityMonitorExtras {
   quick_attempts: number
   all_exact: number
   with_intended: number
+  with_override?: number
+  with_not_applicable?: number
   blocked: number
   attempts: Record<string, QualityQuickAttemptExtra>
   blocks: QualityTestBlock[]

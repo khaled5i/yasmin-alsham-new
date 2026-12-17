@@ -90,6 +90,14 @@ function quickMeasureLabel(key: string): string {
   return QUICK_MEASURE_LABELS[key as QuickMeasureKey]?.ar || key
 }
 
+/** متوقع الاختبار الذكي حين يكون مدى (تعديل بلا رقم). */
+function formatRange(min: number | null | undefined, max: number | null | undefined): string {
+  if (min == null && max == null) return '—'
+  if (min == null) return `≤ ${max}`
+  if (max == null) return `≥ ${min}`
+  return `${min}–${max}`
+}
+
 /** التابلت كان بحساب واحد حتى هذا اليوم، فالأسماء قبله لا تدل على من اختبر. */
 const NAMES_RELIABLE_FROM = '2026-12-09'
 const PERIODS = [7, 14, 30]
@@ -102,6 +110,10 @@ function fieldLabel(key: string): string {
   }
   if (key.startsWith('q:')) return `كتب رقم ${quickMeasureLabel(key.slice(2))}`
   if (key.startsWith('intent:')) return `خطأ أم مقصود: ${quickMeasureLabel(key.slice(7))}`
+  if (key.startsWith('override:')) return `تجاوز: ${quickMeasureLabel(key.slice(9))}`
+  if (key.startsWith('override_reason:')) return `سبب التجاوز: ${quickMeasureLabel(key.slice(16))}`
+  if (key.startsWith('na:')) return `ما بينطبق: ${quickMeasureLabel(key.slice(3))}`
+  if (key.startsWith('na_reason:')) return `سبب «ما بينطبق»: ${quickMeasureLabel(key.slice(10))}`
   if (key.startsWith('alt:')) return 'جواب تعديل (تم / لم يتم)'
   if (key.startsWith('look:')) return `نظرة: ${LOOK_LABEL[key.slice(5)] || key.slice(5)}`
   return key
@@ -252,6 +264,8 @@ function AttemptRow({ attempt, namesReliable, extra }: {
           {extra ? <Flag tone="good">بالأرقام</Flag> : null}
           {extra?.all_exact ? <Flag tone="bad">أرقام مطابقة حرفياً</Flag> : null}
           {extra && extra.intended > 0 ? <Flag tone="warn">{extra.intended} رقم «مقصود»</Flag> : null}
+          {extra && (extra.override ?? 0) > 0 ? <Flag tone="bad">{extra.override} «تجاوز» من المختبِر</Flag> : null}
+          {extra && (extra.not_applicable ?? 0) > 0 ? <Flag tone="warn">{extra.not_applicable} «ما بينطبق»</Flag> : null}
           {remeasured > 0 ? <Flag tone="warn">أعاد القياس {remeasured}×</Flag> : null}
         </span>
         {hasTimeline ? <ChevronDown className={`ms-auto h-4 w-4 flex-none text-slate-400 transition ${open ? 'rotate-180' : ''}`} /> : null}
@@ -263,10 +277,13 @@ function AttemptRow({ attempt, namesReliable, extra }: {
             {measuredValues.map(value => (
               <li
                 key={value.key}
-                className={`rounded-lg border px-2 py-1 tabular-nums ${value.within ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : value.intended ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-red-200 bg-red-50 text-red-900'}`}
+                className={`rounded-lg border px-2 py-1 tabular-nums ${value.not_applicable ? 'border-dashed border-stone-300 bg-stone-50 text-stone-700' : value.within ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : value.override ? 'border-sky-200 bg-sky-50 text-sky-900' : value.intended ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-red-200 bg-red-50 text-red-900'}`}
               >
-                <b>{quickMeasureLabel(value.key)}</b> {value.measured} / {value.expected}
+                <b>{value.label_ar || quickMeasureLabel(value.key)}</b>{' '}
+                {value.not_applicable ? 'ما بينطبق' : <>{value.measured} / {value.expected ?? formatRange(value.min, value.max)}</>}
                 {value.intended ? ' · مقصود' : ''}
+                {value.override ? ' · تجاوز' : ''}
+                {(value.override || value.not_applicable) && value.reason ? <span className="block text-[11px] font-normal">{value.reason}</span> : null}
               </li>
             ))}
           </ul>
@@ -614,6 +631,8 @@ export default function QualityMonitorPage() {
                       <Tile label="اختبار قصير بالأرقام" value={extras.quick_attempts} hint={`هامش السماح ${extras.tolerance} إنش`} />
                       <Tile label="أرقام منسوخة" value={extras.all_exact} tone={extras.all_exact > 0 ? 'bad' : 'good'} hint="كل أرقامه مطابقة حرفياً لمقاس الطلب" />
                       <Tile label="فيها رقم «مقصود»" value={extras.with_intended} tone={extras.with_intended > 0 ? 'warn' : 'good'} hint="رقم خارج الهامش قال إنه مقصود وكتب السبب" />
+                      <Tile label="فيها «تجاوز»" value={extras.with_override ?? 0} tone={(extras.with_override ?? 0) > 0 ? 'bad' : 'good'} hint="رقم خارج الهامش مرّقه المختبِر على مسؤوليته بسبب مكتوب" />
+                      <Tile label="فيها «ما بينطبق»" value={extras.with_not_applicable ?? 0} tone={(extras.with_not_applicable ?? 0) > 0 ? 'warn' : 'good'} hint="نقطة ما انقاست لأن المختبِر قال إنها ما إلها معنى بهالفستان" />
                       <Tile label="محاولة قبل تعليم الخياط" value={extras.blocked} tone={extras.blocked > 0 ? 'bad' : 'good'} hint="فتح اختبار بروفا ثانية لم يعلّمها الخياط جاهزة، ومُنع" />
                     </>
                   ) : null}
