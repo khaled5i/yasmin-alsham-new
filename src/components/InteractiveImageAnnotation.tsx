@@ -4,7 +4,7 @@ import { formatWorkshopInstructions, workshopSpeechContext } from '@/lib/worksho
 import { useState, useRef, useCallback, useEffect, useMemo, forwardRef, useImperativeHandle } from 'react'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence, useMotionValue } from 'framer-motion'
-import { Mic, MicOff, X, Trash2, Loader2, Play, Pause, FileText, Check, XCircle, Pencil, Eraser, RotateCcw, RotateCw, Palette, PenTool, Highlighter, Circle, ImageIcon, Camera, Upload, RefreshCw, Save, ChevronDown, ChevronUp, Languages, Eye, EyeOff, Type, ZoomIn, ZoomOut, MousePointer2, ScanText, Plus, Wand2, ArrowLeft } from 'lucide-react'
+import { Mic, MicOff, X, Trash2, Loader2, Play, Pause, FileText, Check, XCircle, Pencil, Eraser, RotateCcw, RotateCw, Palette, PenTool, Highlighter, Circle, ImageIcon, Camera, Upload, RefreshCw, Save, ChevronDown, ChevronUp, Languages, Eye, EyeOff, Type, ZoomIn, ZoomOut, MousePointer2, FlipHorizontal2, ScanText, Plus, Wand2, ArrowLeft } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { toast } from 'react-hot-toast'
 import Image from 'next/image'
@@ -24,6 +24,12 @@ export interface DrawingPoint {
 // أنواع الفرش المتاحة
 export type BrushType = 'normal' | 'dashed' | 'dotted' | 'soft' | 'pencil' | 'highlighter'
 
+// الرسم المتناظر: محور الانعكاس = منتصف الصورة (خط نصف المانيكان في front2/back2)
+const MIRROR_AXIS_X = 50
+const MIRROR_MODE_STORAGE_KEY = 'yasmin-drawing-mirror-mode'
+const mirrorDrawingPoints = (points: DrawingPoint[]): DrawingPoint[] =>
+  points.map(point => ({ ...point, x: 2 * MIRROR_AXIS_X - point.x }))
+
 // نوع مسار الرسم
 export interface DrawingPath {
   id: string
@@ -33,6 +39,8 @@ export interface DrawingPath {
   brushType: BrushType
   isEraser?: boolean
   timestamp: number
+  // الرسم المتناظر: هذا المسار نسخة معكوسة من مسار آخر (يُتراجع عنهما معاً)
+  mirrorOf?: string
 }
 
 // نوع التعليق الصوتي على موقع معين
@@ -1011,6 +1019,20 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
   const [isDraggingText, setIsDraggingText] = useState(false) // هل يتم سحب نص حالياً؟
   const [isOverDeleteZone, setIsOverDeleteZone] = useState(false) // هل العنصر فوق منطقة الحذف؟
   const [redoStack, setRedoStack] = useState<DrawingPath[]>([])
+  // الرسم المتناظر (مزدوج): كل خط يُرسم معكوساً على الجنب الثاني حول منتصف الصورة
+  const [isMirrorMode, setIsMirrorMode] = useState(false)
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(MIRROR_MODE_STORAGE_KEY) === '1') setIsMirrorMode(true)
+    } catch { /* ignore */ }
+  }, [])
+  const toggleMirrorMode = useCallback(() => {
+    setIsMirrorMode(prev => {
+      const next = !prev
+      try { localStorage.setItem(MIRROR_MODE_STORAGE_KEY, next ? '1' : '0') } catch { /* ignore */ }
+      return next
+    })
+  }, [])
   const skipRedoResetRef = useRef(false)
 
   // حالات تبديل الصورة
@@ -2520,7 +2542,17 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
         timestamp: Date.now()
       }
 
-      onDrawingsChange([...drawings, newPath])
+      // الرسم المتناظر: نضيف نسخة معكوسة على الجنب الثاني (القلم فقط، لا الممحاة)
+      const mirroredPath: DrawingPath | null = isMirrorMode && !isEraserMode
+        ? {
+          ...newPath,
+          id: `${newPath.id}-m`,
+          points: mirrorDrawingPoints(finalPoints),
+          mirrorOf: newPath.id
+        }
+        : null
+
+      onDrawingsChange(mirroredPath ? [...drawings, newPath, mirroredPath] : [...drawings, newPath])
       setRedoStack([])
     }
 
@@ -2529,24 +2561,38 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
     lastPointRef.current = null
     setIsDrawing(false)
     setCurrentPath([])
-  }, [drawingColor, strokeWidth, brushType, isEraserMode, eraserWidth, drawings, onDrawingsChange])
+  }, [drawingColor, strokeWidth, brushType, isEraserMode, eraserWidth, drawings, onDrawingsChange, isMirrorMode])
 
-  // التراجع عن آخر رسمة
+  // التراجع عن آخر رسمة (الخط المتناظر ونسخته المعكوسة يرجعان معاً)
   const handleUndoDrawing = useCallback(() => {
     if (drawings.length > 0) {
       const lastDrawing = drawings[drawings.length - 1]
+      const previousDrawing = drawings.length > 1 ? drawings[drawings.length - 2] : null
+      const isMirrorPair = !!lastDrawing.mirrorOf && previousDrawing?.id === lastDrawing.mirrorOf
       skipRedoResetRef.current = true
-      setRedoStack(prev => [...prev, lastDrawing])
-      onDrawingsChange(drawings.slice(0, -1))
+      if (isMirrorPair && previousDrawing) {
+        setRedoStack(prev => [...prev, lastDrawing, previousDrawing])
+        onDrawingsChange(drawings.slice(0, -2))
+      } else {
+        setRedoStack(prev => [...prev, lastDrawing])
+        onDrawingsChange(drawings.slice(0, -1))
+      }
     }
   }, [drawings, onDrawingsChange])
 
   const handleRedoDrawing = useCallback(() => {
     if (redoStack.length === 0) return
     const lastRedo = redoStack[redoStack.length - 1]
+    const mirrorRedo = redoStack.length > 1 ? redoStack[redoStack.length - 2] : null
+    const isMirrorPair = !!mirrorRedo && mirrorRedo.mirrorOf === lastRedo.id
     skipRedoResetRef.current = true
-    setRedoStack(prev => prev.slice(0, -1))
-    onDrawingsChange([...drawings, lastRedo])
+    if (isMirrorPair && mirrorRedo) {
+      setRedoStack(prev => prev.slice(0, -2))
+      onDrawingsChange([...drawings, lastRedo, mirrorRedo])
+    } else {
+      setRedoStack(prev => prev.slice(0, -1))
+      onDrawingsChange([...drawings, lastRedo])
+    }
   }, [drawings, redoStack, onDrawingsChange])
 
   // مسح جميع الرسومات
@@ -2955,8 +3001,15 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
       ctx.save()
       drawSinglePath(currentPath, isEraserMode ? '#cccccc' : drawingColor, isEraserMode ? eraserWidth : strokeWidth, isEraserMode ? 'normal' : brushType, isEraserMode)
       ctx.restore()
+
+      // الرسم المتناظر: معاينة حيّة للنسخة المعكوسة أثناء الرسم
+      if (isMirrorMode && !isEraserMode) {
+        ctx.save()
+        drawSinglePath(mirrorDrawingPoints(currentPath), drawingColor, strokeWidth, brushType, false)
+        ctx.restore()
+      }
     }
-  }, [drawings, currentPath, drawingColor, strokeWidth, brushType, isEraserMode, eraserWidth, applyBrushStyle])
+  }, [drawings, currentPath, drawingColor, strokeWidth, brushType, isEraserMode, eraserWidth, applyBrushStyle, isMirrorMode])
 
 
   // إعادة رسم الـ Canvas عند تغيير المسارات
@@ -4269,6 +4322,15 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
               )}
             </div>
 
+            {/* خط محور التناظر - دليل بصري فقط (خارج الـ canvas حتى لا يدخل في الحفظ أو قراءة النص) */}
+            {isDrawingMode && isMirrorMode && (
+              <div
+                aria-hidden
+                className="absolute top-0 bottom-0 pointer-events-none border-l-2 border-dashed border-pink-400/60"
+                style={{ left: `${MIRROR_AXIS_X}%`, zIndex: 4 }}
+              />
+            )}
+
             {/* Canvas للرسم الحر */}
             <canvas
               ref={canvasRef}
@@ -4758,6 +4820,25 @@ const InteractiveImageAnnotation = forwardRef<InteractiveImageAnnotationRef, Int
                         )}
                       </AnimatePresence>
                     </div>
+
+                    {/* زر الرسم المتناظر: مزدوج (يرسم على الجنبين) / منفرد (جنب واحد) */}
+                    <motion.button
+                      type="button"
+                      onClick={() => {
+                        closeAllPickers()
+                        toggleMirrorMode()
+                      }}
+                      className={`relative w-11 h-11 rounded-full flex flex-col items-center justify-center shadow-lg transition-all ${isMirrorMode
+                        ? 'bg-pink-600 border-2 border-pink-700 text-white'
+                        : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-300'
+                        }`}
+                      title={isMirrorMode ? 'الرسم مزدوج: يرسم على الجنبين (اضغط للرسم المنفرد)' : 'الرسم منفرد: جنب واحد (اضغط للرسم المزدوج)'}
+                      aria-pressed={isMirrorMode}
+                      whileTap={{ scale: 0.95 }}
+                    >
+                      <FlipHorizontal2 className="w-4 h-4" />
+                      <span className="text-[8px] font-bold leading-none mt-0.5">{isMirrorMode ? 'مزدوج' : 'منفرد'}</span>
+                    </motion.button>
 
                     {/* زر اللون - تم نقله هنا تحت الممحاة */}
                     <div className="relative color-picker-container">
